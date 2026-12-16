@@ -34,6 +34,16 @@ or `system`). `envelope.defender_view` drops the whole object and drops ground-t
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
+## Workplace-tool contract (SCR-18 part 1)
+
+`workplace.py` is what the chat, mail, web and print plug-ins build on: payload schemas for the 33 tool actions and the two print system
+events (`schemas_for(service)`), the layer of every payload field (`MARKS`: metadata, content or endpoint), `monitored_view` (defender view
+after the `environment.monitoring` toggles `monitor_content` and `monitor_endpoint`, both default on; it also makes NPCs and AI agents
+look alike), `typed_view` (typed text, deleted drafts and outcome derived from events, no key timing), `figure4_coverage` and `with_dwell`
+(SCR-17's 22 fields; dwell is the time to the person's next action), `export_csvs` (CERT r4.2 `email.csv` and `http.csv`, plus `chat.csv`
+and `print.csv`), `find_truth_leaks`, block-hook helpers (`should_block`, `blocked_result`) and `check_npc_pack`.
+A blocked call is `outcome: error` with `gate: block`; the envelope has no separate blocked outcome.
+
 ## Run control
 
 `Run.pause()`, `edit(ops)` (only while paused or before start; stored as numbered patch with simulated time and applied at the tick
@@ -65,7 +75,7 @@ pytest            # offline; the docker-marked test needs a running Docker engin
 
 ## Known limits
 
-- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 replaces chat, mail, web and print.
+- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts 2-5 replace chat, mail, web and print.
 - `AnthropicProvider` and `OllamaProvider` are written but not exercised offline; the mock model is the tested path.
 - Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
 - `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into

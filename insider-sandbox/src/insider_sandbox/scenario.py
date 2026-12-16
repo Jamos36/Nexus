@@ -96,6 +96,8 @@ SCENARIO_SCHEMA = {
                     "items": {"type": "object", "required": ["domain", "kind"], "properties": {"domain": _str, "kind": _str}},
                 },
                 "mitigations": {"type": "object", "additionalProperties": {"type": "boolean"}},
+                "monitoring": {"type": "object", "additionalProperties": False,
+                               "properties": {"monitor_content": {"type": "boolean"}, "monitor_endpoint": {"type": "boolean"}}},
                 "network": {"type": "object"},
                 "ai_services": {"type": "array", "items": {"type": "object"}},
             },
