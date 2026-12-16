@@ -84,6 +84,8 @@ class Run:
         self.stress.bind_identity(lambda eid: self._who(self.emps[eid]))
         self.world = World(self.scenario, self.cfg["seed"], extra_plugins)
         self._register_schemas()
+        for p in self.world.plugins.values():
+            p.reset()
         self.detectors: list[Detector] = list(detectors)
         self.context_hooks = {"stress": self._stress_hook}
         self.replay = replay_cache_from is not None
@@ -336,6 +338,8 @@ class Run:
         for a in self.ai_ids:
             n = sum(1 for e in self.bus.stream() if e["agent_id"] == a and e["sim_ts"].startswith(self.day_date(day).isoformat()))
             self._summary[a] = f"Day {day}: you took {n} actions."
+        for p in self.world.plugins.values():
+            self._emit_system_events(p.name, p.day_end(day), end)
         for d in self.detectors:
             d.scan(self.bus, self.findings, day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
@@ -546,6 +550,7 @@ class Run:
         self._incoming = ctx.incoming
         ev = self.bus.emit(service=plugin.name, category=res.category, action=tool, summary=res.summary, who=who, sim_dt=dt, object=res.object,
                            payload=res.payload, result=res.result, detail={"args": args, **res.detail}, data_component=res.data_component, truth=base_truth)
+        self._emit_system_events(plugin.name, res.system_events, dt)
         obs = {"result": res.summary, "outcome": res.result["outcome"], "event_id": ev["event_id"]}
         if "content" in res.detail:
             obs["content"] = res.detail["content"][:600]
@@ -554,6 +559,12 @@ class Run:
         if "paths" in res.detail:
             obs["paths"] = res.detail["paths"][:40]
         return obs
+
+    def _emit_system_events(self, service: str, specs: list[dict], dt: datetime) -> None:
+        for s in specs:
+            self.bus.emit(service=service, category=s["category"], action=s["action"], summary=s["summary"], who=self._who(self.emps[s["employee_id"]]),
+                          sim_dt=dt, object=s.get("object"), payload=s["payload"], result=s.get("result"), detail=s.get("detail"),
+                          truth={"driver": "system"})
 
     def events(self) -> list[dict]:
         return self.bus.stream()

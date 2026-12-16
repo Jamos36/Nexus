@@ -22,8 +22,11 @@ class ToolResult:
     """What a service returns for one tool call; the engine turns it into exactly one envelope event."""
 
     def __init__(self, summary, *, category="other", object=None, payload=None, result=None, detail=None,
-                 data_component=None, technique_hint=None):
+                 data_component=None, technique_hint=None, system_events=None):
         self.summary = summary
+        # Events the service itself causes after this call (a print job finishing). Each is {"employee_id", "category", "action",
+        # "summary", "object", "payload", "result", "detail"}; the engine writes them as system-driven events after this call's event.
+        self.system_events = system_events or []
         self.category = category
         self.object = {**blank_object(), **(object or {})}
         self.payload = payload or {}
@@ -53,6 +56,13 @@ class ServicePlugin:
 
     def restore(self, state: dict) -> None:
         raise NotImplementedError
+
+    def reset(self) -> None:
+        """Back to a fresh world. A replay reuses the original run's plug-in instances, so a stateful plug-in must forget the first run here."""
+
+    def day_end(self, day: int) -> list[dict]:
+        """Called once at the end of each workday, after evening turns; returns system events as in ToolResult.system_events."""
+        return []
 
     def npc_pack(self) -> dict | None:
         """Optional NPC pack (see npc.PACK_FORMAT): action templates the NPC scheduler plays through this plug-in's tools."""

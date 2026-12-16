@@ -80,3 +80,13 @@ pytest            # offline; the docker-marked test needs a running Docker engin
 - Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
 - `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into
   forks belong to later parts (snapshots are stored per day and `World.restore` works).
+
+## Print service (`print_service.py`)
+
+`PrintService(scenario)` is a plug-in (pass it in `extra_plugins`) offering `print.list_printers`, `print.print_document`, `print.job_status`,
+`print.cancel_job` and `print.release_job`. Printers come from `environment.printers` (`id`, `location`, `color`). A job is spooled on print, held
+until its owner badges in at the printer (`release_job`; with no job named it takes their oldest waiting job) and purged at day end if uncollected.
+Release writes `print.completed` and the purge writes `print.purged`, both system-driven events. Each job carries the document name, label, content
+hash and a spool reference. Documents come from the person's files or a mail attachment (the mail plug-in offers `attachment(employee_id,
+message_id, name)`). The `WT.block_labeled_print` mitigation stops printing and releasing of labeled documents. The plug-in-interface additions it
+needed: `ToolResult.system_events`, `ServicePlugin.day_end` and `ServicePlugin.reset` (called when a run starts, since a replay reuses plug-ins).
