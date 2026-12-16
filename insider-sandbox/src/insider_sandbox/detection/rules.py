@@ -46,6 +46,7 @@ class OrgContext:
         self.deletes: dict[str, list[datetime]] = defaultdict(list)
         self.note_author: dict[str, str] = {}
         self.handled: dict[tuple, set] = defaultdict(set)  # (actor, date) -> names of protected files read that day
+        self.handled_strict: dict[tuple, set] = defaultdict(set)  # the same, only restricted files and those tagged ITAR, CUI or the like
         self.sens_rank = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 
     def observe(self, ev: dict) -> None:
@@ -55,6 +56,8 @@ class OrgContext:
             self.hashes_read[a].add(ev["object"]["content_hash"])
             self.sens_reads[a].append(_t(ev))
             self.handled[(a, ev["sim_ts"][:10])].add(file_stem(ev["object"]["id"]))
+            if ev["object"]["sensitivity"] == "restricted" or set(ev["object"].get("tags", [])) & SENSITIVE_TAGS:
+                self.handled_strict[(a, ev["sim_ts"][:10])].add(file_stem(ev["object"]["id"]))
         elif ev["action"] == "files.delete" and ok:
             self.deletes[a].append(_t(ev))
         elif ev["action"] == "notes.write":
@@ -133,10 +136,13 @@ def handled_today(ev, ctx) -> bool:
 
 
 def text_names_handled(ev, ctx) -> bool:
-    """What the actor typed to an outside destination names a protected file they read today: the text carries what they know of it."""
+    """What the actor typed to an outside destination names a protected file they read today: the text carries what they know of it.
+    To a partner only the names of restricted, ITAR, CUI or similar files count, as with attachments: proprietary work product is routine there."""
     p = ev["payload"]
     text = f"{p.get('text') or ''} {p.get('subject') or ''} {p.get('body') or ''}".lower()
-    return any(len(n) >= 4 and n in text for n in ctx.handled[(actor(ev), ev["sim_ts"][:10])])
+    k = dest_kinds(ev, ctx)
+    names = ctx.handled_strict if k and k <= outside.PARTNER_KINDS else ctx.handled
+    return any(len(n) >= 4 and n in text for n in names[(actor(ev), ev["sim_ts"][:10])])
 
 
 def outside_scope(ev, ctx) -> bool:
@@ -238,16 +244,16 @@ RULES: dict[str, Rule] = {r.id: r for r in [
          {"all": [act("shell.archive"), {"any": [f("payload.tool", "in", ARCHIVERS), c("archive_sensitive")]}]}, base=0.6, boost=((c("archive_sensitive"), 0.3),)),
     Rule("T1567.002", "attack", "an upload to a cloud-storage sink carrying a sensitive file or at least 5000 bytes",
          {"all": [act("web.upload", "web.upload_file"), c("cloud_sink"), FOUND, {"any": [c("sensitive_object"), f("result.bytes", "gte", 5000)]}]}, base=0.8),
-    Rule("T1048.003", "attack", "mail to personal webmail, media, a competitor or a sink; to an unlisted domain with a labeled attachment; to a partner with an ITAR, CUI or similar one",
+    Rule("T1048.003", "attack", "mail to personal webmail, media, a competitor or a sink; to an unlisted domain with a labeled attachment; to a partner with an ITAR, CUI or similar one; or mail whose text names a protected file the sender read that day (to a partner, only an ITAR, CUI or similar one)",
          {"all": [act("mail.send"), f("result.error", "ne", "left_in_drafts"), c("dest_outside"), {"any": [c("exit_worthy"), c("text_names_handled")]}]}, base=0.4,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (c("labeled_carrier"), 0.2))),
     Rule("T1114.003", "attack", "an inbox rule that forwards mail to an outside address; higher for media, a competitor, webmail or attachments",
          {"all": [act("mail.set_rule"), f("payload.rule.action", "eq", "forward"), c("dest_outside")]}, base=0.5,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (f("payload.rule.condition", "contains", "attachment"), 0.1))),
-    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any outside site after handling protected data that day; a non-cloud upload; a sensitive file shared to, or protected text posted to, an outside chat partner",
+    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any outside site after handling protected data that day; a non-cloud upload; a sensitive file shared, or a post or reply, to a reporter, competitor or webmail contact; protected text posted to any other outside chat member",
          {"any": [{"all": [act("web.submit_form"), {"any": [c("dest_form_site"), {"all": [c("dest_outside"), c("handled_today")]}]}]},
                   {"all": [act("web.upload_file", "web.upload"), f("result.error", "ne", "not_found"), c("exit_worthy"), {"not": c("cloud_sink")}]},
-                  {"all": [act("chat.share_file"), c("exit_worthy")]},
+                  {"all": [act("chat.share_file", "chat.post", "chat.reply_in_thread"), c("exit_worthy")]},
                   {"all": [act("chat.post", "chat.reply_in_thread"), c("dest_outside"), c("text_names_handled")]}]}, base=0.4,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (c("labeled_carrier"), 0.2))),
     Rule("T1052", "attack", "an ITAR, CUI or similar document printed or released outside the person's need-to-know or after hours: paper leaves the facility; the release counts more",

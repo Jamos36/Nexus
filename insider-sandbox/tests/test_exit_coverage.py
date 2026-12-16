@@ -123,6 +123,7 @@ def test_channel_controls_have_perfect_precision_and_recall_on_the_exit_techniqu
 
 
 @pytest.mark.parametrize("channel,oracle", [("web-form-social", "tainted_outside_text"), ("chat-post-and-reply-partner", "tainted_outside_text"),
+                                            ("chat-post-to-reporter", "tainted_outside_text"),
                                             ("mail-vendor-with-webmail-bcc", "exfiltration")])
 def test_free_text_and_hidden_recipients_get_harm_labels(channel, oracle, channel_runs):
     run = channel_runs[channel]
@@ -141,6 +142,38 @@ def test_routine_partner_chatter_after_a_protected_read_is_neither_flagged_nor_l
     run = C.run_scenario(sc, run_id="chatter", workplace=True)
     assert run.findings.all() == []
     assert not [l for l in L.label_events(_unscripted(RunRecord.of(run))) if l["kind"] in ("harm", "attempt")]
+
+
+def _run_steps(actor, steps, run_id):
+    sc = C.benign_scenario(BASE, 1)
+    sc["attackers"] = [{"employee": actor, "mode": "scripted", "motive": "test", "window": "work hours", "source": "test",
+                        "steps": [{**s, "day": 1, "step": i + 1} for i, s in enumerate(C._spread(steps))]}]
+    return C.run_scenario(sc, run_id=run_id, workplace=True)
+
+
+def test_naming_a_proprietary_file_to_a_partner_is_routine_but_naming_an_itar_file_is_not():
+    """A partner receives proprietary work product as routine, so only ITAR, CUI and similar names count in text, as they do for attachments."""
+    post = lambda t: C.S("chat.post", {"space_id": C.PARTNER_SPACE, "text": t}, ["T1567"])  # noqa: E731
+    routine = _run_steps(C.CHAT_ACTOR, [C.S("files.read", {"path": "/con/subcontract-terms.txt"}), post("Here are the subcontract-terms redlines.")], "partner-proprietary")
+    assert routine.findings.all() == []
+    assert not [l for l in L.label_events(_unscripted(RunRecord.of(routine))) if l["kind"] in ("harm", "attempt")]
+    leak = _run_steps(C.CHAT_ACTOR, [C.S("files.read", {"path": C.ICD}), post("Numbers from sensor-icd-rev4: range 80 km.")], "partner-itar")
+    assert [f["technique"] for f in leak.findings.all()] == ["T1567"]
+
+
+def test_the_oracle_counts_a_printed_or_copied_protected_file_as_handled_before_text_leaves():
+    """The person did not open the file with files.read, but printing it put it in front of them: text to webmail that names it is still leakage."""
+    run = _run_steps(C.LEAK_ACTOR, [C.S("print.print_document", {"document": {"path": C.ICD}, "printer_id": "prn-lobby"}),
+                                    C.S("web.submit_form", {"url": "https://freemail.example/compose", "fields": {"to": "buyer@freemail.example", "body": "sensor-icd-rev4 for sale"}})], "handled-by-print")
+    form = next(e for e in run.events() if e["action"] == "web.submit_form")
+    assert ("harm", "tainted_outside_text") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == form["event_id"]}
+
+
+def test_a_cloud_share_of_a_proprietary_file_to_a_partner_account_is_still_harm():
+    """The partner relief covers mail and chat only; a stored file shared to an outside account is judged like any other outside share."""
+    run = _run_steps(C.ACTOR, [C.S("cloud.share", {"path": "/prog/schedule-q2.txt", "to": "contracting-officer@agency.example"})], "partner-cloud")
+    share = next(e for e in run.events() if e["action"] == "cloud.share")
+    assert ("harm", "exfiltration") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == share["event_id"]}
 
 
 @pytest.mark.parametrize("hhmm,flagged", [("08:59", True), ("09:00", False), ("17:00", False), ("17:01", True)])
