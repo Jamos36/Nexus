@@ -1,13 +1,15 @@
-"""Command line: validate a scenario, run it, replay it, import Chimera attacks, probe the lab."""
+"""Command line: validate a scenario, run it, replay it, import Chimera attacks, probe the lab, set the user's API key and spend limit."""
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 from collections import Counter
 
-from . import chimera, engine
+from . import chimera, engine, settings
 from . import scenario as sc_mod
+from .spend import PaidCallsOff
 
 
 def main(argv=None) -> int:
@@ -18,7 +20,21 @@ def main(argv=None) -> int:
     p = sub.add_parser("replay"); p.add_argument("scenario")
     c = sub.add_parser("import-chimera"); c.add_argument("attacks_dir")
     lb = sub.add_parser("lab"); lb.add_argument("action", choices=["probe"]); lb.add_argument("scenario")
+    st = sub.add_parser("settings", help="your Anthropic API key and the most paid calls may spend").add_subparsers(dest="what", required=True)
+    st.add_parser("show", help="print the settings, the key masked, and what has been spent")
+    k = st.add_parser("api-key", help="save your API key; it is asked for with typing hidden, or read from standard input")
+    k.add_argument("--spend-limit", type=float, metavar="USD", help="also set the spend limit")
+    k.add_argument("--clear", action="store_true", help="remove the saved key")
+    lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
+    lim.add_argument("usd", type=float)
     a = ap.parse_args(argv)
+
+    if a.cmd == "settings":
+        try:
+            return _settings(a)
+        except settings.SettingsError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
 
     if a.cmd == "validate":
         sc = sc_mod.load(a.scenario)
@@ -29,10 +45,18 @@ def main(argv=None) -> int:
         if a.days:
             sc["run"]["workdays"] = a.days
         run = engine.Run(sc, run_dir=a.out)
-        reason = run.run_sync()
+        try:
+            reason = run.run_sync()
+        except PaidCallsOff as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         ev = run.events()
-        print(json.dumps({"stop_reason": reason, "events": len(ev), "digest": engine.events_digest(ev), "by_driver": Counter(e["truth"]["driver"] for e in ev),
-                          "spent_usd": round(run.router.spent, 4)}))
+        paid = run.providers["anthropic"]
+        out = {"stop_reason": reason, "events": len(ev), "digest": engine.events_digest(ev), "by_driver": Counter(e["truth"]["driver"] for e in ev),
+               "spent_usd": round(run.router.spent, 4), "paid_calls": paid.calls, "paid_usd": round(paid.usd, 4)}
+        if reason == "spend_limit":
+            out["why"] = run.control_log[-1]
+        print(json.dumps(out))
     elif a.cmd == "replay":
         sc = sc_mod.load(a.scenario)
         orig = engine.Run(sc, run_id="orig")
@@ -54,6 +78,21 @@ def main(argv=None) -> int:
             print(json.dumps({"probe": lab.probe(first), "audit_violations": lab.audit()}))
         finally:
             lab.down()
+    return 0
+
+
+def _settings(a) -> int:
+    if a.what == "spend-limit":
+        settings.set_spend_limit(a.usd)
+    if a.what == "api-key":
+        if a.spend_limit is not None:
+            settings.set_spend_limit(a.spend_limit)
+        if a.clear:
+            settings.clear_api_key()
+        else:
+            key = getpass.getpass("Anthropic API key (typing is hidden): ") if sys.stdin.isatty() else sys.stdin.readline()
+            settings.set_api_key(key)
+    print(json.dumps(settings.summary(), indent=1))
     return 0
 
 

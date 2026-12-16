@@ -19,8 +19,9 @@ from . import npc as npcmod
 from . import replies
 from . import scenario as sc_mod
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
-from .router import CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
+from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .services import FilesService, IamService, MessagingService, WebService
+from .spend import PaidCallsOff, SpendLimitReached
 from .util import canonical, parse_hhmm, sha256_hex
 
 SYSTEM_SCHEMAS = {
@@ -93,7 +94,7 @@ class Run:
             for k, j in replay_cache_from.rows("select k, json from llm_cache"):
                 self.store.db.execute("create table if not exists llm_cache(k text primary key, json text)")
                 self.store.put("insert or ignore into llm_cache values(?,?)", (k, j))
-        self.providers = {"mock": MockProvider(), "ollama": OllamaProvider(), **(providers or {})}
+        self.providers = {"mock": MockProvider(), "ollama": OllamaProvider(), "anthropic": AnthropicProvider(), **(providers or {})}
         self._mk_router()
         self.replay_patches = sorted(patches or [], key=lambda p: p["patch_no"])
         self.replay_end = replay_end
@@ -303,9 +304,12 @@ class Run:
                     day += 1
             if reason is None:
                 reason, day, tick = "last_workday", day - 1, self.ticks_per_day
-        except CacheMiss as e:
+        except SpendLimitReached as e:
             self.control_log.append(str(e))
-            self.stop_reason = "cache_miss"
+            reason = "spend_limit"
+        except (CacheMiss, PaidCallsOff) as e:
+            self.control_log.append(str(e))
+            self.stop_reason = "cache_miss" if isinstance(e, CacheMiss) else "paid_calls_off"
             with self.cond:
                 self.status = "stopped"
                 self.cond.notify_all()

@@ -47,9 +47,34 @@ A blocked call is `outcome: error` with `gate: block`; the envelope has no separ
 ## Run control
 
 `Run.pause()`, `edit(ops)` (only while paused or before start; stored as numbered patch with simulated time and applied at the tick
-boundary), `resume()`, `stop()`. A run also stops itself at `last_workday`, `spend_cap` or `real_time_limit`.
+boundary), `resume()`, `stop()`. A run also stops itself at `last_workday`, `spend_cap` (the scenario's own cap, at its pricing table),
+`real_time_limit` or `spend_limit` (your spend limit for paid calls, below).
 `engine.replay(run)` reapplies the patches at the same boundaries and answers every model call from the response cache; a missing cache
 entry stops it with `cache_miss`. Edit paths address list items by id: `employees[id=e_pm].persona.home_life`.
+
+## Your API key and spend limit
+
+AI agents whose model tier names `anthropic:<model id>` (for example `anthropic:claude-sonnet-5-5`) call the Anthropic Messages API with
+your own key. Enter the key and the most the sandbox may spend with it:
+
+```
+python -m insider_sandbox settings api-key --spend-limit 100   # asks for the key with typing hidden (or reads it from standard input)
+python -m insider_sandbox settings spend-limit 150             # change the limit later, for example after adding credit
+python -m insider_sandbox settings show                        # key masked, limit, spent, in flight, remaining
+python -m insider_sandbox settings api-key --clear
+```
+
+Both are kept in `settings.json` in your settings folder (`%APPDATA%\insider-sandbox` on Windows, `~/.config/insider-sandbox` elsewhere,
+or `INSIDER_SANDBOX_HOME`), never in the checkout, a run folder or an event. Paid calls stay off until both are set, and a model with no
+list price in `spend.PRICES` is refused rather than counted as free.
+
+The limit covers every run on the machine together. Before each call is sent, `spend.Ledger` reserves the most it could cost (each
+byte of its text as one input token plus the reply's whole `max_tokens`, at list price, with the 1.1x US-inference uplift) and refuses
+it when that, everything spent and every call in flight would pass the limit; the run then stops with `spend_limit`. When the reply
+comes back its reported usage replaces the reservation. A call that fails with no billing answer (a server error or a dropped
+connection) stays counted at its reservation; one the API rejected outright (400, 401, 403, 404, 413, 429) counts nothing. Because
+every call reserves its worst case, a run stops with a little of the limit unspent. The ledger counts only this sandbox's calls: other
+use of the same key is not seen. Replays read the response cache and never call or charge.
 
 ## Lab (Docker)
 
@@ -86,7 +111,7 @@ pytest            # offline; the docker-marked test needs a running Docker engin
 ## Known limits
 
 - Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts 2-5 replace chat, mail, web and print.
-- `AnthropicProvider` and `OllamaProvider` are written but not exercised offline; the mock model is the tested path.
+- `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
 - Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
 - `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into
   forks belong to later parts (snapshots are stored per day and `World.restore` works).

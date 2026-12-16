@@ -17,6 +17,14 @@ def scenario():
     return copy.deepcopy(sc_mod.load(EXAMPLE))
 
 
+@pytest.fixture(autouse=True)
+def sandbox_home(tmp_path, monkeypatch):
+    """Each test gets its own settings folder, so none reads or changes the user's real API key, spend limit or ledger."""
+    home = tmp_path / "sandbox-home"
+    monkeypatch.setenv("INSIDER_SANDBOX_HOME", str(home))
+    return home
+
+
 class RecordingProvider(Provider):
     """Mock model that remembers every request so tests can read what an agent was told."""
 
