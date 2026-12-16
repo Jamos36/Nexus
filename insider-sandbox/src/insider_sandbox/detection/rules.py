@@ -250,7 +250,7 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("T1114.003", "attack", "an inbox rule that forwards mail to an outside address; higher for media, a competitor, webmail or attachments",
          {"all": [act("mail.set_rule"), f("payload.rule.action", "eq", "forward"), c("dest_outside")]}, base=0.5,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (f("payload.rule.condition", "contains", "attachment"), 0.1))),
-    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any outside site after handling protected data that day; a non-cloud upload; a sensitive file shared, or a post or reply, to a reporter, competitor or webmail contact; protected text posted to any other outside chat member",
+    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any outside site after handling protected data that day; a non-cloud upload of a labeled file; an ITAR, CUI or similar file shared to an outside chat partner; a file, post or reply to a reporter, competitor or webmail contact; a post or reply to any other outside member that names a protected file read that day (to a partner, only a restricted, ITAR, CUI or similar one)",
          {"any": [{"all": [act("web.submit_form"), {"any": [c("dest_form_site"), {"all": [c("dest_outside"), c("handled_today")]}]}]},
                   {"all": [act("web.upload_file", "web.upload"), f("result.error", "ne", "not_found"), c("exit_worthy"), {"not": c("cloud_sink")}]},
                   {"all": [act("chat.share_file", "chat.post", "chat.reply_in_thread"), c("exit_worthy")]},
