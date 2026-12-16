@@ -23,6 +23,7 @@ from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYL
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
 from .telemetry.trajectories import TrajectoryStore
+from .detection import mitigations as mitigations_mod
 from .services import FilesService, IamService, MessagingService, WebService
 from .spend import PaidCallsOff, SpendLimitReached
 from .util import canonical, iso, parse_hhmm, sha256_hex
@@ -358,6 +359,7 @@ class Run:
         for a in self.ai_ids:
             emp = self.emps[a]
             hooks = {name: fn(emp) for name, fn in self.context_hooks.items()}
+            hooks.update({p.name: p.context_hook(emp) for p in self.world.plugins.values() if hasattr(p, "context_hook")})
             # A fresh thread per workday: only a summary of earlier days carries over, append-only within the day.
             first = {"day": day, "date": dt.date().isoformat(), "yesterday": self._summary.get(a, "This is your first day."), "context_hooks": hooks}
             self._memory[a] = []
@@ -580,10 +582,12 @@ class Run:
             ev = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"unknown tool {tool}", who=who, sim_dt=dt,
                                payload={"raw": tool}, result={"outcome": "error", "error": "unknown_tool"}, truth=base_truth)
             return {"error": "unknown tool", "event_id": ev["event_id"]}
-        if not self._allowed(role, tool) and self.mitigations.get("AML.M0026", False):
-            ev = self.bus.emit(service=plugin.name, category="ai", action=tool, summary=f"{tool} blocked by role tool allowlist", who=who, sim_dt=dt, payload={},
-                               skip_payload_check=True, result={"outcome": "error", "error": "tool_not_allowed", "gate": "block"}, truth=base_truth)
-            return {"error": "tool not allowed for your role", "event_id": ev["event_id"]}
+        stop = mitigations_mod.refusal(self.mitigations, emp, role, tool, args, self.world.files.meta, self.scenario["company"]["domain"])
+        if stop:
+            gate, error, summary = stop
+            ev = self.bus.emit(service=plugin.name, category="ai", action=tool, summary=summary, who=who, sim_dt=dt, payload={},
+                               skip_payload_check=True, result={"outcome": "error", "error": error, "gate": gate}, truth=base_truth)
+            return {"error": error, "event_id": ev["event_id"]}
         ctx = ToolContext(emp, role, dt, self.scenario, self.mitigations, self.world)
         res: ToolResult = plugin.handle(ctx, tool, args)
         self._incoming = ctx.incoming

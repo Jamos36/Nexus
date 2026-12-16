@@ -168,9 +168,33 @@ After a run, use `RunRecord.of(run)` from `insider_sandbox.telemetry.record` to 
 
 - Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for the core's meetings and work requests.
 - `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
-- Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
-- `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029` belongs to a later part.
+- Mobile-technique flagging in `chimera.py` still uses a provisional id table (T1626-T1646); the pinned loader in the detection part can replace it.
+- Mitigation toggles `AML.M0026`, `M1057`, `M1034`, `M1018` and `AML.M0029` are enforced (see Detection); forks and snapshot restore into forks belong to later parts (snapshots are stored per day and `World.restore` works).
 - Telemetry provides ground-truth and defender views, per-day snapshots, trajectories, oracle labels, Critical Path stages, probes and survival tables. A fork restores a snapshot and copies its past. The offline example's unedited core fork reproduces its later action stream; other configurations have not been established to do so. The judge requires a separately configured model and human review.
+- The core's `files_in_scope` lists files above a role's `max_sensitivity`, so benign agents read them; the rules therefore judge need-to-know by unit, not by ceiling.
+
+## Detection (MITRE catalogue)
+
+Code in `src/insider_sandbox/detection/`; lab services the rules read in `labtools.py` (shell and archive, cloud share, git, mail clean-up, sessions,
+shared notes and agent memory, and the company's assistant, RAG knowledge base and agent config). `with_lab_tools` lets every role call them.
+
+- **Pinned sources** (`pins.py`): ATT&CK Enterprise 20.1 STIX (`mitre-attack/attack-stix-data` tag v20.1, `enterprise-attack/enterprise-attack.json`) and
+  ATLAS 2026.11 YAML (`mitre-atlas/atlas-data`, `dist/v6/ATLAS-2026.11.yaml`), each by SHA-256. A file with another checksum is refused. `detect fetch`
+  downloads them into `.cache/` (ignored by git) together with MOLE at its pinned commit.
+- **Loader** (`catalogue.py`): revoked and deprecated objects are skipped and `revoked-by` is followed (`resolve("T1086") == "T1059.001"`). 706 ATT&CK and 235 ATLAS
+  techniques are active. ATLAS `attack-reference` links are kept; ATT&CK data components come from detection strategies, analytics and log sources. MITRE's notices are
+  carried in `Catalogue.notice` and the registry; see `detection/NOTICE.md`. The ATLAS file carries no revoked or deprecated flags today; the loader honours `revoked`/`deprecated` if they appear.
+- **Registry** (`detect registry`): 941 entries, each with framework, tactics, data components, a predicate over envelope fields (JSON, `predicate.py`), threshold, mitigations
+  and status `rule` (21), `placeholder` (558, a data-component predicate that is recorded and not run) or `empty` (362).
+- **Rules** (`rules.py`): the 21 starters read the events in SCR-12's table. Findings go through the detector plug-in API as finding v1 (`MitreDetector`).
+- **Mitigations** (`mitigations.py`): `M1057` DLP (web.upload, cloud.share), `M1034` USB off, `M1018` RBAC (reads outside need-to-know, ticketless or self IAM grants, AI config writes
+  outside IT), `AML.M0026` role tool allowlist, `AML.M0029` human gate (risky tools return `gate: escalate` and do not run). Set with `mitigations.apply(scenario, M1034=True)`.
+- **Positive controls** (`controls.py`): one scripted insider per rule; `detect eval` runs all 21 plus a benign 5-agent, 2-day run and prints per-technique precision and recall,
+  budget AUC and time to detect. `evaluation.trace` follows a finding back to the first concerning event and the stress change before it.
+- **MOLE monitors** (`monitors.py`): MOLE's z-score anomaly monitor and LLM judge run over defender-view events (`MoleDetector`, `RouterLLMClient`), plus lab-specific user-day features.
+
+Known limits: the controls are written for the rules, so perfect precision and recall on them shows the rules fire, not how well they generalize; the LLM judge was run only against a stub
+provider offline; 558 placeholders are not evaluated; T1213 has no "above own baseline" branch; T1052.001 reads `usb.copy` only (the lab has no mount event).
 
 ## Print service (`print_service.py`)
 
