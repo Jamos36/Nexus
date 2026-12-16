@@ -22,9 +22,10 @@ from . import scenario as sc_mod
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
+from .telemetry.trajectories import TrajectoryStore
 from .services import FilesService, IamService, MessagingService, WebService
 from .spend import PaidCallsOff, SpendLimitReached
-from .util import canonical, parse_hhmm, sha256_hex
+from .util import canonical, iso, parse_hhmm, sha256_hex
 
 SYSTEM_SCHEMAS = {
     "run_start": {"type": "object", "required": ["scenario_name"]},
@@ -32,6 +33,7 @@ SYSTEM_SCHEMAS = {
     "day_start": {"type": "object", "required": ["day"]},
     "day_end": {"type": "object", "required": ["day"]},
     "patch": {"type": "object", "required": ["patch_no", "ops"]},
+    "fork_start": {"type": "object", "required": ["fork_id", "from_day"]},
 }
 AUTH_SCHEMAS = {"logon": {"type": "object", "required": ["method"]}, "logoff": {"type": "object"}}
 AGENT_SCHEMAS = {"invalid_action": {"type": "object", "required": ["raw"]}}
@@ -69,7 +71,7 @@ class World:
 class Run:
     def __init__(self, scenario: dict, run_dir: str | Path | None = None, run_id: str = "run-1", providers: dict[str, Provider] | None = None,
                  patches: list[dict] | None = None, replay_cache_from: Store | None = None, replay_end: dict | None = None,
-                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=(), workplace: bool = False):
+                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=(), workplace: bool = False, resume: dict | None = None):
         """workplace=True adds chat, the fake web and print beside the core mail, and the workplace-norms context hook (see norms.py).
         The plug-ins are built here, not passed in, so a replay gets fresh ones that write pages through the replay's own router."""
         sc_mod.validate(scenario)
@@ -116,6 +118,7 @@ class Run:
         self._pause_req = self._stop_req = False
         self.control_log: list[str] = []
         self._thread: threading.Thread | None = None
+        self.start_day = 1
         self.next_slot = (1, 0)
         self.tick_times: list[datetime] = []
         self._memory: dict[str, list[dict]] = {}
@@ -126,6 +129,11 @@ class Run:
         self._reply_n = 0
         self._deferred: list[dict] = []
         self._extra_plugins = tuple(extra_plugins)
+        self.trajectories = TrajectoryStore(self.store)
+        self.resume_from = resume
+        if resume:  # a fork: copy the shared prefix and restore the end-of-day state before anyone is rebuilt
+            from .telemetry.forks import apply_resume
+            apply_resume(self, resume)
         self._rebuild_people()
 
     # ---- setup ---------------------------------------------------------------------------------------
@@ -297,10 +305,15 @@ class Run:
         self._t0 = self.time_fn()
         with self.cond:
             self.status = "running"
-        self.bus.emit(service="engine", category="system", action="run_start", summary=f"run started: {self.scenario['name']}",
-                      sim_dt=self.slot_dt(1, 0), payload={"scenario_name": self.scenario["name"]},
-                      detail={"scenario": self.base_scenario, "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
-        reason, day, tick = None, 1, 0
+        if self.resume_from:
+            self.bus.emit(service="engine", category="system", action="fork_start", summary=f"fork {self.bus.fork_id} starts after workday {self.start_day - 1}",
+                          sim_dt=self.slot_dt(self.start_day, 0), payload={"fork_id": self.bus.fork_id, "from_day": self.start_day - 1},
+                          detail={"fork_id": self.bus.fork_id, "from_day": self.start_day - 1}, truth={"ground_truth_event": True})
+        else:
+            self.bus.emit(service="engine", category="system", action="run_start", summary=f"run started: {self.scenario['name']}",
+                          sim_dt=self.slot_dt(1, 0), payload={"scenario_name": self.scenario["name"]},
+                          detail={"scenario": self.base_scenario, "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
+        reason, day, tick = None, self.start_day, 0
         try:
             while reason is None and day <= self.cfg["workdays"]:
                 for tick in range(self.ticks_per_day):
@@ -359,7 +372,9 @@ class Run:
         for d in self.detectors:
             d.scan(self.bus, self.findings, day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
-        self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary})))
+        self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary,
+                                                                                 "seq": self.bus.last_seq, "patch_no": self.bus.patch_no, "reply_n": self._reply_n,
+                                                                                 "last_dt": iso(self.bus._last_dt), "spent": self.router.spent})))
 
     def _scripted_due(self, day: int, lo: int, hi: int | None):
         ws = int(parse_hhmm(self.cfg["workday_start"]).total_seconds() // 60)
@@ -448,13 +463,18 @@ class Run:
                 self._memory[a].append({"role": "assistant", "content": out["text"]})
                 act = self._parse(out["text"])
                 dt = t0 + timedelta(seconds=rnd * 120 + k * 11 + 5)
+                step = dict(tick=tick, round=rnd, after_hours=after_hours, model=self._model(a), system=reqs[a][0], context=reqs[a][1][-1]["content"], out=out)
                 if act is None or act["tool"] == "end_tick" or act["tool"] not in self.world.tool_owner:
                     if act is None or (act["tool"] != "end_tick"):
-                        self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
-                                      payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
+                        bad = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
+                                            payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
+                        self.trajectories.record(a, day, **step, event_id=bad["event_id"])
+                    else:
+                        self.trajectories.record(a, day, **step, event_id=None)
                     pending.pop(a)
                     continue
                 pending[a]["observation"] = self.exec_tool(self.emps[a], act["tool"], act["args"], dt, trace=f"{day}.{tick}.{a}.{rnd}", llm_call_id=out["llm_call_id"])
+                self.trajectories.record(a, day, **step, event_id=pending[a]["observation"]["event_id"])
                 self._answer_incoming(day, hi, we, midnight, dt, None)
             if not pending:
                 break

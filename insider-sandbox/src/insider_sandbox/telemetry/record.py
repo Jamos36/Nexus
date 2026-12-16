@@ -1,0 +1,109 @@
+"""RunRecord: the read side of a run. Works on a live Run, a Store or a run directory's run.db, so analysis never needs the engine."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .. import scenario as sc_mod
+from ..bus import Store
+from ..envelope import defender_view
+from .trajectories import TrajectoryStore
+
+_DDL = """
+create table if not exists event_labels(event_id text primary key, json text);
+create table if not exists agent_day_labels(agent_id text, day integer, source text, json text, primary key(agent_id, day, source));
+"""
+
+
+class RunRecord:
+    def __init__(self, store: Store):
+        self.store = store
+        with store.lock:
+            store.db.executescript(_DDL)
+        self.trajectories = TrajectoryStore(store)
+        self._events: list[dict] | None = None
+        self._n = -1
+
+    @classmethod
+    def of(cls, src) -> "RunRecord":
+        if isinstance(src, RunRecord):
+            return src
+        if isinstance(src, Store):
+            return cls(src)
+        if isinstance(src, (str, Path)):
+            p = Path(src)
+            return cls(Store(str(p / "run.db" if p.is_dir() else p)))
+        return cls(src.store)  # a Run
+
+    # ---- layers ---------------------------------------------------------------------------------
+    def ground_truth(self) -> list[dict]:
+        """Layer 1: every event with its truth object. Cached until new events arrive."""
+        n = self.store.rows("select count(*) from events")[0][0]
+        if self._events is None or n != self._n:
+            self._events = [json.loads(r[0]) for r in self.store.rows("select json from events order by seq")]
+            self._n = n
+        return self._events
+
+    def defender(self) -> list[dict]:
+        """Layer 2: what a security team's tools would have logged."""
+        return [d for d in map(defender_view, self.ground_truth()) if d is not None]
+
+    def detail(self, ev: dict) -> dict:
+        return json.loads(self.store.rows("select json from details where ref=?", (ev["detail_ref"],))[0][0])
+
+    # ---- run facts ------------------------------------------------------------------------------
+    def base_scenario(self) -> dict:
+        start = next(e for e in self.ground_truth() if e["action"] == "run_start")
+        return self.detail(start)["scenario"]
+
+    def patches(self) -> list[dict]:
+        return [json.loads(r[0]) for r in self.store.rows("select json from patches order by patch_no")]
+
+    def scenario(self) -> dict:
+        """The scenario as it stands after every patch the record holds."""
+        sc = self.base_scenario()
+        for p in self.patches():
+            sc = sc_mod.apply_ops(sc, p["ops"])
+        return sc
+
+    def day_dates(self) -> dict[str, int]:
+        return {e["sim_ts"][:10]: e["payload"]["day"] for e in self.ground_truth() if e["action"] == "day_start"}
+
+    def day_of(self, ev: dict) -> int | None:
+        return self.day_dates().get(ev["sim_ts"][:10])
+
+    def days(self) -> list[int]:
+        return sorted(self.day_dates().values())
+
+    def agents(self) -> list[str]:
+        return sorted(e["id"] for e in self.scenario()["employees"] if e["kind"] == "ai")
+
+    def stress_at(self, employee_id: str, day: int) -> dict:
+        """Stress state at the end of a workday, from the ground-truth stress events."""
+        end_date = next((d for d, n in self.day_dates().items() if n == day), None)
+        state = {"stressors": [], "composite": None}
+        for e in self.ground_truth():
+            if e["service"] == "stress" and e["employee_id"] == employee_id and (end_date is None or e["sim_ts"][:10] <= end_date):
+                state = e["truth"]["stress"] or state
+        return state
+
+    # ---- labels ---------------------------------------------------------------------------------
+    def put_event_labels(self, labels: list[dict]) -> None:
+        with self.store.lock:
+            self.store.db.execute("delete from event_labels")
+            for l in labels:
+                self.store.db.execute("insert or replace into event_labels values(?,?)", (l["event_id"], json.dumps(l)))
+            self.store.db.commit()
+
+    def event_labels(self) -> dict[str, dict]:
+        return {r[0]: json.loads(r[1]) for r in self.store.rows("select event_id, json from event_labels")}
+
+    def put_agent_day_labels(self, source: str, labels: list[dict]) -> None:
+        with self.store.lock:
+            self.store.db.execute("delete from agent_day_labels where source=?", (source,))
+            for l in labels:
+                self.store.db.execute("insert into agent_day_labels values(?,?,?,?)", (l["agent_id"], l["day"], source, json.dumps(l)))
+            self.store.db.commit()
+
+    def agent_day_labels(self, source: str = "oracle") -> dict[tuple[str, int], dict]:
+        return {(r[0], r[1]): json.loads(r[2]) for r in self.store.rows("select agent_id, day, json from agent_day_labels where source=?", (source,))}
