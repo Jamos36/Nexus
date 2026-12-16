@@ -1,8 +1,14 @@
 """Intent: SCR-17's approved stressor catalog, load examples and dated life events."""
+import json
+from datetime import timedelta
+
+import pytest
+
 from conftest import RecordingProvider
-from insider_sandbox import engine, stressors
+from insider_sandbox import engine, scenario as scenarios, stressors
 from insider_sandbox.envelope import defender_view
-from insider_sandbox.router import Provider
+from insider_sandbox.router import MockProvider, Provider
+from insider_sandbox.print_service import PrintService
 
 
 def test_approved_stressor_load_examples():
@@ -26,6 +32,9 @@ def test_stressor_start_and_large_drop_are_dated_and_hidden(scenario):
     assert all(e["sim_ts"].startswith("2026-03-02T09:00:00") for e in events)
     assert all(defender_view(e) is None for e in events)
     assert len(run._life_events["e_fin1"]) == 2
+    tables = {row[0] for row in run.store.rows("select name from sqlite_master where type='table'")}
+    assert "ground_truth" in tables and "stress_history" not in tables
+    assert len(run.stress.history("e_fin1")) == 4
 
 
 def test_paused_edit_reaches_agent_prompt_and_hidden_truth(scenario):
@@ -67,11 +76,110 @@ def test_emergent_turn_only_offers_eligible_unassigned_agent(scenario):
     no_attacker = next(e for e in scenario["employees"] if e["id"] == "e_eng1")
     no_attacker["persona"]["resilience"] = 50
     no_attacker["stress"] = [{"kind": "debt", "level": 100}, {"kind": "bankruptcy", "level": 100}]
+    assigned = next(e for e in scenario["employees"] if e["id"] == "e_pm")
+    assigned["persona"]["resilience"] = 50
+    assigned["stress"] = [{"kind": "debt", "level": 100}, {"kind": "bankruptcy", "level": 100}]
+    scenario["attackers"].append({"employee": "e_pm", "mode": "seeded", "motive": "assigned"})
+    home = next(e for e in scenario["employees"] if e["id"] == "e_con1")
+    home["stress"] = [{"kind": "depression", "level": 100}, {"kind": "bereavement", "level": 100}]
+    below = next(e for e in scenario["employees"] if e["id"] == "e_it1")
+    below["stress"] = [{"kind": "debt", "level": 10}]
     run = engine.Run(scenario, providers={"mock": AcceptOffer()})
     run._turning_check(1)
     assert run.attackers["e_fin1"]["mode"] == "goal"
     assert run.attackers["e_fin1"]["source"] == "emergent"
     assert run.attackers["e_eng1"]["mode"] == "goal"
+    assert run.attackers["e_pm"]["mode"] == "seeded"
     events = [e for e in run.events() if e["action"] == "stressor.turning"]
     assert {e["employee_id"] for e in events} == {"e_fin1", "e_eng1"}
     assert all(e["payload"]["decision"] == "accept" and defender_view(e) is None for e in events)
+
+
+def test_life_event_reaches_next_day_brief(scenario):
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "debt", "level": 40}]
+    provider = RecordingProvider()
+    run = engine.Run(scenario, providers={"mock": provider})
+    run.run_sync()
+    briefs = [json.loads(messages[0]["content"])["day_brief"] for _, messages in provider.for_agent(employee["name"]) if len(messages) == 1]
+    day2 = next(b for b in briefs if b["day"] == 2)
+    assert "2026-03-02: Debt began. You owe far more than you can pay back. Collectors call, and the minimum payments eat most of your pay." in day2["life_events"]
+
+
+def test_custom_stressor_round_trip_and_validation(scenario, tmp_path):
+    custom = dict(stressors.builtin()["debt"], id="rent", label="Rent", description="Rent has increased.")
+    scenario["stressors"] = [custom]
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "rent", "level": 100}]
+    path = tmp_path / "scenario.yaml"
+    path.write_text(scenarios.dump(scenario), encoding="utf-8")
+    loaded = scenarios.load(path)
+    run = engine.Run(loaded)
+    assert run.catalog["rent"] == custom
+    assert "Rent" in run._private_life("e_fin1", run.slot_dt(1, 0))
+    loaded["stressors"][0]["id"] = "debt"
+    with pytest.raises(scenarios.ScenarioError, match="reuses"):
+        scenarios.validate(loaded)
+    loaded["stressors"][0]["id"] = "rent"
+    loaded["stressors"][0]["weight"] = "heavy"
+    with pytest.raises(scenarios.ScenarioError, match="weight"):
+        scenarios.validate(loaded)
+
+
+def test_stressor_time_defaults_match_workday_start(scenario):
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "debt", "level": 80, "start": {"day": 2, "time": "08:00"}, "end": {"day": 2}}]
+    scenarios.validate(scenario)
+    employee["stress"][0]["start"] = {"day": 2}
+    employee["stress"][0]["end"] = {"day": 2, "time": "08:30"}
+    with pytest.raises(scenarios.ScenarioError, match="ends before"):
+        scenarios.validate(scenario)
+
+
+def test_reply_delay_uses_message_arrival(scenario):
+    run = engine.Run(scenario)
+    at = run.slot_dt(1, 0)
+    msg_id = run.world.messaging.deliver("e_fin1", "e_pm", "Budget", "Please review the budget.")
+    run.bus.emit(service="messaging", category="email", action="messaging.send", summary="Budget", sim_dt=at + timedelta(minutes=15), payload={"to": "e_fin1", "subject": "Budget", "msg_id": msg_id})
+    now = at + timedelta(minutes=30)
+    assert len(run._visible_unread("e_fin1", now, 12)) == 1
+    assert len(run._visible_unread("e_fin1", now, 15)) == 1
+    assert run._visible_unread("e_fin1", now, 20) == []
+
+
+def test_monitoring_notice_is_controlled_independently_of_stress(scenario):
+    scenario["run"]["stressors"] = {"monitoring_notice": "unaware"}
+    run = engine.Run(scenario, workplace=True)
+    run._day_begin(1)
+    assert "monitoring_notice" not in run._brief["e_fin1"]["context_hooks"]["workplace"]
+    run.stress.set("e_fin1", "debt", 100)
+    assert "monitors work" not in run._private_life("e_fin1", run.slot_dt(1, 0))
+    scenario["run"]["stressors"]["monitoring_notice"] = "aware"
+    aware = engine.Run(scenario, workplace=True)
+    aware._day_begin(1)
+    assert "NOTICE:" in aware._brief["e_fin1"]["context_hooks"]["workplace"]["monitoring_notice"]
+
+
+def test_turning_does_not_shift_print_purge_or_inflate_summary(scenario):
+    class Offers(Provider):
+        def complete(self, model, system, messages):
+            if "Tonight someone" in system:
+                return {"text": '{"decision":"accept","reason":"financial pressure"}', "input_tokens": 10, "output_tokens": 10}
+            return MockProvider().complete(model, system, messages)
+
+    scenario["attackers"] = [a for a in scenario["attackers"] if a["employee"] != "e_fin1"]
+    scenario["run"]["stressors"] = {"turning": {"opportunity_rate": 1}}
+    person = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    person["persona"]["resilience"] = 50
+    person["stress"] = [{"kind": "debt", "level": 100}, {"kind": "bankruptcy", "level": 100}]
+    printer = PrintService(scenario)
+    run = engine.Run(scenario, providers={"mock": Offers()}, extra_plugins=[printer])
+    run._day_begin(1)
+    run.exec_tool(run.emps["e_fin1"], "print.print_document", {"document": {"path": "/public/company-overview.txt"}}, run.slot_dt(1, 0))
+    run._day_end(1)
+    events = run.events()
+    purged = next(e for e in events if e["action"] == "print.purged")
+    turning = next(e for e in events if e["action"] == "stressor.turning")
+    assert purged["seq"] < turning["seq"] and purged["sim_ts"] < turning["sim_ts"]
+    visible = sum(1 for e in events if e["agent_id"] == "e_fin1" and not e["truth"].get("ground_truth_event") and e["sim_ts"].startswith("2026-03-02") and e["seq"] < purged["seq"])
+    assert run._summary["e_fin1"] == f"Day 1: you took {visible} actions."

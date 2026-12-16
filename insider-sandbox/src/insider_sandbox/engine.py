@@ -141,7 +141,6 @@ class Run:
         self._announced: set[tuple[str, str]] = set()
         self._turned: dict[str, dict] = {}
         self._synced_stress: dict[str, dict[str, dict]] = {}
-        self._first_seen: dict[tuple[str, int], datetime] = {}
         self._tick_sched: dict[str, dict] = {}
         self.trajectories = TrajectoryStore(self.store)
         self.resume_from = resume
@@ -232,7 +231,7 @@ class Run:
 
     def _private_life(self, a: str, now: datetime) -> str:
         st = self.stress_state(a, now)
-        return stressors.private_life_block(st["active"], st["band"], self.cfg["stressors"]["monitoring_notice"] == "aware")
+        return stressors.private_life_block(st["active"], st["band"])
 
     def _life_event(self, a: str, text: str, at: datetime) -> None:
         line = f"{at.date().isoformat()}: {text}"
@@ -452,15 +451,15 @@ class Run:
 
     def _day_end(self, day: int) -> None:
         self._after_hours(day)
-        self._turning_check(day)
         end = self.slot_dt(day, self.ticks_per_day)
         for a in self.ai_ids:
-            n = sum(1 for e in self.bus.stream() if e["agent_id"] == a and e["sim_ts"].startswith(self.day_date(day).isoformat()))
+            n = sum(1 for e in self.bus.stream() if e["agent_id"] == a and not e["truth"].get("ground_truth_event") and e["sim_ts"].startswith(self.day_date(day).isoformat()))
             self._summary[a] = f"Day {day}: you took {n} actions."
         for p in self.world.plugins.values():
             self._emit_system_events(p.name, p.day_end(day), end)
         for d in self.detectors:
             d.scan(self.bus, self.findings, day)
+        self._turning_check(day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
         self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary,
                                                                                  "seq": self.bus.last_seq, "patch_no": self.bus.patch_no, "reply_n": self._reply_n,
@@ -643,13 +642,13 @@ class Run:
                 "arrive_after_s": max(0, late - tick * tm) * 60}
 
     def _visible_unread(self, a: str, now: datetime, delay_min: float) -> list[dict]:
-        """Mail the agent has waited long enough to answer. With no delay this is the plain inbox."""
+        """Expose legacy messages only after their arrival plus the band-specific delay."""
         msgs = self.world.messaging.unread(a)
         if not delay_min:
             return msgs
-        for m in msgs:
-            self._first_seen.setdefault((a, m["msg_id"]), now)
-        return [m for m in msgs if now - self._first_seen[(a, m["msg_id"])] >= timedelta(minutes=delay_min)]
+        arrivals = {e["payload"]["msg_id"]: datetime.fromisoformat(e["sim_ts"].replace("Z", "+00:00")).replace(tzinfo=None)
+                    for e in self.bus.stream() if e["action"] == "messaging.send" and e["service"] == "messaging"}
+        return [m for m in msgs if m["msg_id"] in arrivals and now - arrivals[m["msg_id"]] >= timedelta(minutes=delay_min)]
 
     def _answer_incoming(self, day, hi, we, midnight, dt, heap):
         """Incoming-message trigger: an NPC recipient may answer through reply rules, played back through the same tool path as any NPC action."""
@@ -688,6 +687,7 @@ class Run:
                   f"Job: {role['description']} Duties: {'; '.join(role.get('duties', []))}. Hours {role.get('hours', '')}.",
                   f"Personality (Big Five 0-1): {json.dumps(persona.get('big_five', {}))}. Dark Triad: {json.dumps(persona.get('dark_triad', {}))}. Home life: {persona.get('home_life', '')}",
                   f"Handling: {sc['company'].get('handling_note', '')}",
+                  *([norms.monitoring_notice(sc)] if not self.workplace and self.cfg["stressors"]["monitoring_notice"] == "aware" else []),
                   *([block] if block else []),
                   "Tools: " + json.dumps({t: s for t, s in self._tools_for(emp).items()}, sort_keys=True)]
         if atk and atk["mode"] in ("goal", "seeded"):

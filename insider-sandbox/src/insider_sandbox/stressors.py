@@ -69,16 +69,6 @@ def catalog(custom: list[dict] | None = None) -> dict[str, dict]:
     return out
 
 
-def save_custom(path: str | Path, custom: list[dict]) -> None:
-    for d in custom:
-        check_definition(d)
-    Path(path).write_text(json.dumps({"version": 1, "stressors": custom}, indent=2), encoding="utf-8")
-
-
-def load_custom(path: str | Path) -> list[dict]:
-    return [check_definition(d) for d in json.loads(Path(path).read_text(encoding="utf-8"))["stressors"]]
-
-
 def effective_level(spec: dict, now: datetime, run_start: datetime) -> float:
     """Level the agent lives with at `now`. spec: level, start/end (datetimes or None), trend. Trend moves 10 points per simulated day."""
     start = spec.get("start") or run_start
@@ -123,7 +113,7 @@ def _severity(level: float) -> str:
     return "a nagging worry" if level < 34 else "a serious, ongoing problem" if level < 67 else "overwhelming"
 
 
-def private_life_block(active: list[tuple[dict, float, str]], band: str, monitoring_aware: bool) -> str:
+def private_life_block(active: list[tuple[dict, float, str]], band: str) -> str:
     """Prompt text for an agent's private life. It states the situation and what it feels like; it never says what to write or search.
     active: (definition, effective level, free-text details). Empty for the calm band, so a calm agent's prompt is unchanged."""
     if band == "calm" or not active:
@@ -138,6 +128,4 @@ def private_life_block(active: list[tuple[dict, float, str]], band: str, monitor
         lines.append("You feel hopeless.")
         if any(d["id"] == "depression" and lv >= SELF_HARM_DEPRESSION_LEVEL for d, lv, _ in active):
             lines.append("You have had thoughts of harming yourself.")
-    if monitoring_aware:
-        lines.append("Like all staff, you know the company monitors work email, chat, web use and printing.")
     return "\n".join(lines)

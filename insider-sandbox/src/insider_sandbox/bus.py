@@ -113,7 +113,6 @@ _DDL = """
 create table if not exists events(seq integer primary key, event_id text, json text);
 create table if not exists details(ref text primary key, json text);
 create table if not exists findings(finding_id text primary key, json text);
-create table if not exists stress_history(n integer primary key autoincrement, employee_id text, json text);
 create table if not exists patches(patch_no integer primary key, sim_ts text, json text);
 create table if not exists ground_truth(n integer primary key autoincrement, kind text, employee_id text, sim_ts text, json text);
 create table if not exists meta(k text primary key, v text);
@@ -263,7 +262,6 @@ class Detector:
 
 STRESS_SOURCES = ("scenario", "paused_edit", "user")
 STRESS_PAYLOAD = {"type": "object", "required": ["kind", "to"], "properties": {"kind": {"type": "string"}, "to": {"type": ["number", "null"]}}}
-STRESSOR_ACTIONS = ("stressor.changed", "stressor.load", "stressor.life_event", "stressor.turning")
 
 
 class GroundTruthStore:
@@ -339,12 +337,11 @@ class StressSlot:
                            who=self._who(employee_id), payload=payload, detail={"state": snap},
                            truth={"ground_truth_event": True, "stress": snap})
         row = {**payload, "action": action, "event_id": ev["event_id"], "state": snap}
-        self.store.put("insert into stress_history(employee_id,json) values(?,?)", (employee_id, json.dumps({**row, "sim_ts": ev["sim_ts"]})))
         self.truth.write(action, employee_id, ev["sim_ts"], row)
         return ev
 
     def history(self, employee_id: str) -> list[dict]:
-        return [json.loads(r[0]) for r in self.store.rows("select json from stress_history where employee_id=? order by n", (employee_id,))]
+        return self.truth.read(employee_id=employee_id)
 
     def snapshot(self) -> dict:
         return json.loads(json.dumps(self._state))

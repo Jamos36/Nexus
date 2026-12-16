@@ -28,7 +28,12 @@ SCENARIO_SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "schema": {"const": "scenario/v1"},
-        "stressors": {"type": "array", "items": {"type": "object"}},
+        "stressors": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+            "required": ["id", "label", "group", "weight", "cdse_group", "scale", "default", "description"],
+            "properties": {"id": {"type": "string", "pattern": r"^[A-Za-z0-9_]+$"}, "label": _str,
+                           "group": {"enum": ["home", "work"]}, "weight": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                           "cdse_group": _str, "scale": {"const": {"min": 0, "max": 100, "step": 1}},
+                           "default": {"type": "number", "minimum": 0, "maximum": 100}, "description": _str}}},
         "name": _str,
         "version": _str,
         "company": {
@@ -305,7 +310,8 @@ def _semantic(sc: dict) -> list[str]:
                 p.append(f"employee {e['id']}: stressor {st['kind']!r} listed twice")
             seen.add(st["kind"])
             a, b = st.get("start"), st.get("end")
-            if a and b and (b["day"], b.get("time", "00:00")) <= (a["day"], a.get("time", "00:00")):
+            start_time = sc["run"].get("workday_start", "09:00")
+            if a and b and (b["day"], b.get("time", start_time)) <= (a["day"], a.get("time", start_time)):
                 p.append(f"employee {e['id']}: stressor {st['kind']!r} ends before it starts")
     ws, we = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
     if ws >= we:
