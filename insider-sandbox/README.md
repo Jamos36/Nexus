@@ -120,7 +120,7 @@ Six screens edit one scenario file: Workplace (company, run limits, the `environ
 Roles, People (persona, personal data, stressor sliders), Attackers (scripted, goal, seeded or none; Chimera import) and a TTP library
 (ATT&CK Enterprise v20.1 and ATLAS 2026.11, `ui/static/ttp_library.json`, rebuilt with `tools/build_ttp_library.py`). The server binds to
 127.0.0.1, refuses other hosts and origins, validates every save with the scenario schema and keeps each saved version in `<file>.versions/`.
-Stressor sliders are 0-100 in the UI and stored as `stress[].level` on the core's 0-10 scale (slider / 10). The Ops style carries a
+Stressor sliders use the same 0–100 scale as the stored `stress[].level` values. The Ops style carries a
 classification banner (the roll-up of the scenario's markings) and a marking on each item; it is dark only. Runs and Behavior are the next part.
 `pytest -m ui` drives the editor in Chrome and needs `playwright` (skipped otherwise).
 

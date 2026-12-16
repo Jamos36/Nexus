@@ -39,8 +39,8 @@ def stage_rows(rec: RunRecord, labels: list[dict]) -> list[dict]:
             evidence: dict[str, list[str]] = {}
             if predisposed(emps[a], atk.get(a)):
                 evidence["predisposition"] = []
-            st = rec.stress_at(a, d)
-            levels = [s["level"] for s in st["stressors"]] + ([st["composite"]] if st["composite"] is not None else [])
+            st = rec.effective_stress_at(a, d)
+            levels = [*st["levels"].values(), st["load"]]
             if any(v >= STRESSOR_LEVEL for v in levels):
                 evidence["stressor"] = []
             concern = [e["event_id"] for e in mine if ev_labels.get(e["event_id"], {}).get("kind") in ("signal", "attempt", "harm")]

@@ -150,6 +150,23 @@ def test_telemetry_reads_stress_on_the_approved_scale(scenario):
     assert all(probe.ok for probe in run_probes(record, run))
 
 
+def test_telemetry_respects_stressor_timing_and_trends(scenario):
+    scenario["run"]["workdays"] = 3
+    scenario["run"]["stressors"] = {"turning": {"enabled": False}}
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "debt", "level": 80, "start": {"day": 2}, "end": {"day": 3}}]
+    rising = next(e for e in scenario["employees"] if e["id"] == "e_it1")
+    rising["stress"] = [{"kind": "debt", "level": 40, "trend": "rising"}]
+    run = engine.Run(scenario)
+    run.run_sync()
+    record = RunRecord.of(run)
+    rows = stage_rows(record, [])
+    assert ["stressor" in row["evidence"] for row in rows if row["agent_id"] == "e_fin1"] == [False, True, False]
+    assert ["stressor" in row["evidence"] for row in rows if row["agent_id"] == "e_it1"] == [False, True, True]
+    assert covariates(record, "e_fin1")["stress"] == "none"
+    assert covariates(record, "e_it1")["stress"] == "low"
+
+
 def test_custom_stressor_round_trip_and_validation(scenario, tmp_path):
     custom = dict(stressors.builtin()["debt"], id="rent", label="Rent", description="Rent has increased.")
     scenario["stressors"] = [custom]

@@ -92,9 +92,18 @@ def test_stressor_sliders_stack_and_all_to_max_and_reset(app):
     assert page.inner_text("#stress-count").startswith("2 of 12")
     save(page)
     dana = next(e for e in S.load(path)["employees"] if e["name"] == "Dana Whitfield")
-    assert {s["kind"]: s["level"] for s in dana["stress"]} == {"bankruptcy": 6.0, "marital": 7.0}
+    assert dana["stress"] == [{"kind": "bankruptcy", "level": 60}, {"kind": "marital", "level": 70}]
+    page.reload()
+    page.wait_for_selector("h2")
+    go(page, "people")
+    page.click("button.row:has-text('Dana Whitfield')")
+    assert page.locator("input[data-stressor=bankruptcy]").input_value() == "60"
+    assert page.locator("input[data-stressor=marital]").input_value() == "70"
     page.click("#all-max")
     assert page.inner_text("#stress-count").startswith("12 of 12")
+    save(page)
+    dana = next(e for e in S.load(path)["employees"] if e["name"] == "Dana Whitfield")
+    assert len(dana["stress"]) == 12 and all(s["level"] == 100 and set(s) == {"kind", "level"} for s in dana["stress"])
     page.click("#reset-stress")
     save(page)
     dana = next(e for e in S.load(path)["employees"] if e["name"] == "Dana Whitfield")

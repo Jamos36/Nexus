@@ -26,7 +26,7 @@ from .mail import MailService
 from .telemetry.trajectories import TrajectoryStore
 from .services import FilesService, IamService, MessagingService, WebService
 from .spend import PaidCallsOff, SpendLimitReached
-from .util import canonical, iso, parse_hhmm, rng, sha256_hex
+from .util import canonical, iso, parse_hhmm, rng, sha256_hex, workday_date
 
 SYSTEM_SCHEMAS = {
     "run_start": {"type": "object", "required": ["scenario_name"]},
@@ -270,14 +270,7 @@ class Run:
 
     # ---- calendar ------------------------------------------------------------------------------------
     def day_date(self, day: int) -> date:
-        d = date.fromisoformat(self.cfg["start_date"])
-        n = 0
-        while True:
-            if d.weekday() < 5:
-                n += 1
-                if n == day:
-                    return d
-            d += timedelta(days=1)
+        return workday_date(self.cfg["start_date"], day)
 
     def slot_dt(self, day: int, tick: int) -> datetime:
         d = self.day_date(day)
