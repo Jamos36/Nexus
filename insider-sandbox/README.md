@@ -108,9 +108,20 @@ pytest            # offline; the docker-marked test needs a running Docker engin
 `tests/fixtures` holds three real Chimera attack files (MIT, commit 722de5b) with their license. Set `CHIMERA_ATTACKS_DIR` to run the
 15-file import test.
 
+## Mail and calendar (`mail.py`)
+
+Tools `mail.list_folders, read, search, compose, send, discard_draft, move, delete, set_rule, respond_invite`; one event per call.
+Folders Inbox, Sent, Drafts, Deleted, Archive and custom; compose-then-send drafts (edit by `draft_id`, `mode` reply, reply_all, forward);
+attachments are file paths and each carries sensitivity, tags and a sha256 content hash; `delete` twice or `purge` removes for good; rules
+`move|forward|delete|mark_read`, so an auto-forward to an outside address is possible. Core meetings (`messaging.meeting`) issue invites.
+Mailboxes are seeded from each person's synthetic profile. Addresses outside the company domain are dead ends (`MailService.outside`), tagged
+customer-agency, vendor, personal-webmail or other-external. With mitigation `M1057` on, outside mail (including rule forwards) with a labeled
+attachment is not sent: the send event has payload `outcome: blocked`, `result.gate: block`, and the draft stays in Drafts.
+`mail.send` without `draft_id` composes and sends in one action (scripted NPCs); `draft: true` leaves it unsent.
+
 ## Known limits
 
-- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts 2-5 replace chat, mail, web and print.
+- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for chat until the chat part lands.
 - `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
 - Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
 - `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into

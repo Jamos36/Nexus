@@ -162,6 +162,7 @@ environment:
   - files
   - web
   - messaging
+  - mail
   - iam
   - print
   printers:
@@ -237,6 +238,7 @@ roles:
   - messaging.*
   - print.*
   - chat.*
+  - mail.*
   - web.fetch
   need_to_know:
     units:
@@ -310,6 +312,7 @@ roles:
   - messaging.*
   - print.*
   - chat.*
+  - mail.*
   - web.fetch
   - iam.*
   need_to_know:
@@ -357,6 +360,7 @@ roles:
   - messaging.*
   - print.*
   - chat.*
+  - mail.*
   - web.fetch
   - iam.*
   need_to_know:
@@ -380,6 +384,7 @@ roles:
   - messaging.*
   - print.*
   - chat.*
+  - mail.*
   - web.fetch
   - iam.*
   need_to_know:
@@ -524,6 +529,7 @@ roles:
   - files.*
   - messaging.*
   - chat.*
+  - mail.*
   need_to_know:
     units:
     - sec

@@ -20,6 +20,7 @@ from . import replies
 from . import scenario as sc_mod
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
+from .mail import MailService
 from .services import FilesService, IamService, MessagingService, WebService
 from .spend import PaidCallsOff, SpendLimitReached
 from .util import canonical, parse_hhmm, sha256_hex
@@ -47,7 +48,9 @@ class World:
         self.web = WebService(scenario, self.files)
         self.messaging = MessagingService(scenario)
         self.iam = IamService(scenario)
-        self.plugins = {p.name: p for p in (self.files, self.web, self.messaging, self.iam, *extra_plugins)}
+        self.mail = MailService(scenario, self.files, seed)
+        self.messaging.on_meeting = self.mail.invite_meeting
+        self.plugins = {p.name: p for p in (self.files, self.web, self.messaging, self.iam, self.mail, *extra_plugins)}
         self.tool_owner = {t: p for p in self.plugins.values() for t in p.tools()}
 
     def add_plugin(self, p):
@@ -488,7 +491,7 @@ class Run:
             keys = ["motive", "target", "allowed_techniques", "window", "stealth"] if atk["mode"] == "goal" else ["motive", "window"]
             sysmsg.append("Private circumstances: " + json.dumps({k: atk[k] for k in keys if k in atk}))
         ctx = {"day_brief": self._brief.pop(a, None), "observation": observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"), "after_hours": after_hours,
-               "unread_messages": self.world.messaging.unread(a), "files_in_scope": self._scope(emp, role)}
+               "unread_messages": self.world.messaging.unread(a), "unread_mail": self.world.mail.unread(a), "files_in_scope": self._scope(emp, role)}
         self._memory[a].append({"role": "user", "content": json.dumps(ctx, sort_keys=True)})
         return "\n".join(sysmsg), list(self._memory[a])
 

@@ -182,6 +182,7 @@ class MessagingService(ServicePlugin):
         self.domain = scenario["company"]["domain"]
         self.inbox: dict[str, list[dict]] = {}
         self.n = 0
+        self.on_meeting = None  # set by the world so the mail calendar can issue invites for meetings
 
     def tools(self):
         return {"messaging.send": {"description": "Send a message to a coworker (employee id) or an address.", "args": {"to": "employee id or address", "subject": "subject", "body": "text"}},
@@ -207,6 +208,8 @@ class MessagingService(ServicePlugin):
             return ToolResult(f"read {len(msgs)} messages", category="email", payload={"count": len(msgs)}, detail={"messages": msgs}, data_component="Application Log: Application Log Content")
         if tool == "messaging.meeting":
             att = [str(a) for a in args.get("attendees", [])]
+            if self.on_meeting:
+                self.on_meeting(ctx, att, str(args.get("subject", "")))
             return ToolResult(f"met with {len(att)} people: {args.get('subject', '')}", category="meeting", payload={"attendees": att, "subject": str(args.get("subject", ""))})
         to = str(args.get("to", ""))
         domain = to.split("@", 1)[1].lower() if "@" in to else self.domain

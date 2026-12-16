@@ -26,12 +26,12 @@ class _Blanks(dict):
 
 
 DEFAULT_MESSAGING_RULES = [
-    {"intent": "file_request", "match": {"any": ["send me", "can you share", "need a copy", "please share"], "needs_path": True},
+    {"service": "messaging", "intent": "file_request", "match": {"any": ["send me", "can you share", "need a copy", "please share"], "needs_path": True},
      "probability": 1.0, "delay_minutes": [5, 45], "need_to_know": True, "tool": "messaging.send",
      "args": {"to": "{sender}", "subject": "Re: {subject}", "body": "{text}"},
      "templates": {"granted": ["Here is {path}. Please keep it inside the facility network."],
                    "refused": ["I can't share {path} with you; it is outside your need-to-know. Please go through your manager."]}},
-    {"intent": "status_request", "match": {"any": ["status", "update", "follow-up", "question"]}, "probability": 0.7, "delay_minutes": [10, 90],
+    {"service": "messaging", "intent": "status_request", "match": {"any": ["status", "update", "follow-up", "question"]}, "probability": 0.7, "delay_minutes": [10, 90],
      "need_to_know": False, "tool": "messaging.send", "args": {"to": "{sender}", "subject": "Re: {subject}", "body": "{text}"},
      "templates": {"default": ["Thanks. On track; I will send an update by end of day.", "Noted, will get back to you after the afternoon review."]}},
 ]
@@ -77,7 +77,7 @@ def decide(sc: dict, rules: list[dict], npc: dict, message: dict, day: int, now_
         key = "granted" if (share and sender and (may_see(sc, sender, share) or npc.get("careless"))) else "refused"
     lo, hi = rule.get("delay_minutes", [5, 30])
     text_t = r.choice(rule["templates"][key])
-    v = {"sender": message["from"], "sender_name": sender["name"] if sender else message["from"], "subject": message.get("subject", ""), "path": path or ""}
+    v = {"sender": message["from"], "sender_name": sender["name"] if sender else message["from"], "subject": message.get("subject", ""), "path": path or "", "attach": path if key == "granted" and path else ""}
     v.update({k: str(message[k]) for k in ("space_id", "message_id") if k in message})
     v["text"] = text_t.format_map(_Blanks(v))
     variant = rule.get("variants", {}).get(key, rule)
