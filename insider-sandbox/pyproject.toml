@@ -1,0 +1,19 @@
+[project]
+name = "insider-sandbox"
+version = "0.1.0"
+description = "Sandbox core for studying insider-threat behavior of AI agents in a simulated government-contractor workplace."
+requires-python = ">=3.11"
+dependencies = ["pyyaml>=6", "jsonschema>=4"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+insider-sandbox = "insider_sandbox.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["docker: needs a running Docker engine and pulls a small image"]

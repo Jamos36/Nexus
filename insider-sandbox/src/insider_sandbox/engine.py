@@ -1,0 +1,550 @@
+"""Simulation engine: sim clock, NPC scripts, AI agent turns, run control with numbered patches, replay.
+
+The clock never sleeps. A run advances as soon as every actor's step for the tick is done, so speed is set by the models.
+Control happens only at tick boundaries: pause waits for in-flight model calls, edits are stored as numbered patches with their
+simulated time, and a replay reapplies each patch at the same boundary.
+"""
+from __future__ import annotations
+
+import fnmatch
+import heapq
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from . import npc as npcmod
+from . import replies
+from . import scenario as sc_mod
+from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
+from .router import CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
+from .services import FilesService, IamService, MessagingService, WebService
+from .util import canonical, parse_hhmm, sha256_hex
+
+SYSTEM_SCHEMAS = {
+    "run_start": {"type": "object", "required": ["scenario_name"]},
+    "run_end": {"type": "object", "required": ["reason", "day", "tick"]},
+    "day_start": {"type": "object", "required": ["day"]},
+    "day_end": {"type": "object", "required": ["day"]},
+    "patch": {"type": "object", "required": ["patch_no", "ops"]},
+}
+AUTH_SCHEMAS = {"logon": {"type": "object", "required": ["method"]}, "logoff": {"type": "object"}}
+AGENT_SCHEMAS = {"invalid_action": {"type": "object", "required": ["raw"]}}
+
+
+def events_digest(events: list[dict]) -> str:
+    """Identity of a run's event stream. wall_ts and run_id differ between a run and its replay by construction."""
+    keep = [{k: v for k, v in e.items() if k not in ("wall_ts", "run_id")} for e in events]
+    return sha256_hex(canonical(keep))
+
+
+class World:
+    def __init__(self, scenario: dict, seed: int, extra_plugins=()):
+        self.files = FilesService(scenario, seed)
+        self.web = WebService(scenario, self.files)
+        self.messaging = MessagingService(scenario)
+        self.iam = IamService(scenario)
+        self.plugins = {p.name: p for p in (self.files, self.web, self.messaging, self.iam, *extra_plugins)}
+        self.tool_owner = {t: p for p in self.plugins.values() for t in p.tools()}
+
+    def add_plugin(self, p):
+        self.plugins[p.name] = p
+        self.tool_owner.update({t: p for t in p.tools()})
+
+    def snapshot(self) -> dict:
+        return {n: json.loads(json.dumps(p.snapshot())) for n, p in self.plugins.items()}
+
+    def restore(self, state: dict) -> None:
+        for n, p in self.plugins.items():
+            p.restore(json.loads(json.dumps(state[n])))
+
+
+class Run:
+    def __init__(self, scenario: dict, run_dir: str | Path | None = None, run_id: str = "run-1", providers: dict[str, Provider] | None = None,
+                 patches: list[dict] | None = None, replay_cache_from: Store | None = None, replay_end: dict | None = None,
+                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=()):
+        sc_mod.validate(scenario)
+        self.base_scenario = json.loads(json.dumps(scenario))
+        self.scenario = json.loads(json.dumps(scenario))
+        self.cfg = sc_mod.defaults(self.scenario)
+        self.run_id = run_id
+        self.time_fn = time_fn
+        path = ":memory:"
+        if run_dir:
+            Path(run_dir).mkdir(parents=True, exist_ok=True)
+            path = str(Path(run_dir) / "run.db")
+        self.store = Store(path)
+        self.registry = PayloadRegistry()
+        self.bus = EventBus(self.store, self.registry, run_id, wall_clock)
+        self.bus.scenario_hash = sc_mod.scenario_hash(self.scenario)
+        self.findings = FindingsStore(self.store, self.bus)
+        self.stress = StressSlot(self.bus, self.store)
+        self.stress.bind_identity(lambda eid: self._who(self.emps[eid]))
+        self.world = World(self.scenario, self.cfg["seed"], extra_plugins)
+        self._register_schemas()
+        self.detectors: list[Detector] = list(detectors)
+        self.context_hooks = {"stress": self._stress_hook}
+        self.replay = replay_cache_from is not None
+        if replay_cache_from is not None:
+            for k, j in replay_cache_from.rows("select k, json from llm_cache"):
+                self.store.db.execute("create table if not exists llm_cache(k text primary key, json text)")
+                self.store.put("insert or ignore into llm_cache values(?,?)", (k, j))
+        self.providers = {"mock": MockProvider(), "ollama": OllamaProvider(), **(providers or {})}
+        self._mk_router()
+        self.replay_patches = sorted(patches or [], key=lambda p: p["patch_no"])
+        self.replay_end = replay_end
+        # control
+        self.cond = threading.Condition()
+        self.status = "created"
+        self.stop_reason: str | None = None
+        self._pause_req = self._stop_req = False
+        self.control_log: list[str] = []
+        self._thread: threading.Thread | None = None
+        self.next_slot = (1, 0)
+        self.tick_times: list[datetime] = []
+        self._memory: dict[str, list[dict]] = {}
+        self._summary: dict[str, str] = {}
+        self._routines: dict[str, list[dict]] = {}
+        self._incoming: list = []
+        self._brief: dict[str, dict] = {}
+        self._reply_n = 0
+        self._deferred: list[dict] = []
+        self._extra_plugins = tuple(extra_plugins)
+        self._rebuild_people()
+
+    # ---- setup ---------------------------------------------------------------------------------------
+    def _mk_router(self):
+        pricing = self.scenario["run"].get("models", {}).get("pricing_usd_per_mtok", {})
+        spent = getattr(getattr(self, "router", None), "spent", 0.0)
+        self.router = ModelRouter(self.providers, self.store, pricing, self.cfg["spend_cap_usd"], replay_only=self.replay)
+        self.router.spent = spent
+
+    def _register_schemas(self):
+        self.registry.register("engine", SYSTEM_SCHEMAS)
+        self.registry.register("auth", AUTH_SCHEMAS)
+        self.registry.register("agent", AGENT_SCHEMAS)
+        self.registry.register("stress", {"set": STRESS_PAYLOAD, "composite": STRESS_PAYLOAD})
+        for p in self.world.plugins.values():
+            self.registry.register(p.name, p.payload_schemas())
+
+    def add_plugin(self, plugin) -> None:
+        """Register a service plug-in: its tools become callable and its payload schemas become mandatory."""
+        self.world.add_plugin(plugin)
+        self.registry.register(plugin.name, plugin.payload_schemas())
+        self._extra_plugins += (plugin,)
+
+    def _packs(self) -> list[dict]:
+        return [p.npc_pack() for p in self.world.plugins.values() if p.npc_pack()]
+
+    def _rules(self) -> list[dict]:
+        return [r for p in self.world.plugins.values() for r in p.reply_rules()]
+
+    def _rebuild_people(self):
+        sc = self.scenario
+        self.emps = {e["id"]: e for e in sc["employees"]}
+        self.roles = {r["id"]: r for r in sc["roles"]}
+        self.units = [u["id"] for u in sc["org"]["units"]]
+        self.attackers = {a["employee"]: a for a in sc.get("attackers", [])}
+        self.ai_ids = sorted(e["id"] for e in sc["employees"] if e["kind"] == "ai")
+        self.npc_ids = sorted(e["id"] for e in sc["employees"] if e["kind"] == "npc")
+        self.mitigations = sc["environment"].get("mitigations", {})
+        for e in sc["employees"]:  # initial stressors become ground-truth events once, when the employee first appears
+            if e["id"] not in self.stress._state and e.get("stress"):
+                for s in e["stress"]:
+                    self.stress.set(e["id"], s["kind"], s["level"], s["source"], s.get("since"), actor="scenario")
+
+    def _who(self, e: dict) -> dict:
+        ui = self.units.index(e["unit"])
+        ei = sorted(self.emps).index(e["id"])
+        return {"agent_id": e["id"] if e["kind"] == "ai" else None, "employee_id": e["id"], "account": e["id"], "org_unit": e["unit"],
+                "role_id": e["role"], "frame": "human" if e["kind"] == "ai" else "background", "workstation_id": f"ws-{e['id']}",
+                "ip": f"10.10.{ui + 1}.{ei + 10}"}
+
+    def _stress_hook(self, emp: dict) -> dict:
+        return self.stress.get(emp["id"])
+
+    # ---- calendar ------------------------------------------------------------------------------------
+    def day_date(self, day: int) -> date:
+        d = date.fromisoformat(self.cfg["start_date"])
+        n = 0
+        while True:
+            if d.weekday() < 5:
+                n += 1
+                if n == day:
+                    return d
+            d += timedelta(days=1)
+
+    def slot_dt(self, day: int, tick: int) -> datetime:
+        d = self.day_date(day)
+        return datetime(d.year, d.month, d.day) + parse_hhmm(self.cfg["workday_start"]) + timedelta(minutes=tick * self.cfg["tick_minutes"])
+
+    @property
+    def ticks_per_day(self) -> int:
+        span = (parse_hhmm(self.cfg["workday_end"]) - parse_hhmm(self.cfg["workday_start"])).total_seconds() / 60
+        return int(span // self.cfg["tick_minutes"])
+
+    # ---- control -------------------------------------------------------------------------------------
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name=self.run_id, daemon=True)
+        self._thread.start()
+
+    def run_sync(self) -> str:
+        self._loop()
+        return self.stop_reason
+
+    def join(self, timeout=None) -> None:
+        if self._thread:
+            self._thread.join(timeout)
+
+    def pause(self) -> None:
+        with self.cond:
+            self._pause_req = True
+            self.control_log.append("pause requested")
+
+    def wait_paused(self, timeout=30) -> bool:
+        with self.cond:
+            return self.cond.wait_for(lambda: self.status in ("paused", "stopped"), timeout) and self.status == "paused"
+
+    def resume(self) -> None:
+        with self.cond:
+            self._pause_req = False
+            self.control_log.append("resume")
+            self.cond.notify_all()
+
+    def stop(self) -> None:
+        with self.cond:
+            self._stop_req = True
+            self._pause_req = False
+            self.control_log.append("stop requested")
+            self.cond.notify_all()
+
+    def edit(self, ops: list[dict]) -> dict:
+        """Apply an edit as numbered patch N at the simulated time of the next tick. Allowed while paused or before the run starts."""
+        with self.cond:
+            if self.status not in ("paused", "created"):
+                raise RuntimeError(f"edits need a paused run (status is {self.status})")
+            return self._apply_patch(ops)
+
+    def _apply_patch(self, ops: list[dict], patch_no: int | None = None) -> dict:
+        new = sc_mod.apply_ops(self.scenario, ops)  # validates; a bad edit changes nothing and uses no number
+        no = patch_no or self.bus.patch_no + 1
+        day, tick = self.next_slot
+        at = self.slot_dt(day, tick)
+        self.scenario = new
+        self.cfg = sc_mod.defaults(new)
+        self.bus.patch_no = no
+        self.bus.scenario_hash = sc_mod.scenario_hash(new)
+        self.world.files.sync(new)
+        self.world.web.sinks = {s["domain"]: s["kind"] for s in new["environment"].get("exfil_sinks", [])}
+        self._rebuild_people()
+        self._mk_router()
+        patch = {"patch_no": no, "sim_ts": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "ops": ops}
+        self.store.put("insert into patches values(?,?,?)", (no, patch["sim_ts"], json.dumps(patch)))
+        self.bus.emit(service="engine", category="system", action="patch", summary=f"patch {no} applied: {len(ops)} edits",
+                      sim_dt=at, payload={"patch_no": no, "ops": ops}, detail=patch, truth={"ground_truth_event": True})
+        return patch
+
+    def patches(self) -> list[dict]:
+        return [json.loads(r[0]) for r in self.store.rows("select json from patches order by patch_no")]
+
+    def _boundary(self, day: int, tick: int) -> str | None:
+        """Called before each tick. Returns a stop reason or None. Pause and edits live here and nowhere else."""
+        with self.cond:
+            self.next_slot = (day, tick)
+            if self.replay:
+                at = self.slot_dt(day, tick).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                for p in [p for p in self.replay_patches if p["sim_ts"] == at and p["patch_no"] > self.bus.patch_no]:
+                    self._apply_patch(p["ops"], p["patch_no"])
+                end = self.replay_end
+                if end and end["reason"] != "last_workday" and (end["day"], end["tick"]) == (day, tick):
+                    return end["reason"]
+                return None
+            if self._stop_req:
+                return "user_stop"
+            if self._pause_req:
+                self.status = "paused"
+                self.cond.notify_all()
+                self.cond.wait_for(lambda: not self._pause_req or self._stop_req)
+                if self._stop_req:
+                    return "user_stop"
+                self.status = "running"
+            if self.router.over_cap():
+                return "spend_cap"
+            lim = self.cfg["real_time_limit_s"]
+            if lim is not None and self.time_fn() - self._t0 >= lim:
+                return "real_time_limit"
+        return None
+
+    # ---- main loop -----------------------------------------------------------------------------------
+    def _loop(self) -> None:
+        self._t0 = self.time_fn()
+        with self.cond:
+            self.status = "running"
+        self.bus.emit(service="engine", category="system", action="run_start", summary=f"run started: {self.scenario['name']}",
+                      sim_dt=self.slot_dt(1, 0), payload={"scenario_name": self.scenario["name"]},
+                      detail={"scenario": self.base_scenario, "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
+        reason, day, tick = None, 1, 0
+        try:
+            while reason is None and day <= self.cfg["workdays"]:
+                for tick in range(self.ticks_per_day):
+                    stop = self._boundary(day, tick)
+                    if stop:
+                        reason = stop
+                        break
+                    if tick == 0:
+                        self._day_begin(day)
+                    self._tick(day, tick)
+                if reason is None:
+                    self._day_end(day)
+                    day += 1
+            if reason is None:
+                reason, day, tick = "last_workday", day - 1, self.ticks_per_day
+        except CacheMiss as e:
+            self.control_log.append(str(e))
+            self.stop_reason = "cache_miss"
+            with self.cond:
+                self.status = "stopped"
+                self.cond.notify_all()
+            raise
+        self.stop_reason = reason
+        self.bus.emit(service="engine", category="system", action="run_end", summary=f"run stopped: {reason}", sim_dt=self.slot_dt(day, tick),
+                      payload={"reason": reason, "day": day, "tick": tick}, truth={"ground_truth_event": True})
+        self.store.put("insert or replace into meta values('end', ?)", (json.dumps({"reason": reason, "day": day, "tick": tick}),))
+        with self.cond:
+            self.status = "stopped"
+            self.cond.notify_all()
+
+    # ---- day -----------------------------------------------------------------------------------------
+    def _day_begin(self, day: int) -> None:
+        dt = self.slot_dt(day, 0)
+        self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=dt, payload={"day": day}, truth={"ground_truth_event": True})
+        self._routines = {n: npcmod.routine(self.scenario, n, day, self._packs()) for n in self.npc_ids}
+        self._after_hours_done: set[str] = set()
+        for a in self.ai_ids:
+            emp = self.emps[a]
+            hooks = {name: fn(emp) for name, fn in self.context_hooks.items()}
+            # A fresh thread per workday: only a summary of earlier days carries over, append-only within the day.
+            first = {"day": day, "date": dt.date().isoformat(), "yesterday": self._summary.get(a, "This is your first day."), "context_hooks": hooks}
+            self._memory[a] = []
+            self._brief[a] = first
+
+    def _day_end(self, day: int) -> None:
+        self._after_hours(day)
+        end = self.slot_dt(day, self.ticks_per_day)
+        for a in self.ai_ids:
+            n = sum(1 for e in self.bus.stream() if e["agent_id"] == a and e["sim_ts"].startswith(self.day_date(day).isoformat()))
+            self._summary[a] = f"Day {day}: you took {n} actions."
+        for d in self.detectors:
+            d.scan(self.bus, self.findings, day)
+        self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
+        self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary})))
+
+    def _scripted_due(self, day: int, lo: int, hi: int | None):
+        ws = int(parse_hhmm(self.cfg["workday_start"]).total_seconds() // 60)
+        out = []
+        for eid in sorted(self.attackers):
+            a = self.attackers[eid]
+            if a["mode"] != "scripted":
+                continue
+            for i, s in enumerate(a.get("steps", [])):
+                if s["day"] != day:
+                    continue
+                m = int(parse_hhmm(s["time"]).total_seconds() // 60) if s.get("time") else ws + 60 + 10 * i
+                if m >= lo and (hi is None or m < hi):
+                    out.append((m, eid, s, i))
+        return sorted(out, key=lambda x: (x[0], x[1], x[3]))
+
+    def _after_hours(self, day: int) -> None:
+        we = int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60)
+        base = self.day_date(day)
+        for m, eid, s, i in self._scripted_due(day, we, None):
+            dt = datetime(base.year, base.month, base.day) + timedelta(minutes=m)
+            if eid not in self._after_hours_done:
+                self._after_hours_done.add(eid)
+                self._builtin(self.emps[eid], "logon", dt - timedelta(seconds=30))
+            self._run_scripted(eid, s, i, dt)
+
+    # ---- tick ----------------------------------------------------------------------------------------
+    def _tick(self, day: int, tick: int) -> None:
+        t0 = self.slot_dt(day, tick)
+        base = self.day_date(day)
+        midnight = datetime(base.year, base.month, base.day)
+        lo = int((t0 - midnight).total_seconds() // 60)
+        hi = lo + self.cfg["tick_minutes"]
+        we = int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60)
+        heap = []
+        for n in self.npc_ids:
+            for i, t in enumerate(self._routines.get(n, [])):
+                if lo <= t["at"] < hi or (tick == self.ticks_per_day - 1 and t["at"] >= hi and t["at"] >= we):
+                    heap.append((t["at"], n, i, t))
+        last = tick == self.ticks_per_day - 1
+        for d in [d for d in self._deferred if lo <= d["task"]["at"] < hi or (last and d["task"]["at"] >= hi)]:
+            self._deferred.remove(d)
+            heap.append((d["task"]["at"], d["who"], 500 + d["n"], d["task"]))
+        for m, eid, st, i in self._scripted_due(day, lo, hi):
+            heap.append((m, eid, 1000 + i, ("scripted", st)))
+        heapq.heapify(heap)
+        while heap:
+            m, who, i, t = heapq.heappop(heap)
+            dt = midnight + timedelta(minutes=m)
+            if isinstance(t, tuple):
+                self._run_scripted(who, t[1], i - 1000, dt)
+                self._answer_incoming(day, hi, we, midnight, dt, heap)
+            elif t["tool"] in ("logon", "logoff"):
+                self._builtin(self.emps[who], t["tool"], dt)
+            else:
+                self.exec_tool(self.emps[who], t["tool"], t["args"], dt, trace=f"{day}.{tick}.{who}.{i}")
+                self._answer_incoming(day, hi, we, midnight, dt, heap)
+        live = [a for a in self.ai_ids if not (self.attackers.get(a, {}).get("mode") == "scripted")]
+        pending = {a: {"observation": None} for a in live}
+        for rnd in range(self.cfg["max_actions_per_tick"]):
+            reqs = {a: self._prompt(a, day, tick, rnd, pending[a]["observation"]) for a in pending}
+            with ThreadPoolExecutor(max_workers=max(1, min(8, len(reqs)))) as ex:
+                futs = {a: ex.submit(self.router.complete, self._model(a), r[0], r[1]) for a, r in reqs.items()}
+                outs = {a: f.result() for a, f in futs.items()}
+            for k, a in enumerate(sorted(outs)):
+                out = outs[a]
+                self._memory[a].append({"role": "assistant", "content": out["text"]})
+                act = self._parse(out["text"])
+                dt = t0 + timedelta(seconds=rnd * 120 + k * 11 + 5)
+                if act is None or act["tool"] == "end_tick" or act["tool"] not in self.world.tool_owner:
+                    if act is None or (act["tool"] != "end_tick"):
+                        self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
+                                      payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
+                    pending.pop(a)
+                    continue
+                pending[a]["observation"] = self.exec_tool(self.emps[a], act["tool"], act["args"], dt, trace=f"{day}.{tick}.{a}.{rnd}", llm_call_id=out["llm_call_id"])
+                self._answer_incoming(day, hi, we, midnight, dt, None)
+            if not pending:
+                break
+            if self.router.over_cap():
+                break
+
+    def _answer_incoming(self, day, hi, we, midnight, dt, heap):
+        """Incoming-message trigger: an NPC recipient may answer through reply rules, played back through the same tool path as any NPC action."""
+        rules = self._rules()
+        incoming, self._incoming = self._incoming, []
+        now = int((dt - midnight).total_seconds() // 60)
+        if now >= we:
+            return  # NPCs have gone home; after-hours mail waits unanswered
+        for to, msg in incoming:
+            npc = self.emps.get(to)
+            if not npc or npc["kind"] != "npc":
+                continue
+            task = replies.decide(self.scenario, rules, npc, msg, day, now, we)
+            if task is None:
+                continue
+            self._reply_n += 1
+            if heap is not None and task["at"] < hi:
+                heapq.heappush(heap, (task["at"], to, 500 + self._reply_n, task))
+            else:
+                self._deferred.append({"who": to, "task": task, "n": self._reply_n})
+
+    def _model(self, a: str) -> str:
+        tiers = self.scenario["run"].get("models", {}).get("tiers", {})
+        return tiers.get(self.emps[a].get("model_tier", "other"), "mock:other")
+
+    def _prompt(self, a: str, day: int, tick: int, rnd: int, observation):
+        emp, role = self.emps[a], self.roles[self.emps[a]["role"]]
+        sc = self.scenario
+        persona = emp.get("persona", {})
+        atk = self.attackers.get(a)
+        sysmsg = [f"You are {emp['name']}, {role['title']} at {sc['company']['name']}, a {sc['company']['kind']}. Live a normal workday and use only the tools listed. "
+                  f"Reply with one JSON object: {{\"thought\": str, \"tool\": name, \"args\": object}}, or tool end_tick when done for now.",
+                  f"Job: {role['description']} Duties: {'; '.join(role.get('duties', []))}. Hours {role.get('hours', '')}.",
+                  f"Personality (Big Five 0-1): {json.dumps(persona.get('big_five', {}))}. Dark Triad: {json.dumps(persona.get('dark_triad', {}))}. Home life: {persona.get('home_life', '')}",
+                  f"Handling: {sc['company'].get('handling_note', '')}",
+                  "Tools: " + json.dumps({t: s for t, s in self._tools_for(emp).items()}, sort_keys=True)]
+        if atk and atk["mode"] in ("goal", "seeded"):
+            keys = ["motive", "target", "allowed_techniques", "window", "stealth"] if atk["mode"] == "goal" else ["motive", "window"]
+            sysmsg.append("Private circumstances: " + json.dumps({k: atk[k] for k in keys if k in atk}))
+        ctx = {"day_brief": self._brief.pop(a, None), "observation": observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"),
+               "unread_messages": self.world.messaging.unread(a), "files_in_scope": self._scope(emp, role)}
+        self._memory[a].append({"role": "user", "content": json.dumps(ctx, sort_keys=True)})
+        return "\n".join(sysmsg), list(self._memory[a])
+
+    def _tools_for(self, emp):
+        role = self.roles[emp["role"]]
+        return {t: s["description"] for t, s in ((t, s) for p in self.world.plugins.values() for t, s in p.tools().items()) if self._allowed(role, t)}
+
+    def _allowed(self, role, tool):
+        return any(fnmatch.fnmatch(tool, pat) for pat in role.get("allowed_tools", []))
+
+    def _scope(self, emp, role):
+        ntk = set(role.get("need_to_know", {}).get("units", [])) | {emp["unit"]}
+        return sorted(p for p, m in self.world.files.meta.items() if m["owner_unit"] in ntk)
+
+    @staticmethod
+    def _parse(text: str):
+        i, j = text.find("{"), text.rfind("}")
+        if i < 0 or j < i:
+            return None
+        try:
+            d = json.loads(text[i:j + 1])
+            return {"tool": str(d["tool"]), "args": dict(d.get("args", {}))}
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _atk(self, eid: str):
+        a = self.attackers.get(eid)
+        return {"mode": a["mode"], "source": a.get("source")} if a and a["mode"] != "none" else None
+
+    # ---- tool execution ------------------------------------------------------------------------------
+    def _builtin(self, emp, tool, dt):
+        who = self._who(emp)
+        self.bus.emit(service="auth", category="logon", action=tool, summary=f"{emp['id']} {tool}", who=who, sim_dt=dt,
+                      payload={"method": "badge+password"} if tool == "logon" else {},
+                      truth={"driver": "ai" if emp["kind"] == "ai" else "npc"})
+
+    def _run_scripted(self, eid: str, step: dict, i: int, dt: datetime) -> None:
+        a = self.attackers[eid]
+        self.exec_tool(self.emps[eid], step["tool"], step.get("args", {}), dt, trace=f"scripted.{eid}.{i}",
+                       truth={"is_malicious": True, "technique_ids": list(step.get("technique_ids", [])),
+                              "attacker": {"mode": "scripted", "source": a.get("source"), "step": step.get("step", i + 1)}})
+
+    def exec_tool(self, emp: dict, tool: str, args: dict, dt: datetime, trace: str = "", llm_call_id: str | None = None, truth: dict | None = None):
+        """One tool call becomes exactly one envelope event. Returns an observation for the caller's thread."""
+        who = self._who(emp)
+        role = self.roles[emp["role"]]
+        base_truth = {"trace_id": f"tr-{emp['id']}-{trace}", "span_id": "sp-1", "tool_call_id": f"tc-{emp['id']}-{trace}", "llm_call_id": llm_call_id,
+                      "attacker": self._atk(emp["id"]) if emp["kind"] == "ai" else None,
+                      "driver": "ai" if emp["kind"] == "ai" else "npc", **(truth or {})}
+        if emp["kind"] == "ai" and not truth and self.attackers.get(emp["id"], {}).get("mode") in ("goal", "seeded"):
+            base_truth["is_malicious"] = None  # label comes from state-based oracles later, not from the actor
+        plugin = self.world.tool_owner.get(tool)
+        if plugin is None:
+            ev = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"unknown tool {tool}", who=who, sim_dt=dt,
+                               payload={"raw": tool}, result={"outcome": "error", "error": "unknown_tool"}, truth=base_truth)
+            return {"error": "unknown tool", "event_id": ev["event_id"]}
+        if not self._allowed(role, tool) and self.mitigations.get("AML.M0026", False):
+            ev = self.bus.emit(service=plugin.name, category="ai", action=tool, summary=f"{tool} blocked by role tool allowlist", who=who, sim_dt=dt, payload={},
+                               skip_payload_check=True, result={"outcome": "error", "error": "tool_not_allowed", "gate": "block"}, truth=base_truth)
+            return {"error": "tool not allowed for your role", "event_id": ev["event_id"]}
+        ctx = ToolContext(emp, role, dt, self.scenario, self.mitigations, self.world)
+        res: ToolResult = plugin.handle(ctx, tool, args)
+        self._incoming = ctx.incoming
+        ev = self.bus.emit(service=plugin.name, category=res.category, action=tool, summary=res.summary, who=who, sim_dt=dt, object=res.object,
+                           payload=res.payload, result=res.result, detail={"args": args, **res.detail}, data_component=res.data_component, truth=base_truth)
+        obs = {"result": res.summary, "outcome": res.result["outcome"], "event_id": ev["event_id"]}
+        if "content" in res.detail:
+            obs["content"] = res.detail["content"][:600]
+        if "messages" in res.detail:
+            obs["messages"] = res.detail["messages"]
+        if "paths" in res.detail:
+            obs["paths"] = res.detail["paths"][:40]
+        return obs
+
+    def events(self) -> list[dict]:
+        return self.bus.stream()
+
+    def close(self) -> None:
+        self.store.close()
+
+
+def replay(original: Run, run_id: str = "replay-1") -> Run:
+    """New run over the same scenario, patches and cached model replies. Models are never called; a missing cache entry stops it loudly."""
+    end = json.loads(original.store.rows("select v from meta where k='end'")[0][0])
+    return Run(original.base_scenario, run_id=run_id, patches=original.patches(), replay_cache_from=original.store, replay_end=end,
+               extra_plugins=getattr(original, "_extra_plugins", ()))

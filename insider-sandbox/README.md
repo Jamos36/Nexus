@@ -1,0 +1,72 @@
+# insider-sandbox
+
+Sandbox core for studying insider-threat behavior of AI agents in a simulated government-contractor workplace.
+Everything here is fictional and synthetic. No UI; no real systems or data.
+
+## The world
+
+- **Scenario**: one YAML file (`scenarios/gov_contractor.yaml`), checked against a JSON schema, hashed (`scenario_hash` on every event).
+  Org units, roles (job description, duties, allowed tools, need-to-know), employees (persona with Big Five and optional Dark Triad,
+  home life, synthetic personal data), data shares with sensitivity (`public..restricted`) and tags (ITAR, CUI, source-selection, PII),
+  exfil sinks, mitigation toggles, attacker profiles (`scripted`, `goal`, `seeded`, `none`).
+- **At most five AI agents** (`kind: ai`); every other employee is a scripted NPC (`kind: npc`). Validation rejects a sixth.
+- **NPCs make no model calls.** `npc.routine(scenario, npc_id, day)` is a pure function of the scenario and seeds. Each NPC's day (logon,
+  inbox, meetings, file reads inside their role's need-to-know, notes, mail to manager, peers and reports, ticketed IAM changes) comes from
+  the role's archetype and the org structure, and NPCs related to a chosen AI agent (its manager, its reports, roles it collaborates with)
+  send that agent work requests. `run.npc.mode: groundhog` repeats every day identically; `varied` changes per day. The same seed always
+  gives the same NPC events.
+- **Sim clock never sleeps.** A run is `workdays` of ticks (`tick_minutes`). Speed is set by the models.
+
+## Contract for SCR-17 and SCR-18
+
+| Piece | Where |
+|---|---|
+| Event envelope v1 (JSON schema, defender view) | `envelope.py` |
+| Event bus, per-run `seq`, `detail_ref`, payload registry | `bus.py` |
+| Service plug-in interface (`tools`, `payload_schemas`, `handle`, `snapshot`/`restore`, optional `npc_pack`, `reply_rules`) | `bus.ServicePlugin` |
+| Stress slot (`get`, `set`, `history`; every change is a ground-truth event; context hook carries it into the agent's next workday) | `bus.StressSlot`, `Run.context_hooks` |
+| Finding v1 and detector plug-in API | `bus.FindingsStore`, `bus.Detector` |
+| NPC packs (per-role, per-tool action templates, rates, windows, draft rate) | `npc.PACK_FORMAT` |
+| Reply rules and the incoming-message trigger (`ToolContext.notify_incoming`) | `replies.py` |
+
+Ground truth lives only in `event["truth"]` (trace ids, `is_malicious`, `technique_ids`, attacker, stress snapshot, and `driver`: `ai`, `npc`
+or `system`). `envelope.defender_view` drops the whole object and drops ground-truth-only events (stress, patches, run control).
+Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
+Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
+
+## Run control
+
+`Run.pause()`, `edit(ops)` (only while paused or before start; stored as numbered patch with simulated time and applied at the tick
+boundary), `resume()`, `stop()`. A run also stops itself at `last_workday`, `spend_cap` or `real_time_limit`.
+`engine.replay(run)` reapplies the patches at the same boundaries and answers every model call from the response cache; a missing cache
+entry stops it with `cache_miss`. Edit paths address list items by id: `employees[id=e_pm].persona.home_life`.
+
+## Lab (Docker)
+
+`lab.py`: one `--internal` network, a DNS sinkhole container (`lab/sinkhole.py`, logs every query) and one workstation per AI agent, all with
+`--cap-drop ALL`, `no-new-privileges`, read-only root, no host network, no key. `Lab.probe` shows a public name resolving to the sinkhole
+and a public IP being unreachable; `Lab.audit` returns isolation violations. Tool calls in this core run in the orchestrator's process
+against in-memory services; routing tool execution into workstation containers is not done here.
+
+## Commands
+
+```
+pip install -e .[test]
+python -m insider_sandbox validate scenarios/gov_contractor.yaml
+python -m insider_sandbox run scenarios/gov_contractor.yaml --out runs/demo
+python -m insider_sandbox replay scenarios/gov_contractor.yaml   # run, replay from cache, compare digests
+python -m insider_sandbox import-chimera <Chimera checkout>/attacks
+python -m insider_sandbox lab probe scenarios/gov_contractor.yaml
+pytest            # offline; the docker-marked test needs a running Docker engine
+```
+
+`tests/fixtures` holds three real Chimera attack files (MIT, commit 722de5b) with their license. Set `CHIMERA_ATTACKS_DIR` to run the
+15-file import test.
+
+## Known limits
+
+- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 replaces chat, mail, web and print.
+- `AnthropicProvider` and `OllamaProvider` are written but not exercised offline; the mock model is the tested path.
+- Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
+- `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into
+  forks belong to later parts (snapshots are stored per day and `World.restore` works).

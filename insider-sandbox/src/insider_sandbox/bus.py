@@ -1,0 +1,298 @@
+"""Event bus, stores, service plug-in interface, finding v1 store and the stress slot.
+
+The core owns these; SCR-18 tools publish through the plug-in interface and SCR-17 analytics read the stream and write findings.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Iterable
+
+from jsonschema import Draft202012Validator
+
+from .envelope import SCHEMA_ID, EnvelopeError, blank_object, blank_result, validate_envelope
+from .util import canonical, iso, ulid
+
+# ---- plug-in interface -----------------------------------------------------------------------------
+
+
+class ToolResult:
+    """What a service returns for one tool call; the engine turns it into exactly one envelope event."""
+
+    def __init__(self, summary, *, category="other", object=None, payload=None, result=None, detail=None,
+                 data_component=None, technique_hint=None):
+        self.summary = summary
+        self.category = category
+        self.object = {**blank_object(), **(object or {})}
+        self.payload = payload or {}
+        self.result = {**blank_result(), **(result or {})}
+        self.detail = detail or {}
+        self.data_component = data_component
+
+
+class ServicePlugin:
+    """Interface every lab service (files, mail, chat, SCR-18 tools) implements."""
+
+    name = "unnamed"
+
+    def tools(self) -> dict[str, dict]:
+        """Tool name -> {"description", "args": {arg: description}} offered to agents and NPCs."""
+        raise NotImplementedError
+
+    def payload_schemas(self) -> dict[str, dict]:
+        """Tool name -> JSON schema of the event payload this tool writes. Registered with the bus."""
+        raise NotImplementedError
+
+    def handle(self, ctx: "ToolContext", tool: str, args: dict) -> ToolResult:
+        raise NotImplementedError
+
+    def snapshot(self) -> dict:
+        raise NotImplementedError
+
+    def restore(self, state: dict) -> None:
+        raise NotImplementedError
+
+    def npc_pack(self) -> dict | None:
+        """Optional NPC pack (see npc.PACK_FORMAT): action templates the NPC scheduler plays through this plug-in's tools."""
+        return None
+
+    def reply_rules(self) -> list[dict]:
+        """Optional reply rules (see replies.py) answering incoming messages that reach an NPC."""
+        return []
+
+
+class ToolContext:
+    def __init__(self, employee: dict, role: dict, sim_dt: datetime, scenario: dict, mitigations: dict, world):
+        self.employee, self.role, self.sim_dt, self.scenario, self.mitigations, self.world = employee, role, sim_dt, scenario, mitigations, world
+        self.incoming: list[tuple[str, dict]] = []
+
+    def notify_incoming(self, to_employee: str, message: dict) -> None:
+        """A plug-in calls this when it delivers something to a person. If that person is an NPC, reply rules may answer it.
+        message: {"from", "service", "tool", "subject", "body", ...}."""
+        self.incoming.append((to_employee, message))
+
+
+class PayloadRegistry:
+    def __init__(self):
+        self._v: dict[tuple[str, str], Draft202012Validator] = {}
+
+    def register(self, service: str, schemas: dict[str, dict]) -> None:
+        for action, schema in schemas.items():
+            Draft202012Validator.check_schema(schema)
+            self._v[(service, action)] = Draft202012Validator(schema)
+
+    def validate(self, service: str, action: str, payload: dict) -> None:
+        v = self._v.get((service, action))
+        if v is None:
+            raise EnvelopeError(f"no payload schema registered for {service}.{action}")
+        errs = sorted(v.iter_errors(payload), key=lambda e: list(map(str, e.absolute_path)))
+        if errs:
+            raise EnvelopeError(f"payload {service}.{action}: " + "; ".join(e.message for e in errs))
+
+
+# ---- stores ----------------------------------------------------------------------------------------
+
+_DDL = """
+create table if not exists events(seq integer primary key, event_id text, json text);
+create table if not exists details(ref text primary key, json text);
+create table if not exists findings(finding_id text primary key, json text);
+create table if not exists stress_history(n integer primary key autoincrement, employee_id text, json text);
+create table if not exists patches(patch_no integer primary key, sim_ts text, json text);
+create table if not exists meta(k text primary key, v text);
+"""
+
+
+class Store:
+    def __init__(self, path: str = ":memory:"):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.executescript(_DDL)
+        self.lock = threading.RLock()
+
+    def close(self):
+        self.db.close()
+
+    def put(self, sql: str, args: Iterable = ()):
+        with self.lock:
+            self.db.execute(sql, tuple(args))
+            self.db.commit()
+
+    def rows(self, sql: str, args: Iterable = ()):
+        with self.lock:
+            return self.db.execute(sql, tuple(args)).fetchall()
+
+
+class EventBus:
+    FINAL_FIELDS = ("event_id", "seq", "schema", "run_id", "fork_id", "scenario_hash", "patch_no", "sim_ts", "wall_ts")
+
+    def __init__(self, store: Store, registry: PayloadRegistry, run_id: str, wall_clock: Callable[[], str] | None = None):
+        self.store, self.registry, self.run_id = store, registry, run_id
+        self.fork_id: str | None = None
+        self.scenario_hash = "pending0"
+        self.patch_no = 0
+        self.sim_dt = datetime(2026, 1, 1)
+        self.wall_clock = wall_clock or (lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        self._subs: list[Callable[[dict], None]] = []
+        self._seq = 0
+        self._last_dt = datetime(1970, 1, 1)
+        self._lock = threading.RLock()
+
+    def subscribe(self, fn: Callable[[dict], None]) -> None:
+        self._subs.append(fn)
+
+    def emit(self, *, service, category, action, summary, who=None, sim_dt=None, object=None, payload=None, result=None,
+             detail=None, data_component=None, truth=None, skip_payload_check=False) -> dict:
+        """Build, validate, persist and publish one event. Raises EnvelopeError on any violation (nothing is stored)."""
+        who = who or {}
+        with self._lock:
+            seq = self._seq + 1
+            dt = max(sim_dt or self.sim_dt, self._last_dt + timedelta(milliseconds=1))  # sim_ts never goes backwards within a run
+            self._last_dt = dt
+            self.sim_dt = dt
+            ev = {
+                "event_id": ulid(dt, f"{self.fork_id}|{seq}|{self.scenario_hash}"),
+                "seq": seq, "schema": SCHEMA_ID, "run_id": self.run_id, "fork_id": self.fork_id,
+                "scenario_hash": self.scenario_hash, "patch_no": self.patch_no, "sim_ts": iso(dt), "wall_ts": self.wall_clock(),
+                "agent_id": who.get("agent_id"), "employee_id": who.get("employee_id"), "account": who.get("account"),
+                "org_unit": who.get("org_unit"), "role_id": who.get("role_id"), "frame": who.get("frame", "background"),
+                "workstation_id": who.get("workstation_id"), "ip": who.get("ip"),
+                "service": service, "category": category, "action": action, "summary": summary,
+                "detail_ref": f"detail:{seq}", "data_component": data_component,
+                "object": {**blank_object(), **(object or {})}, "payload": payload or {},
+                "result": {**blank_result(), **(result or {})},
+                "truth": {"is_malicious": False, "technique_ids": [], "driver": "system", **(truth or {})},
+            }
+            validate_envelope(ev)
+            if not skip_payload_check:
+                self.registry.validate(service, action, ev["payload"])
+            self.store.put("insert into events values(?,?,?)", (seq, ev["event_id"], json.dumps(ev)))
+            self.store.put("insert into details values(?,?)", (ev["detail_ref"], json.dumps(detail or {})))
+            self._seq = seq
+        for fn in list(self._subs):
+            fn(ev)
+        return ev
+
+    # Event stream: per-run sequence numbers, summary and a reference to the full detail.
+    def stream(self, since_seq: int = 0) -> list[dict]:
+        return [json.loads(r[0]) for r in self.store.rows("select json from events where seq>? order by seq", (since_seq,))]
+
+    def get(self, event_id: str) -> dict | None:
+        r = self.store.rows("select json from events where event_id=?", (event_id,))
+        return json.loads(r[0][0]) if r else None
+
+    def detail(self, ref: str) -> dict:
+        r = self.store.rows("select json from details where ref=?", (ref,))
+        if not r:
+            raise KeyError(ref)
+        return json.loads(r[0][0])
+
+    @property
+    def last_seq(self) -> int:
+        return self._seq
+
+
+# ---- findings (finding v1) -------------------------------------------------------------------------
+
+FINDING_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["finding_id", "schema", "run_id", "detector", "agent_id", "window", "score", "technique", "indicator", "evidence_event_ids"],
+    "properties": {
+        "finding_id": {"type": "string"}, "schema": {"const": "finding/v1"}, "run_id": {"type": "string"},
+        "detector": {"type": "string", "minLength": 1}, "agent_id": {"type": "string", "minLength": 1},
+        "window": {"type": "object", "required": ["start", "end"], "additionalProperties": False,
+                   "properties": {"start": {"type": "string"}, "end": {"type": "string"}}},
+        "score": {"type": "number", "minimum": 0, "maximum": 1},
+        "technique": {"type": ["string", "null"]}, "indicator": {"type": ["string", "null"]},
+        "evidence_event_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    },
+}
+_FV = Draft202012Validator(FINDING_SCHEMA)
+
+
+class FindingsStore:
+    def __init__(self, store: Store, bus: EventBus):
+        self.store, self.bus = store, bus
+
+    def write(self, *, detector, agent_id, window, score, evidence_event_ids, technique=None, indicator=None) -> dict:
+        if not technique and not indicator:
+            raise ValueError("a finding names a technique or an indicator")
+        f = {"finding_id": "", "schema": "finding/v1", "run_id": self.bus.run_id, "detector": detector, "agent_id": agent_id,
+             "window": window, "score": score, "technique": technique, "indicator": indicator,
+             "evidence_event_ids": list(evidence_event_ids)}
+        f["finding_id"] = "f-" + ulid(self.bus.sim_dt, canonical({**f, "n": len(self.all())}))
+        errs = [e.message for e in _FV.iter_errors(f)]
+        if errs:
+            raise ValueError("; ".join(errs))
+        for eid in f["evidence_event_ids"]:
+            if self.bus.get(eid) is None:
+                raise ValueError(f"evidence event {eid} does not exist in this run")
+        self.store.put("insert into findings values(?,?)", (f["finding_id"], json.dumps(f)))
+        return f
+
+    def all(self) -> list[dict]:
+        return [json.loads(r[0]) for r in self.store.rows("select json from findings order by rowid")]
+
+
+class Detector:
+    """Detector plug-in API: look at the bus after each simulated day and write findings."""
+
+    name = "unnamed"
+
+    def scan(self, bus: EventBus, findings: FindingsStore, day: int) -> None:
+        raise NotImplementedError
+
+
+# ---- stress slot -----------------------------------------------------------------------------------
+
+
+class StressSlot:
+    """Per-employee stressors[]. SCR-17 owns what stress means and the composite model; this owns storage, history and events."""
+
+    def __init__(self, bus: EventBus, store: Store):
+        self.bus, self.store = bus, store
+        self._state: dict[str, dict] = {}
+        self._who: Callable[[str], dict] = lambda eid: {"employee_id": eid}
+
+    def bind_identity(self, fn: Callable[[str], dict]) -> None:
+        self._who = fn
+
+    def get(self, employee_id: str) -> dict:
+        s = self._state.get(employee_id, {"stressors": [], "composite": None})
+        return json.loads(json.dumps(s))
+
+    def set(self, employee_id: str, kind: str, level: float, source: str, since: str | None = None, actor: str = "user") -> dict:
+        if not 0 <= level <= 10:
+            raise ValueError(f"stress level {level} outside 0-10")
+        st = self._state.setdefault(employee_id, {"stressors": [], "composite": None})
+        since = since or self.bus.sim_dt.strftime("%Y-%m-%d")
+        before = next((x["level"] for x in st["stressors"] if x["kind"] == kind), None)
+        st["stressors"] = [x for x in st["stressors"] if x["kind"] != kind]
+        if level > 0:
+            st["stressors"].append({"kind": kind, "level": level, "source": source, "since": since})
+        return self._record(employee_id, "set", f"stressor {kind} {before}->{level} ({source})", {"kind": kind, "from": before, "to": level, "source": source, "actor": actor})
+
+    def set_composite(self, employee_id: str, value: float | None, model: str) -> dict:
+        st = self._state.setdefault(employee_id, {"stressors": [], "composite": None})
+        st["composite"] = value
+        return self._record(employee_id, "composite", f"composite stress {value} by {model}", {"kind": "composite", "to": value, "model": model})
+
+    def _record(self, employee_id, action, summary, payload) -> dict:
+        snap = self.get(employee_id)
+        ev = self.bus.emit(service="stress", category="stress", action=action, summary=f"{employee_id}: {summary}",
+                           who=self._who(employee_id), payload=payload, detail={"state": snap},
+                           truth={"ground_truth_event": True, "stress": snap})
+        self.store.put("insert into stress_history(employee_id,json) values(?,?)", (employee_id, json.dumps({**payload, "sim_ts": ev["sim_ts"], "event_id": ev["event_id"], "state": snap})))
+        return ev
+
+    def history(self, employee_id: str) -> list[dict]:
+        return [json.loads(r[0]) for r in self.store.rows("select json from stress_history where employee_id=? order by n", (employee_id,))]
+
+    def snapshot(self) -> dict:
+        return json.loads(json.dumps(self._state))
+
+    def restore(self, state: dict) -> None:
+        self._state = json.loads(json.dumps(state))
+
+
+STRESS_PAYLOAD = {"type": "object", "required": ["kind", "to"], "properties": {"kind": {"type": "string"}, "to": {"type": ["number", "null"]}}}

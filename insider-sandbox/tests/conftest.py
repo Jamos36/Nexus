@@ -1,0 +1,37 @@
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from insider_sandbox import scenario as sc_mod
+from insider_sandbox.router import MockProvider, Provider
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "scenarios" / "gov_contractor.yaml"
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def scenario():
+    return copy.deepcopy(sc_mod.load(EXAMPLE))
+
+
+class RecordingProvider(Provider):
+    """Mock model that remembers every request so tests can read what an agent was told."""
+
+    def __init__(self):
+        self.inner = MockProvider()
+        self.requests: list[tuple[str, list[dict]]] = []
+
+    def complete(self, model, system, messages):
+        self.requests.append((system, json.loads(json.dumps(messages))))
+        return self.inner.complete(model, system, messages)
+
+    def for_agent(self, name):
+        return [(s, m) for s, m in self.requests if f"You are {name}," in s]
+
+
+def strip_dates(events):
+    """NPC and agent behavior without calendar dates, for comparing two days or two seeds."""
+    return [(e["service"], e["action"], e["employee_id"], e["sim_ts"][11:19], json.dumps(e["payload"], sort_keys=True)) for e in events]
