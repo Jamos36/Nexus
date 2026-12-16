@@ -463,7 +463,9 @@ class Run:
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
         self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary,
                                                                                  "seq": self.bus.last_seq, "patch_no": self.bus.patch_no, "reply_n": self._reply_n,
-                                                                                 "last_dt": iso(self.bus._last_dt), "spent": self.router.spent, "workplace": self.workplace})))
+                                                                                 "last_dt": iso(self.bus._last_dt), "spent": self.router.spent, "workplace": self.workplace,
+                                                                                 "life_events": self._life_events, "announced": sorted(self._announced),
+                                                                                 "turned": self._turned, "synced_stress": self._synced_stress})))
 
     def _turning_check(self, day: int) -> None:
         """Emergent insiders: at each workday's end a heavily stressed agent that nobody assigned may get an offer and decide.

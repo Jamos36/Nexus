@@ -9,6 +9,7 @@ from insider_sandbox import engine, scenario as scenarios, stressors
 from insider_sandbox.envelope import defender_view
 from insider_sandbox.router import MockProvider, Provider
 from insider_sandbox.print_service import PrintService
+from insider_sandbox.telemetry.forks import fork
 
 
 def test_approved_stressor_load_examples():
@@ -104,6 +105,20 @@ def test_life_event_reaches_next_day_brief(scenario):
     briefs = [json.loads(messages[0]["content"])["day_brief"] for _, messages in provider.for_agent(employee["name"]) if len(messages) == 1]
     day2 = next(b for b in briefs if b["day"] == 2)
     assert "2026-03-02: Debt began. You owe far more than you can pay back. Collectors call, and the minimum payments eat most of your pay." in day2["life_events"]
+
+
+def test_fork_keeps_stressor_history_and_life_memory(scenario):
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "debt", "level": 80}]
+    scenario["run"]["stressors"] = {"turning": {"enabled": False}}
+    run = engine.Run(scenario)
+    run.run_sync()
+    child = fork(run, 1, "comparison")
+    assert child.stress.history("e_fin1") == run.stress.history("e_fin1")[:len(child.stress.history("e_fin1"))]
+    assert len([e for e in child.events() if e["action"] == "stressor.changed"]) == 1
+    child.run_sync()
+    first = child.trajectories.steps("e_fin1", 2)[0]["context"]["day_brief"]
+    assert first["day"] == 2 and first["life_events"][0].startswith("2026-03-02: Debt began.")
 
 
 def test_custom_stressor_round_trip_and_validation(scenario, tmp_path):
