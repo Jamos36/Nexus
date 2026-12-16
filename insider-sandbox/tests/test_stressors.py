@@ -244,3 +244,64 @@ def test_turning_does_not_shift_print_purge_or_inflate_summary(scenario):
     turning = next(e for e in events if e["action"] == "stressor.turning")
     assert purged["seq"] < turning["seq"] and purged["sim_ts"] < turning["sim_ts"]
     assert run._summary["e_fin1"] == "Day 1: you took 1 actions."
+
+
+def test_late_agent_does_not_shift_calm_agent_actions(scenario):
+    class Reads(Provider):
+        def complete(self, model, system, messages):
+            return {"text": '{"tool":"files.read","args":{"path":"/public/company-overview.txt"}}', "input_tokens": 1, "output_tokens": 1}
+
+    run = engine.Run(scenario, providers={"mock": Reads()})
+    run.ai_ids = ["e_con1", "e_eng1"]
+    run.attackers = {}
+    run._day_begin(1)
+    run._schedule = lambda a, day, tick, t0: {"skip": False, "arrive_after_s": 600 if a == "e_con1" else 0}
+    at = run.slot_dt(1, 0)
+    run._ai_turn(1, 0, at, 570, 1020, at.replace(hour=0))
+    events = [e for e in run.events() if e["action"] == "files.read"]
+    assert [e["agent_id"] for e in events] == ["e_eng1", "e_eng1", "e_con1", "e_con1"]
+    assert events[0]["sim_ts"].startswith("2026-03-02T09:00:16")
+    assert events[1]["sim_ts"].startswith("2026-03-02T09:02:16")
+    assert events[2]["sim_ts"].startswith("2026-03-02T09:10:05")
+
+
+def test_inactive_stress_edits_do_not_create_life_events(scenario):
+    run = engine.Run(scenario)
+    at = run.slot_dt(1, 0)
+    scheduled = {"day": 3}
+    run.stress.set("e_fin1", "debt", 40, start=scheduled, sim_dt=at)
+    run.stress.set("e_fin1", "debt", 80, start=scheduled, sim_dt=at)
+    run.stress.set("e_fin1", "debt", 0, sim_dt=at)
+    assert not run._life_events.get("e_fin1")
+    run.stress.set("e_fin1", "debt", 80, start={"day": 1}, end={"day": 2}, sim_dt=run.slot_dt(3, 0))
+    run._check_starts(run.slot_dt(3, 0))
+    run.stress.set("e_fin1", "debt", 0, sim_dt=run.slot_dt(3, 0))
+    assert not run._life_events.get("e_fin1")
+
+
+def test_removing_custom_stressor_keeps_historical_telemetry(scenario):
+    custom = dict(stressors.builtin()["debt"], id="rent", label="Rent", description="Rent has increased.")
+    scenario["stressors"] = [custom]
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "rent", "level": 80}]
+    run = engine.Run(scenario)
+    day_end = run._day_end
+    def pause_after_first_day(day):
+        day_end(day)
+        if day == 1:
+            run.pause()
+    run._day_end = pause_after_first_day
+    run.start()
+    try:
+        assert run.wait_paused(60)
+        run.edit([{"op": "set", "path": "employees[id=e_fin1].stress", "value": []}, {"op": "set", "path": "stressors", "value": []}])
+        run.resume()
+        run.join(60)
+        assert run.stop_reason == "last_workday"
+    finally:
+        if run.status != "stopped":
+            run.stop()
+            run.join(30)
+    assert not run.stress.get("e_fin1")["stressors"]
+    rows = [r for r in stage_rows(RunRecord.of(run), []) if r["agent_id"] == "e_fin1"]
+    assert ["stressor" in r["evidence"] for r in rows] == [True, False]

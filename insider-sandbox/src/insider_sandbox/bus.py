@@ -292,7 +292,7 @@ class StressSlot:
         self.catalog = catalog if catalog is not None else stressors.builtin()
         self._state: dict[str, dict] = {}
         self._who: Callable[[str], dict] = lambda eid: {"employee_id": eid}
-        self.on_change: Callable[[str, str, float | None, float, datetime], None] | None = None
+        self.on_change: Callable[[str, str, dict | None, float, datetime], None] | None = None
 
     def bind_identity(self, fn: Callable[[str], dict]) -> None:
         self._who = fn
@@ -312,14 +312,15 @@ class StressSlot:
         if trend not in stressors.TRENDS:
             raise ValueError(f"unknown trend {trend!r}")
         st = self._state.setdefault(employee_id, {"stressors": [], "composite": None})
-        before = next((x["level"] for x in st["stressors"] if x["kind"] == kind), None)
+        previous = next((x for x in st["stressors"] if x["kind"] == kind), None)
+        before = previous["level"] if previous else None
         st["stressors"] = [x for x in st["stressors"] if x["kind"] != kind]
         if level > 0:
             st["stressors"].append({"kind": kind, "level": level, "start": start, "end": end, "trend": trend, "details": details})
         ev = self._record(employee_id, "stressor.changed", f"stressor {kind} {before}->{level} ({source})",
                           {"kind": kind, "from": before, "to": level, "source": source, "start": start, "end": end, "trend": trend, "details": details}, sim_dt)
         if self.on_change:
-            self.on_change(employee_id, kind, before, level, self.bus.sim_dt)
+            self.on_change(employee_id, kind, previous, level, self.bus.sim_dt)
         return ev
 
     def set_composite(self, employee_id: str, value: float | None, band: str | None = None, sim_dt: datetime | None = None) -> dict:

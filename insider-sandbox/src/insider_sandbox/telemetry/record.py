@@ -89,7 +89,12 @@ class RunRecord:
         return state
 
     def effective_stress_at(self, employee_id: str, day: int) -> dict:
-        sc = self.scenario()
+        sc = self.base_scenario()
+        cfg = sc_mod.defaults(sc)
+        day_end = datetime.combine(workday_date(cfg["start_date"], day), datetime.min.time()) + parse_hhmm(cfg["workday_end"])
+        for patch in self.patches():
+            if datetime.fromisoformat(patch["sim_ts"].removesuffix("Z")) <= day_end:
+                sc = sc_mod.apply_ops(sc, patch["ops"])
         cfg = sc_mod.defaults(sc)
 
         def at(when):

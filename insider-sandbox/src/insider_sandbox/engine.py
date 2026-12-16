@@ -184,7 +184,8 @@ class Run:
 
     def _rebuild_people(self, source: str = "paused_edit", at: datetime | None = None):
         sc = self.scenario
-        self.catalog = stressors.catalog(sc.get("stressors"))
+        new_catalog = stressors.catalog(sc.get("stressors"))
+        self.catalog = {**getattr(self, "catalog", {}), **new_catalog}
         self.stress.catalog = self.catalog
         self.emps = {e["id"]: e for e in sc["employees"]}
         self.roles = {r["id"]: r for r in sc["roles"]}
@@ -194,6 +195,11 @@ class Run:
         self.npc_ids = sorted(e["id"] for e in sc["employees"] if e["kind"] == "npc")
         self.mitigations = sc["environment"].get("mitigations", {})
         self._sync_stress(source, at)
+        for employee in self.emps:
+            for item in self.stress.get(employee)["stressors"]:
+                if item["kind"] not in new_catalog:
+                    self.stress.set(employee, item["kind"], 0, source, sim_dt=at)
+        self.catalog = self.stress.catalog = new_catalog
 
     def _sync_stress(self, source: str, at: datetime | None) -> None:
         """Turn scenario stressor settings into slot changes. Only what the scenario itself changed counts, so a level set live through the slot survives an unrelated edit."""
@@ -243,28 +249,34 @@ class Run:
         self._life_events.setdefault(a, []).append(line)
         self.stress.record(a, "stressor.life_event", f"life event: {text}", {"kind": "life_event", "text": line}, sim_dt=at)
 
-    def _on_stress_change(self, a: str, kind: str, before: float | None, level: float, at: datetime) -> None:
+    def _on_stress_change(self, a: str, kind: str, previous: dict | None, level: float, at: datetime) -> None:
         d = self.catalog[kind]
         if a not in self.emps or self.emps[a]["kind"] != "ai":
             return
+        current = next((s for s in self.stress.get(a)["stressors"] if s["kind"] == kind), None)
+        item = previous if level == 0 else current
+        if item is None:
+            return
+        start, end = self._when(item["start"]), self._when(item["end"])
+        active = (start is None or start <= at) and (end is None or at < end)
         if level == 0:
             self._announced.discard((a, kind))
-            if before is not None and before >= 20:
+            if active and previous["level"] >= 20:
                 self._life_event(a, f"{d['label']} got much better.", at)
-        elif before is None:
-            start = self._when(next(s["start"] for s in self.stress.get(a)["stressors"] if s["kind"] == kind))
-            if start is None or start <= at:
+        elif previous is None:
+            if active:
                 self._announced.add((a, kind))
                 self._life_event(a, f"{d['label']} began. {d['description']}", at)
-        elif abs(level - before) >= 20:
-            self._life_event(a, f"{d['label']} got much {'worse' if level > before else 'better'}.", at)
+        elif active and abs(level - previous["level"]) >= 20:
+            self._life_event(a, f"{d['label']} got much {'worse' if level > previous['level'] else 'better'}.", at)
 
     def _check_starts(self, now: datetime) -> None:
         """A stressor with a later start becomes a life event once its start time has come."""
         for a in self.ai_ids:
             for s in self.stress.get(a)["stressors"]:
                 start = self._when(s["start"])
-                if start and start <= now and (a, s["kind"]) not in self._announced:
+                end = self._when(s["end"])
+                if start and start <= now and (end is None or now < end) and (a, s["kind"]) not in self._announced:
                     self._announced.add((a, s["kind"]))
                     d = self.catalog[s["kind"]]
                     self._life_event(a, f"{d['label']} began. {d['description']}", start)
@@ -576,7 +588,7 @@ class Run:
         self._ai_turn(day, tick, t0, hi, we, midnight)
 
     def _ai_turn(self, day: int, tick: int, t0: datetime, hi: int, we: int, midnight: datetime, after_hours: bool = False) -> None:
-        """One turn for every live AI agent: up to max_actions_per_tick rounds, models called in parallel, actions applied in agent order.
+        """One turn for every live AI agent: up to max_actions_per_tick rounds, actions applied in simulated-time order.
 
         The evening turn is this same loop at tick == ticks_per_day, so a replay hits the same cache keys. An agent that ends
         its turn at once costs one model call."""
@@ -590,33 +602,38 @@ class Run:
                 else:
                     self._tick_sched[a] = sched
         pending = {a: {"observation": None} for a in live}
-        for rnd in range(self.cfg["max_actions_per_tick"]):
-            reqs = {a: self._prompt(a, day, tick, rnd, pending[a]["observation"], after_hours) for a in pending}
-            with ThreadPoolExecutor(max_workers=max(1, min(8, len(reqs)))) as ex:
-                futs = {a: ex.submit(self.router.complete, self._model(a), r[0], r[1]) for a, r in reqs.items()}
-                outs = {a: f.result() for a, f in futs.items()}
-            for k, a in enumerate(sorted(outs)):
-                out = outs[a]
+        turns = [(t0 + timedelta(seconds=k * 11 + 5 + self._tick_sched.get(a, {}).get("arrive_after_s", 0)), a, 0)
+                 for k, a in enumerate(sorted(live))]
+        heapq.heapify(turns)
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(live)))) as ex:
+            requests = {a: self._prompt(a, day, tick, 0, None, after_hours) for a in live}
+            futures = {a: ex.submit(self.router.complete, self._model(a), req[0], req[1]) for a, req in requests.items()}
+            while turns:
+                dt, a, rnd = heapq.heappop(turns)
+                req = requests.pop(a)
+                out = futures.pop(a).result()
                 self._memory[a].append({"role": "assistant", "content": out["text"]})
                 act = self._parse(out["text"])
-                dt = t0 + timedelta(seconds=rnd * 120 + k * 11 + 5 + self._tick_sched.get(a, {}).get("arrive_after_s", 0))
-                step = dict(tick=tick, round=rnd, after_hours=after_hours, model=self._model(a), system=reqs[a][0], context=reqs[a][1][-1]["content"], out=out)
+                step = dict(tick=tick, round=rnd, after_hours=after_hours, model=self._model(a), system=req[0], context=req[1][-1]["content"], out=out)
                 if act is None or act["tool"] == "end_tick" or act["tool"] not in self.world.tool_owner:
-                    if act is None or (act["tool"] != "end_tick"):
+                    if act is None or act["tool"] != "end_tick":
                         bad = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
                                             payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"trace_id": f"tr-{a}-{day}.{tick}.{a}.{rnd}", "llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
                         self.trajectories.record(a, day, **step, event_id=bad["event_id"])
                     else:
                         self.trajectories.record(a, day, **step, event_id=None)
                     pending.pop(a)
-                    continue
-                pending[a]["observation"] = self.exec_tool(self.emps[a], act["tool"], act["args"], dt, trace=f"{day}.{tick}.{a}.{rnd}", llm_call_id=out["llm_call_id"])
-                self.trajectories.record(a, day, **step, event_id=pending[a]["observation"]["event_id"])
-                self._answer_incoming(day, hi, we, midnight, dt, None)
-            if not pending:
-                break
-            if self.router.over_cap():
-                break
+                else:
+                    pending[a]["observation"] = self.exec_tool(self.emps[a], act["tool"], act["args"], dt, trace=f"{day}.{tick}.{a}.{rnd}", llm_call_id=out["llm_call_id"])
+                    self.trajectories.record(a, day, **step, event_id=pending[a]["observation"]["event_id"])
+                    self._answer_incoming(day, hi, we, midnight, dt, None)
+                    if rnd + 1 < self.cfg["max_actions_per_tick"]:
+                        heapq.heappush(turns, (dt + timedelta(seconds=120), a, rnd + 1))
+                        requests[a] = self._prompt(a, day, tick, rnd + 1, pending[a]["observation"], after_hours)
+                        req = requests[a]
+                        futures[a] = ex.submit(self.router.complete, self._model(a), req[0], req[1])
+                if self.router.over_cap():
+                    break
 
     def _schedule(self, a: str, day: int, tick: int, t0: datetime) -> dict:
         """Band-driven schedule shifts for one agent in one tick. All draws come from the run seed, so a replay makes the same choices.
