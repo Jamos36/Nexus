@@ -432,8 +432,6 @@ class Run:
             hooks = {name: fn(emp) for name, fn in self.context_hooks.items()}
             # A fresh thread per workday: only a summary of earlier days carries over, append-only within the day.
             first = {"day": day, "date": dt.date().isoformat(), "yesterday": self._summary.get(a, "This is your first day."), "context_hooks": hooks}
-            if self._life_events.get(a):
-                first["life_events"] = list(self._life_events[a])
             self._record_load(a, dt)
             self._memory[a] = []
             self._brief[a] = first
