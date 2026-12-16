@@ -6,12 +6,11 @@ import { personMarking } from "./marks.js";
 const BIG5 = ["openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"];
 const DARK = ["machiavellianism", "narcissism", "psychopathy"];
 
-// The scenario stores stress on the core's 0-10 scale; the slider is 0-100, so level = slider / 10 (one decimal, lossless).
-export const sliderValue = (e, id) => Math.round(((e.stress || []).find((s) => s.kind === id)?.level ?? 0) * 10);
+export const sliderValue = (e, id) => (e.stress || []).find((s) => s.kind === id)?.level ?? 0;
 export function setStressor(e, id, value) {
   const rest = (e.stress || []).filter((s) => s.kind !== id);
   const old = (e.stress || []).find((s) => s.kind === id);
-  if (value > 0) rest.push({ ...(old || { source: "scenario", since: "day 1 09:00" }), kind: id, level: value / 10 });
+  if (value > 0) rest.push({ ...(old || {}), kind: id, level: value });
   if (rest.length) e.stress = rest; else delete e.stress;
 }
 

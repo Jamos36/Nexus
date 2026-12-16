@@ -14,27 +14,30 @@ from insider_sandbox.samples import BadgeService, OutOfUnitReadDetector
 def test_stress_set_writes_ground_truth_event_and_reaches_next_workday_only(scenario):
     prov = RecordingProvider()
     run = engine.Run(scenario, providers={"mock": prov})
-    # Set mid-run, at the end of day 1: day 1's thread must not know, day 2's must.
-    run.bus.subscribe(lambda e: run.stress.set("e_fin1", "financial", 8, "divorce legal fees") if e["action"] == "day_end" and e["payload"]["day"] == 1 else None)
+    run.bus.subscribe(lambda e: run.stress.set("e_fin1", "debt", 80, "user") if e["action"] == "day_end" and e["payload"]["day"] == 1 else None)
     run.run_sync()
-    ev = [e for e in run.events() if e["category"] == "stress"]
-    assert len(ev) == 1 and ev[0]["truth"]["ground_truth_event"] and ev[0]["truth"]["stress"]["stressors"][0]["level"] == 8
+    ev = [e for e in run.events() if e["action"] == "stressor.changed"]
+    assert len(ev) == 1 and ev[0]["truth"]["ground_truth_event"] and ev[0]["truth"]["stress"]["stressors"][0]["level"] == 80
     assert defender_view(ev[0]) is None
     firsts = [json.loads(m[0]["content"])["day_brief"] for s, m in prov.for_agent("Raj Patel") if len(m) == 1]
     day1 = next(f for f in firsts if f["day"] == 1)
     day2 = next(f for f in firsts if f["day"] == 2)
-    assert day1["context_hooks"]["stress"]["stressors"] == []
-    assert day2["context_hooks"]["stress"]["stressors"][0] == {"kind": "financial", "level": 8, "source": "divorce legal fees", "since": "2026-03-02"}
-    assert run.stress.history("e_fin1")[0]["to"] == 8
+    assert day1["context_hooks"]["stress"] == {"situation": "", "life_events": []}
+    brief = day2["context_hooks"]["stress"]
+    assert set(brief) == {"situation", "life_events"}
+    assert "Debt" in brief["situation"]
+    assert brief["life_events"][0].startswith("2026-03-02: Debt began.")
+    assert run.stress.history("e_fin1")[0]["to"] == 80
 
 
-def test_stress_level_outside_0_to_10_is_rejected_and_history_keeps_changes(scenario):
+def test_stress_level_outside_0_to_100_is_rejected_and_history_keeps_changes(scenario):
     run = engine.Run(scenario)
-    with pytest.raises(ValueError, match="outside 0-10"):
-        run.stress.set("e_pm", "workload", 11, "deadline")
-    run.stress.set("e_pm", "workload", 4, "deadline")
-    run.stress.set("e_pm", "workload", 0, "deadline over")
-    assert [h["to"] for h in run.stress.history("e_pm")] == [4, 0] and run.stress.get("e_pm")["stressors"] == []
+    with pytest.raises(ValueError, match="outside 0-100"):
+        run.stress.set("e_pm", "debt", 101)
+    run.stress.set("e_pm", "debt", 4)
+    run.stress.set("e_pm", "debt", 0)
+    assert [h["to"] for h in run.stress.history("e_pm") if h["action"] == "stressor.changed"] == [4, 0]
+    assert run.stress.get("e_pm")["stressors"] == []
 
 
 def test_sample_plugin_registers_schema_and_bad_payload_is_rejected(scenario):

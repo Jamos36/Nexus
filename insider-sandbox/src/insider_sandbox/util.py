@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -38,6 +38,17 @@ def ulid(ts: datetime, seed_material: str) -> str:
 
 def iso(ts: datetime) -> str:
     return ts.strftime("%Y-%m-%dT%H:%M:%S.") + f"{ts.microsecond // 1000:03d}Z"
+
+
+def workday_date(start_date: str, day: int) -> date:
+    d = date.fromisoformat(start_date)
+    n = 0
+    while True:
+        if d.weekday() < 5:
+            n += 1
+            if n == day:
+                return d
+        d += timedelta(days=1)
 
 
 def parse_hhmm(text: str) -> timedelta:

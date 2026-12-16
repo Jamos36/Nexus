@@ -34,9 +34,11 @@ def apply_resume(run, resume: dict) -> None:
     for r in src.rows("select ref, json from details where cast(substr(ref, 8) as integer)<=?", (seq,)):
         db.execute("insert into details values(?,?)", r)
     ids = {r[0] for r in src.rows("select event_id from events where seq<=?", (seq,))}
-    for r in src.rows("select employee_id, json from stress_history order by n"):
-        if json.loads(r[1])["event_id"] in ids:
-            db.execute("insert into stress_history(employee_id, json) values(?,?)", r)
+    tables = {r[0] for r in src.rows("select name from sqlite_master where type='table'")}
+    if "ground_truth" in tables:
+        for r in src.rows("select kind, employee_id, sim_ts, json from ground_truth order by n"):
+            if json.loads(r[3])["event_id"] in ids:
+                db.execute("insert into ground_truth(kind, employee_id, sim_ts, json) values(?,?,?,?)", r)
     for r in src.rows("select finding_id, json from findings order by rowid"):
         if set(json.loads(r[1])["evidence_event_ids"]) <= ids:
             db.execute("insert into findings values(?,?)", r)
@@ -53,6 +55,10 @@ def apply_resume(run, resume: dict) -> None:
     run.world.restore(snap["world"])
     run.stress.restore(snap["stress"])
     run._summary = dict(snap["summary"])
+    run._life_events = dict(snap.get("life_events", {}))
+    run._announced = {tuple(item) for item in snap.get("announced", [])}
+    run._turned = dict(snap.get("turned", {}))
+    run._synced_stress = dict(snap.get("synced_stress", {}))
     run._reply_n = snap["reply_n"]
     run.router.spent = snap["spent"]
     run.start_day = day + 1

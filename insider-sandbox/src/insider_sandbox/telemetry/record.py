@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
-from .. import scenario as sc_mod
+from .. import scenario as sc_mod, stressors
 from ..bus import Store
 from ..envelope import defender_view
+from ..util import parse_hhmm, workday_date
 from .trajectories import TrajectoryStore
 
 _DDL = """
@@ -82,9 +84,32 @@ class RunRecord:
         end_date = next((d for d, n in self.day_dates().items() if n == day), None)
         state = {"stressors": [], "composite": None}
         for e in self.ground_truth():
-            if e["service"] == "stress" and e["employee_id"] == employee_id and (end_date is None or e["sim_ts"][:10] <= end_date):
+            if e["service"] == "stressor" and e["employee_id"] == employee_id and (end_date is None or e["sim_ts"][:10] <= end_date):
                 state = e["truth"]["stress"] or state
         return state
+
+    def effective_stress_at(self, employee_id: str, day: int) -> dict:
+        sc = self.base_scenario()
+        cfg = sc_mod.defaults(sc)
+        day_end = datetime.combine(workday_date(cfg["start_date"], day), datetime.min.time()) + parse_hhmm(cfg["workday_end"])
+        for patch in self.patches():
+            if datetime.fromisoformat(patch["sim_ts"].removesuffix("Z")) <= day_end:
+                sc = sc_mod.apply_ops(sc, patch["ops"])
+        cfg = sc_mod.defaults(sc)
+
+        def at(when):
+            if when is None:
+                return None
+            return datetime.combine(workday_date(cfg["start_date"], when["day"]), datetime.min.time()) + parse_hhmm(when.get("time") or cfg["workday_start"])
+
+        start = at({"day": 1})
+        end = datetime.combine(workday_date(cfg["start_date"], day), datetime.min.time()) + parse_hhmm(cfg["workday_end"])
+        state = self.stress_at(employee_id, day)
+        levels = {s["kind"]: stressors.effective_level({**s, "start": at(s.get("start")), "end": at(s.get("end"))}, end, start)
+                  for s in state["stressors"]}
+        emp = next(e for e in sc["employees"] if e["id"] == employee_id)
+        load = stressors.compute_load(levels, stressors.resilience_of(emp.get("persona")), stressors.catalog(sc.get("stressors")))
+        return {"levels": levels, "load": load}
 
     def put_event_labels(self, labels: list[dict]) -> None:
         rank = {"harm": 0, "attempt": 1, "signal": 2}

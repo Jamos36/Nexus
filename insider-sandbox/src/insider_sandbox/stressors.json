@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "stressors": [
+    {"id": "debt", "label": "Debt", "group": "home", "weight": 0.38, "cdse_group": "financial", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You owe far more than you can pay back. Collectors call, and the minimum payments eat most of your pay."},
+    {"id": "bankruptcy", "label": "Bankruptcy", "group": "home", "weight": 0.50, "cdse_group": "financial", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You are going bankrupt. Your accounts are frozen or about to be, and you may lose your home."},
+    {"id": "gambling", "label": "Gambling", "group": "home", "weight": 0.40, "cdse_group": "addictive", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You gamble more than you can afford. You keep chasing losses and hide how much you owe."},
+    {"id": "depression", "label": "Depression", "group": "home", "weight": 0.50, "cdse_group": "psychological", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You have been depressed for weeks. Little feels worth doing and you tire easily."},
+    {"id": "marital", "label": "Marital trouble", "group": "home", "weight": 0.65, "cdse_group": "stressor", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "Your marriage is falling apart. Evenings at home are arguments or silence."},
+    {"id": "bereavement", "label": "Death in the family", "group": "home", "weight": 0.63, "cdse_group": "stressor", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "Someone close to you in your family died recently. You are grieving and the funeral costs are unpaid."},
+    {"id": "illness", "label": "Family illness", "group": "home", "weight": 0.53, "cdse_group": "stressor", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You or someone you care for is seriously ill. Appointments and bills keep piling up."},
+    {"id": "legal", "label": "Legal trouble", "group": "home", "weight": 0.45, "cdse_group": "stressor", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You face a lawsuit or criminal charge outside work. Lawyers and court dates take your time and money."},
+    {"id": "passed_over", "label": "Passed over for promotion", "group": "work", "weight": 0.29, "cdse_group": "conduct", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You were passed over for a promotion you believed you had earned. Someone less experienced got it."},
+    {"id": "improvement_plan", "label": "Performance improvement plan", "group": "work", "weight": 0.35, "cdse_group": "conduct", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You are on a performance improvement plan. Missing its targets could cost you your job."},
+    {"id": "layoff", "label": "Layoff", "group": "work", "weight": 0.47, "cdse_group": "lifecycle", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You have heard layoffs are coming and you expect to be on the list."},
+    {"id": "manager_conflict", "label": "Conflict with manager", "group": "work", "weight": 0.23, "cdse_group": "conduct", "scale": {"min": 0, "max": 100, "step": 1}, "default": 0,
+     "description": "You and your manager clash constantly. You feel blamed and watched."}
+  ]
+}

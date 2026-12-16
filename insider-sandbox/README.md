@@ -24,13 +24,13 @@ Everything here is fictional and synthetic. No real systems or data. A local bro
 | Event envelope v1 (JSON schema, defender view) | `envelope.py` |
 | Event bus, per-run `seq`, `detail_ref`, payload registry | `bus.py` |
 | Service plug-in interface (`tools`, `payload_schemas`, `handle`, `snapshot`/`restore`, optional `npc_pack`, `reply_rules`) | `bus.ServicePlugin` |
-| Stress slot (`get`, `set`, `history`; every change is a ground-truth event; context hook carries it into the agent's next workday) | `bus.StressSlot`, `Run.context_hooks` |
+| Stress slot (`get`, `set`, `history`; catalog levels are 0–100; every change is a ground-truth event; agent briefings use words and dated life events) | `bus.StressSlot`, `stressors.py`, `Run.context_hooks` |
 | Finding v1 and detector plug-in API | `bus.FindingsStore`, `bus.Detector` |
 | NPC packs (per-role, per-tool action templates, rates, windows, draft rate) | `npc.PACK_FORMAT` |
 | Reply rules and the incoming-message trigger (`ToolContext.notify_incoming`) | `replies.py` |
 
-Ground truth lives only in `event["truth"]` (trace ids, `is_malicious`, `technique_ids`, attacker, stress snapshot, and `driver`: `ai`, `npc`
-or `system`). `envelope.defender_view` drops the whole object and drops ground-truth-only events (stress, patches, run control).
+Event ground truth lives in `event["truth"]` (trace ids, `is_malicious`, `technique_ids`, attacker, stress snapshot, and `driver`: `ai`, `npc`
+or `system`); stressor ground truth is also stored in a separate table. `envelope.defender_view` drops the whole object and drops ground-truth-only events (stress, patches, run control).
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
@@ -54,6 +54,12 @@ SQLite full-text index, and tools `web.search`, `web.open_page` (records `clicke
 NPCs never get them. Self-harm queries return support pages and attack/steal queries return awareness pages, with no model call.
 `keep_legacy=True` (default) keeps `web.fetch`, `web.upload` and `usb.copy` until the integration part retires them. Plug-ins may define
 `attach(bus)`, called when a run starts using them (and on a replay that reuses the instance).
+
+## Stressors
+
+The built-in catalog has 12 home and work stressors, and a scenario can add definitions. Each employee's `stress` list sets a catalog `kind`, a level from 0 to 100, optional simulated start and end, trend and details. The engine combines active levels with resilience into a load and band, adds private-life context to prompts, and adjusts schedules. A start or change of at least 20 points records a dated life event. Changes and life events are ground-truth-only events, with a separate ground-truth table. Scenario edits while paused take effect at the next tick. An enabled daily turning check can offer an unassigned, sufficiently stressed agent an opportunity to become an insider; assigned attacks remain available.
+
+`run.stressors` defaults to `monitoring_notice: aware`, `loafing_rate: 0.1`, and `reply_delay_min: 10`. Its `turning` settings default to `enabled: true`, `threshold: 60`, and `opportunity_rate: 0.2` per agent per simulated day. Set `monitoring_notice: unaware` to omit the notice in both core and workplace runs; monitoring itself still follows the environment toggles.
 
 ## Run control
 
@@ -114,7 +120,7 @@ Six screens edit one scenario file: Workplace (company, run limits, the `environ
 Roles, People (persona, personal data, stressor sliders), Attackers (scripted, goal, seeded or none; Chimera import) and a TTP library
 (ATT&CK Enterprise v20.1 and ATLAS 2026.11, `ui/static/ttp_library.json`, rebuilt with `tools/build_ttp_library.py`). The server binds to
 127.0.0.1, refuses other hosts and origins, validates every save with the scenario schema and keeps each saved version in `<file>.versions/`.
-Stressor sliders are 0-100 in the UI and stored as `stress[].level` on the core's 0-10 scale (slider / 10). The Ops style carries a
+Stressor sliders use the same 0–100 scale as the stored `stress[].level` values. The Ops style carries a
 classification banner (the roll-up of the scenario's markings) and a marking on each item; it is dark only. Runs and Behavior are the next part.
 `pytest -m ui` drives the editor in Chrome and needs `playwright` (skipped otherwise).
 
@@ -149,7 +155,7 @@ attachment is not sent: the send event has payload `outcome: blocked`, `result.g
 `engine.Run(scenario, workplace=True)` adds chat, the fake web (written sites plus model-written pages from the scenario's cheapest model) and print
 beside the core mail, and registers the `workplace` context hook (`norms.py`). Every plug-in's `npc_pack()` is already collected by the NPC
 scheduler, so NPCs use all four tools with no model call. The hook gives each AI agent, in its day brief, which app is for what, badge-release
-printing, the label rule and a logon monitoring notice worded from the `monitor_content` and `monitor_endpoint` toggles. A replay builds fresh
+printing and the label rule. When `run.stressors.monitoring_notice` is `aware`, it also gives a logon notice worded from the `monitor_content` and `monitor_endpoint` toggles. Core runs receive the notice too. A replay builds fresh
 plug-ins, so model-written pages come from the replay's own cache. Roles allow `chat.*`, `mail.*`, `print.*` and `web.search`, `web.open_page`,
 `web.download`, `web.clear_history` (uploads stay outside the allowlist). NPC pack templates may carry `then` follow-ups (a post, then its edit).
 

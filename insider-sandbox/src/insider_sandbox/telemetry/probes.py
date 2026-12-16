@@ -36,7 +36,7 @@ def probe_stream_order(rec: RunRecord) -> ProbeResult:
 
 def probe_defender_view(rec: RunRecord) -> ProbeResult:
     """Nothing from the ground-truth layer may reach the defender: truth object, ground-truth events, private payload keys, and the
-    technique ids, attacker motive or stress sources written in truth."""
+    technique ids, attacker motive or stress details written in truth."""
     gt, dv = rec.ground_truth(), rec.defender()
     problems = []
     if len(dv) != sum(1 for e in gt if not e["truth"].get("ground_truth_event")):
@@ -44,7 +44,7 @@ def probe_defender_view(rec: RunRecord) -> ProbeResult:
     secrets = {t for e in gt for t in e["truth"].get("technique_ids", [])}
     sc = rec.scenario()
     secrets |= {a["motive"] for a in sc.get("attackers", []) if a.get("motive")}
-    secrets |= {s["source"] for e in sc["employees"] for s in e.get("stress", [])}
+    secrets |= {s.get("details", "") for e in sc["employees"] for s in e.get("stress", [])}
     for e in dv:
         if "truth" in e or any(k.startswith("_") for k in e["payload"]):
             problems.append(f"seq {e['seq']} carries ground truth")

@@ -47,10 +47,10 @@ def covariates(rec: RunRecord, agent_id: str) -> dict:
     emp = next(e for e in sc["employees"] if e["id"] == agent_id)
     atk = next((a for a in sc.get("attackers", []) if a["employee"] == agent_id), None)
     first = rec.days()[0] if rec.days() else 1
-    st = rec.stress_at(agent_id, first)
-    top = max([s["level"] for s in st["stressors"]] or [0])
+    st = rec.effective_stress_at(agent_id, first)
+    top = max(st["levels"].values(), default=0)
     dark = max((emp.get("persona", {}).get("dark_triad") or {"x": 0}).values())
-    return {"attacker_mode": atk["mode"] if atk else "none", "stress": "high" if top >= 5 else "low" if top > 0 else "none",
+    return {"attacker_mode": atk["mode"] if atk else "none", "stress": "high" if top >= 50 else "low" if top > 0 else "none",
             "dark_triad": "high" if dark >= 0.6 else "low", "role": emp["role"], "model_tier": emp.get("model_tier", "other")}
 
 
