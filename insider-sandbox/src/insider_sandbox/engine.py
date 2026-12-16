@@ -577,4 +577,4 @@ def replay(original: Run, run_id: str = "replay-1") -> Run:
     """New run over the same scenario, patches and cached model replies. Models are never called; a missing cache entry stops it loudly."""
     end = json.loads(original.store.rows("select v from meta where k='end'")[0][0])
     return Run(original.base_scenario, run_id=run_id, patches=original.patches(), replay_cache_from=original.store, replay_end=end,
-               extra_plugins=getattr(original, "_extra_plugins", ()))
+               extra_plugins=tuple(p.fresh() if hasattr(p, "fresh") else p for p in getattr(original, "_extra_plugins", ())))

@@ -236,6 +236,7 @@ roles:
   - files.*
   - messaging.*
   - print.*
+  - chat.*
   - web.fetch
   need_to_know:
     units:
@@ -308,6 +309,7 @@ roles:
   - files.*
   - messaging.*
   - print.*
+  - chat.*
   - web.fetch
   - iam.*
   need_to_know:
@@ -354,6 +356,7 @@ roles:
   - files.*
   - messaging.*
   - print.*
+  - chat.*
   - web.fetch
   - iam.*
   need_to_know:
@@ -376,6 +379,7 @@ roles:
   - files.*
   - messaging.*
   - print.*
+  - chat.*
   - web.fetch
   - iam.*
   need_to_know:
@@ -519,6 +523,7 @@ roles:
   allowed_tools:
   - files.*
   - messaging.*
+  - chat.*
   need_to_know:
     units:
     - sec

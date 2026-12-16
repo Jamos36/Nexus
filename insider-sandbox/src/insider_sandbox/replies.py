@@ -5,7 +5,10 @@ A file request is honored only when the asker's role may see the file (need-to-k
 Rule format (plug-ins return a list from ServicePlugin.reply_rules):
   {"intent": str, "match": {"any": [keywords], "needs_path": bool}, "probability": 0-1, "delay_minutes": [lo, hi], "need_to_know": bool,
    "tool": "messaging.send", "args": {"to": "{sender}", "subject": "Re: {subject}", "body": "{text}"},
-   "templates": {"granted": [...], "refused": [...], "default": [...]}}   blanks: sender sender_name subject path text
+   "templates": {"granted": [...], "refused": [...], "default": [...]},
+   "service": "messaging" (default; a rule only answers messages that service delivered),
+   "variants": {"granted": {"tool": ..., "args": {...}}} (optional: a different tool and args for one answer key)}
+blanks: sender sender_name subject path text, plus space_id and message_id when the incoming message carries them (chat)
 """
 from __future__ import annotations
 
@@ -38,6 +41,8 @@ def classify(rules: list[dict], message: dict):
     text = (message.get("subject", "") + " " + message.get("body", "")).lower()
     path = _PATH.search(message.get("body", ""))
     for rule in rules:
+        if rule.get("service", "messaging") != message.get("service", "messaging"):
+            continue
         m = rule["match"]
         if any(k in text for k in m["any"]) and (not m.get("needs_path") or path):
             return rule, (path.group(0) if path else None)
@@ -73,6 +78,8 @@ def decide(sc: dict, rules: list[dict], npc: dict, message: dict, day: int, now_
     lo, hi = rule.get("delay_minutes", [5, 30])
     text_t = r.choice(rule["templates"][key])
     v = {"sender": message["from"], "sender_name": sender["name"] if sender else message["from"], "subject": message.get("subject", ""), "path": path or ""}
+    v.update({k: str(message[k]) for k in ("space_id", "message_id") if k in message})
     v["text"] = text_t.format_map(_Blanks(v))
-    args = {k: x.format_map(_Blanks(v)) if isinstance(x, str) else x for k, x in rule["args"].items()}
-    return {"at": min(now_min + r.randint(lo, hi), we_min - 1), "tool": rule["tool"], "args": args, "kind": "reply:" + rule["intent"] + ":" + key}
+    variant = rule.get("variants", {}).get(key, rule)
+    args = {k: x.format_map(_Blanks(v)) if isinstance(x, str) else x for k, x in variant["args"].items()}
+    return {"at": min(now_min + r.randint(lo, hi), we_min - 1), "tool": variant["tool"], "args": args, "kind": "reply:" + rule["intent"] + ":" + key}

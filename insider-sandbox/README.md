@@ -58,6 +58,16 @@ entry stops it with `cache_miss`. Edit paths address list items by id: `employee
 and a public IP being unreachable; `Lab.audit` returns isolation violations. Tool calls in this core run in the orchestrator's process
 against in-memory services; routing tool execution into workstation containers is not done here.
 
+## Chat (`chat.py`)
+
+`ChatService` is one chat server with three styles in `payload.product`: `teams` (a General channel per unit plus a cross-unit program channel),
+`slack` (engineering channels, threads, reactions, DMs) and `skype` (1:1 and group chats; outside partners on reserved `.example` domains).
+Twelve tools (`chat.list_spaces` ... `chat.search_messages`), one event each, payloads from `workplace.schemas_for("chat")`; failed calls still
+write one valid event with `outcome: error`. Edits keep old and new text, deletes keep the deleted text; `share_file` carries name, size, label and hash.
+`chat.post` with `to` opens a DM; `reply_to: latest` and `space_id: <unit>-general` aliases let NPC templates address a space without ids.
+Use: `engine.Run(scenario, extra_plugins=[ChatService(scenario)])`. Replay calls `fresh()` on plug-ins that have it. Reply rules carry a
+`service` key (default `messaging`) and optional `variants`. Block hook: `WT.block_outside_labeled_mail` also stops a labeled file shared into an outside partner chat.
+
 ## Commands
 
 ```
