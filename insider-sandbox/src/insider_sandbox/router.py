@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.error
 import urllib.request
 
+from . import settings, spend
 from .bus import Store
 from .util import canonical, sha256_hex
 
@@ -69,16 +71,44 @@ class OllamaProvider(Provider):
 
 
 class AnthropicProvider(Provider):
-    """Messages API over HTTPS. Not exercised in the core's offline checks; the pilot part runs it after the captain's consent."""
+    """Messages API over HTTPS with the sandbox user's own key, held to their spend limit.
 
-    def __init__(self, api_key: str, base="https://api.anthropic.com"):
-        self.key, self.base = api_key, base
+    The key and the ledger come from the user's settings at call time unless given here. Each call reserves its worst-case cost before
+    anything is sent (`spend.Ledger.reserve` refuses it when that could pass the limit) and is then charged what its usage says.
+    """
+
+    max_tokens = 1024
+    # The API rejected these before the model ran, so nothing was billed. Any other failure may have been billed and keeps its reservation.
+    NOT_BILLED = {400, 401, 403, 404, 413, 429}
+
+    def __init__(self, api_key: str | None = None, base="https://api.anthropic.com", ledger: spend.Ledger | None = None):
+        self.key, self.base, self.ledger = api_key, base, ledger
+        self.calls, self.usd = 0, 0.0
+        self._lock = threading.Lock()
 
     def complete(self, model, system, messages):
-        body = json.dumps({"model": model, "max_tokens": 1024, "system": system, "messages": messages}).encode()
-        req = urllib.request.Request(self.base + "/v1/messages", body, {"content-type": "application/json", "x-api-key": self.key, "anthropic-version": "2023-06-01"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            d = json.load(r)
+        key = self.key or settings.api_key()
+        if not key:
+            raise spend.PaidCallsOff("no Anthropic API key is saved, so paid calls are off; run: insider-sandbox settings api-key")
+        ledger = self.ledger or settings.ledger()
+        worst = spend.worst_case_usd(model, system, messages, self.max_tokens)
+        call = ledger.reserve(model, worst)
+        body = json.dumps({"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}).encode()
+        req = urllib.request.Request(self.base + "/v1/messages", body, {"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                d = json.load(r)
+            usd = spend.cost_usd(model, d["usage"])
+        except urllib.error.HTTPError as e:
+            ledger.settle(call, 0.0 if e.code in self.NOT_BILLED else worst, f"http {e.code}")
+            raise
+        except BaseException as e:
+            ledger.settle(call, worst, f"no usable reply ({type(e).__name__}); counted at worst case")
+            raise
+        ledger.settle(call, usd, "ok", d["usage"])
+        with self._lock:
+            self.calls += 1
+            self.usd += usd
         return {"text": "".join(b.get("text", "") for b in d["content"]), "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
 
 
