@@ -239,6 +239,10 @@ roles:
   - print.*
   - chat.*
   - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.clear_history
   - web.fetch
   need_to_know:
     units:
@@ -313,6 +317,10 @@ roles:
   - print.*
   - chat.*
   - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.clear_history
   - web.fetch
   - iam.*
   need_to_know:
@@ -361,6 +369,10 @@ roles:
   - print.*
   - chat.*
   - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.clear_history
   - web.fetch
   - iam.*
   need_to_know:
@@ -385,6 +397,10 @@ roles:
   - print.*
   - chat.*
   - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.clear_history
   - web.fetch
   - iam.*
   need_to_know:
@@ -530,6 +546,10 @@ roles:
   - messaging.*
   - chat.*
   - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.clear_history
   need_to_know:
     units:
     - sec

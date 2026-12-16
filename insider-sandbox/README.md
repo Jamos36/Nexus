@@ -130,9 +130,25 @@ customer-agency, vendor, personal-webmail or other-external. With mitigation `M1
 attachment is not sent: the send event has payload `outcome: blocked`, `result.gate: block`, and the draft stays in Drafts.
 `mail.send` without `draft_id` composes and sends in one action (scripted NPCs); `draft: true` leaves it unsent.
 
+## Workplace tools in the workday (SCR-18 tools-integration)
+
+`engine.Run(scenario, workplace=True)` adds chat, the fake web (written sites plus model-written pages from the scenario's cheapest model) and print
+beside the core mail, and registers the `workplace` context hook (`norms.py`). Every plug-in's `npc_pack()` is already collected by the NPC
+scheduler, so NPCs use all four tools with no model call. The hook gives each AI agent, in its day brief, which app is for what, badge-release
+printing, the label rule and a logon monitoring notice worded from the `monitor_content` and `monitor_endpoint` toggles. A replay builds fresh
+plug-ins, so model-written pages come from the replay's own cache. Roles allow `chat.*`, `mail.*`, `print.*` and `web.search`, `web.open_page`,
+`web.download`, `web.clear_history` (uploads stay outside the allowlist). NPC pack templates may carry `then` follow-ups (a post, then its edit).
+
+```
+python -m insider_sandbox pilot scenarios/gov_contractor.yaml   # 2 workdays, 3 AI agents on the mock model, 20 NPCs; prints the 12 done checks
+```
+
+`pilot.py` derives that world from the example scenario and answers the plan's 12 done checks (`pilot.done_checks`); `tests/test_workday_integration.py` owns them.
+Mail payloads now follow the workplace contract (body, label, `external_recipients`; sent/blocked outcome and outside kinds sit in the event detail).
+
 ## Known limits
 
-- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for chat until the chat part lands.
+- Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for the core's meetings and work requests.
 - `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
 - Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
 - `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into

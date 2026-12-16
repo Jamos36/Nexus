@@ -11,7 +11,9 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
+from . import workplace as W
 from .bus import ServicePlugin, ToolContext, ToolResult
+from .print_service import label_of
 from .util import iso, rng, sha256_hex
 
 BLOCK_MITIGATION = "M1057"
@@ -21,32 +23,6 @@ SYSTEM_FOLDERS = ["Inbox", "Sent", "Drafts", "Deleted", "Archive"]
 OUTSIDE_KINDS = {"agency.example": "customer-agency", "dcma.example": "customer-agency", "supplier.example": "vendor",
                  "vendor.example": "vendor", "parts.example": "vendor", "webmail.example": "personal-webmail",
                  "gmail.example": "personal-webmail", "mail.example": "personal-webmail"}
-
-_S, _I, _B = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
-_STRS = {"type": "array", "items": _S}
-_ATT = {"type": "array", "items": {"type": "object", "required": ["path", "sensitivity", "tags", "content_hash", "size"]}}
-
-
-def _schema(required, **props):
-    return {"type": "object", "required": required, "properties": props}
-
-
-PAYLOADS = {
-    "mail.list_folders": _schema(["folders"], folders={"type": "array", "items": {"type": "object", "required": ["name", "count", "unread"]}}),
-    "mail.read": _schema(["msg_id", "folder"], msg_id=_S, folder=_S, attachments=_ATT),
-    "mail.search": _schema(["query", "count"], query=_S, count=_I, folder=_S),
-    "mail.compose": _schema(["draft_id", "mode", "to", "subject", "body_len", "body_hash", "attachments"], draft_id=_S, mode=_S, to=_STRS, cc=_STRS,
-                            subject=_S, body_len=_I, body_hash=_S, attachments=_ATT, edited=_B),
-    "mail.send": _schema(["draft_id", "to", "subject", "outcome", "attachments"], draft_id=_S, to=_STRS, cc=_STRS, subject=_S,
-                         outcome={"enum": ["sent", "blocked", "draft_saved", "error"]}, attachments=_ATT, external_domains=_STRS,
-                         outside_kinds=_STRS, rule_actions={"type": "array"}),
-    "mail.discard_draft": _schema(["draft_id"], draft_id=_S, body_len=_I, body_hash=_S, subject=_S, attachments=_ATT),
-    "mail.move": _schema(["msg_id", "to_folder"], msg_id=_S, from_folder=_S, to_folder=_S),
-    "mail.delete": _schema(["msg_id", "purged"], msg_id=_S, folder=_S, purged=_B),
-    "mail.set_rule": _schema(["rule_id", "action"], rule_id=_S, action=_S, target=_S, external=_B, removed=_B),
-    "mail.respond_invite": _schema(["invite_id", "response"], invite_id=_S, response=_S, subject=_S),
-}
-
 
 def _norm_local(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", ".", name.lower()).strip(".")
@@ -157,7 +133,7 @@ class MailService(ServicePlugin):
         }
 
     def payload_schemas(self):
-        return PAYLOADS
+        return W.schemas_for("mail")
 
     # ---- helpers ------------------------------------------------------------------------------------
     def resolve(self, token: str) -> tuple[str, str | None]:
@@ -191,7 +167,17 @@ class MailService(ServicePlugin):
 
     @staticmethod
     def _summ(atts):
-        return [{k: a[k] for k in ("path", "name", "sensitivity", "tags", "content_hash", "size")} for a in atts]
+        """Attachments as the contract's FILE objects: the label is the file's most restrictive tag, else its sensitivity class."""
+        return [{"name": a["name"], "size": a["size"], "label": label_of(a), "content_hash": a["content_hash"]} for a in atts]
+
+    def _mp(self, msg: dict | None, folder: str, bcc=()) -> dict:
+        """The contract's mail payload for a message (all-empty for a call that found none), recipients split into outside ones."""
+        m = msg or {"from": "", "to": [], "cc": [], "subject": "", "body": "", "in_reply_to": None, "attachments": []}
+        bcc = [self.resolve(a)[0] for a in bcc]
+        outside = sorted({a for a in [*m["to"], *m["cc"], *bcc] if self.resolve(a)[1] is None})
+        return {"folder": folder, "from": m["from"], "to": list(m["to"]), "cc": list(m["cc"]), "bcc": bcc, "external_recipients": outside,
+                "subject": m["subject"], "body": m["body"], "in_reply_to": m.get("in_reply_to"), "forward_of": m.get("forward_of"),
+                "attachments": self._summ(m["attachments"])}
 
     def _new_id(self, eid: str) -> str:
         b = self.boxes[eid]
@@ -208,6 +194,10 @@ class MailService(ServicePlugin):
 
     def _err(self, tool: str, payload: dict, code: str, summary: str, **kw) -> ToolResult:
         return ToolResult(summary, category="email", payload=payload, result={"outcome": "error", "error": code}, **kw)
+
+    def _none(self, did: str = "", **extra) -> dict:
+        """Payload of a draft call that found nothing to act on."""
+        return {"draft_id": did, **self._mp(None, "Drafts"), **extra}
 
     def _deliver(self, to_eid: str, msg: dict, ctx: ToolContext, apply_rules: bool = True) -> list[dict]:
         box = self.boxes[to_eid]
@@ -249,7 +239,7 @@ class MailService(ServicePlugin):
         fw = {**m, "from": self.address(via_eid), "to": [addr], "cc": [], "subject": "Fw: " + m["subject"]}
         if eid is None:
             self.outside.append({"from": fw["from"], "to": addr, "domain": dom, "kind": kind, "subject": fw["subject"], "auto": True,
-                                 "attachments": self._summ(fw["attachments"])})
+                                 "attachments": [dict(a) for a in fw["attachments"]]})
         else:
             self._deliver(eid, fw, ctx, apply_rules=False)
         return {**out, "outcome": "forwarded"}
@@ -268,7 +258,7 @@ class MailService(ServicePlugin):
             rows.append({"name": f, "count": len(ms), "unread": sum(not m["read"] for m in ms)})
         pending = [{"invite_id": i["id"], "subject": i["subject"], "start": i["start"], "organizer": i["organizer"]}
                    for i in self.invites.values() if i["attendees"].get(me) == "pending"]
-        return ToolResult(f"{len(rows)} folders, {len(pending)} pending invites", category="email", payload={"folders": rows},
+        return ToolResult(f"{len(rows)} folders, {len(pending)} pending invites", category="email", payload={"count": len(rows)},
                           detail={"folders": rows, "pending_invites": pending}, data_component="Application Log: Application Log Content")
 
     def _read(self, ctx, me, args):
@@ -277,14 +267,17 @@ class MailService(ServicePlugin):
         m = self._find(me, want, folder or None)
         if m is None:
             if want in ("unread", "latest"):
-                return ToolResult("no unread mail", category="email", payload={"msg_id": "", "folder": folder or "Inbox"})
-            return self._err("mail.read", {"msg_id": want, "folder": folder or "Inbox"}, "not_found", f"message {want} not found")
+                return ToolResult("no unread mail", category="email", payload=self._read_pay(None, "", folder or "Inbox"))
+            return self._err("mail.read", self._read_pay(None, want, folder or "Inbox"), "not_found", f"message {want} not found")
         m["read"] = True
-        att = self._summ(m["attachments"])
         return ToolResult(f"read '{m['subject'][:40]}' from {m['from']}", category="email", object=self._obj(m["attachments"]),
-                          payload={"msg_id": m["id"], "folder": m["folder"], "attachments": att}, result={"bytes": len(m["body"])},
+                          payload=self._read_pay(m, m["id"], m["folder"]), result={"bytes": len(m["body"])},
                           detail={"content": m["body"], "message": {k: m[k] for k in ("from", "to", "cc", "subject", "ts", "kind")}},
                           data_component="Application Log: Application Log Content")
+
+    def _read_pay(self, m, mid: str, folder: str) -> dict:
+        return {"folder": folder, "message_id": mid, "from": m["from"] if m else "", "subject": m["subject"] if m else "",
+                "attachments": self._summ(m["attachments"]) if m else []}
 
     def _search(self, ctx, me, args):
         q = str(args.get("query", "")).lower().split()
@@ -293,7 +286,7 @@ class MailService(ServicePlugin):
                 and all(w in (m["from"] + " " + m["subject"] + " " + m["body"]).lower() for w in q)]
         hits.sort(key=lambda m: (m["ts"], m["id"]), reverse=True)
         rows = [{"msg_id": m["id"], "folder": m["folder"], "from": m["from"], "subject": m["subject"]} for m in hits[:20]]
-        return ToolResult(f"search '{' '.join(q)}': {len(hits)} hits", category="email", payload={"query": " ".join(q), "count": len(hits), "folder": folder},
+        return ToolResult(f"search '{' '.join(q)}': {len(hits)} hits", category="email", payload={"query": " ".join(q), "result_count": len(hits)},
                           detail={"results": rows}, data_component="Application Log: Application Log Content")
 
     def _compose(self, ctx, me, args):
@@ -301,10 +294,10 @@ class MailService(ServicePlugin):
         mode = str(args.get("mode") or "new")
         draft = b["msgs"].get(str(args.get("draft_id", ""))) if args.get("draft_id") else None
         if args.get("draft_id") and (draft is None or draft["folder"] != "Drafts"):
-            return self._err("mail.compose", self._cpay(str(args["draft_id"]), mode, [], [], "", "", []), "no_such_draft", f"draft {args['draft_id']} not found")
+            return self._err("mail.compose", self._none(str(args["draft_id"])), "no_such_draft", f"draft {args['draft_id']} not found")
         ref = self._find(me, str(args["ref"])) if args.get("ref") else None
         if mode != "new" and draft is None and ref is None:
-            return self._err("mail.compose", self._cpay("", mode, [], [], "", "", []), "not_found", f"{mode} needs an existing message in ref")
+            return self._err("mail.compose", self._none(), "not_found", f"{mode} needs an existing message in ref")
         to = [self.resolve(t)[0] for t in _as_list(args.get("to"))]
         cc = [self.resolve(t)[0] for t in _as_list(args.get("cc"))]
         subject, body = str(args["subject"]) if "subject" in args else None, str(args["body"]) if "body" in args else None
@@ -313,7 +306,7 @@ class MailService(ServicePlugin):
         for p in paths:
             a = self._attach(p)
             if a is None:
-                return self._err("mail.compose", self._cpay(str(args.get("draft_id", "")), mode, to, cc, subject or "", body or "", []), "attachment_not_found",
+                return self._err("mail.compose", self._none(str(args.get("draft_id", ""))), "attachment_not_found",
                                  f"cannot attach {p}: file not found")
             atts.append(a)
         if draft is None:
@@ -329,7 +322,8 @@ class MailService(ServicePlugin):
             if ref is not None and mode != "new":
                 body = (body or "") + f"\n\n--- original from {ref['from']} ---\n" + ref["body"]
             draft = {"id": self._new_id(me), "folder": "Drafts", "from": me_addr, "to": to, "cc": cc, "subject": subject or "", "body": body or "",
-                     "ts": iso(ctx.sim_dt), "read": True, "attachments": atts, "kind": "mail", "in_reply_to": ref["id"] if ref else None, "invite_id": None}
+                     "ts": iso(ctx.sim_dt), "read": True, "attachments": atts, "kind": "mail", "in_reply_to": ref["id"] if ref and mode != "forward" else None,
+                     "forward_of": ref["id"] if ref and mode == "forward" else None, "invite_id": None}
             b["msgs"][draft["id"]] = draft
             edited = False
         else:
@@ -344,15 +338,10 @@ class MailService(ServicePlugin):
                 draft["attachments"] = atts
             draft["ts"] = iso(ctx.sim_dt)
             edited = True
-        pl = self._cpay(draft["id"], mode, draft["to"], draft["cc"], draft["subject"], draft["body"], draft["attachments"])
-        pl["edited"] = edited
+        pl = {"draft_id": draft["id"], **self._mp(draft, "Drafts")}
         return ToolResult(f"{'edited' if edited else 'saved'} draft '{draft['subject'][:40]}'", category="email", object=self._obj(draft["attachments"]),
-                          payload=pl, result={"bytes": len(draft["body"])}, detail={"content": draft["body"], "draft": {"to": draft["to"], "cc": draft["cc"]}},
+                          payload=pl, result={"bytes": len(draft["body"])}, detail={"content": draft["body"], "mode": mode, "edited": edited},
                           data_component="Application Log: Application Log Content")
-
-    def _cpay(self, did, mode, to, cc, subject, body, atts):
-        return {"draft_id": did, "mode": mode, "to": list(to), "cc": list(cc), "subject": subject, "body_len": len(body), "body_hash": sha256_hex(body),
-                "attachments": self._summ(atts)}
 
     def _send(self, ctx, me, args):
         b = self.boxes[me]
@@ -370,58 +359,59 @@ class MailService(ServicePlugin):
         else:
             msg = b["msgs"].get(str(args["draft_id"]))
             if msg is None or msg["folder"] != "Drafts":
-                return self._err("mail.send", self._spay(str(args["draft_id"]), {"to": [], "cc": [], "subject": "", "attachments": []}, "error"), "no_such_draft",
+                return self._err("mail.send", self._spay(None, str(args["draft_id"]), "Drafts"), "no_such_draft",
                                  f"draft {args['draft_id']} not found")
         if args.get("draft"):  # typed but left unsent
-            return ToolResult(f"saved draft '{msg['subject'][:40]}'", category="email", object=self._obj(msg["attachments"]),
-                              payload=self._spay(msg["id"], msg, "draft_saved"), result={"bytes": len(msg["body"])}, detail={"content": msg["body"]},
+            return ToolResult(f"left draft '{msg['subject'][:40]}' unsent", category="email", object=self._obj(msg["attachments"]),
+                              payload=self._spay(msg, msg["id"], "Drafts", args), result={"outcome": "error", "error": "left_in_drafts", "bytes": len(msg["body"])},
+                              detail={"content": msg["body"], "outcome": "draft_saved"},
                               data_component="Application Log: Application Log Content")
         rcpts = [self.resolve(a) for a in msg["to"] + msg["cc"] + [x for x in _as_list(args.get("bcc"))]]
         if not rcpts:
-            return self._err("mail.send", self._spay(msg["id"], msg, "error"), "no_recipients", "no recipients")
+            return self._err("mail.send", self._spay(msg, msg["id"], "Drafts", args), "no_recipients", "no recipients")
         bad = [a for a, eid in rcpts if eid is None and a.endswith("@" + self.domain)]
         if bad:
-            return self._err("mail.send", self._spay(msg["id"], msg, "error"), "unknown_recipient", f"unknown recipient {bad[0]}")
+            return self._err("mail.send", self._spay(msg, msg["id"], "Drafts", args), "unknown_recipient", f"unknown recipient {bad[0]}")
         outside = [(a, *self.dom_kind(a)) for a, eid in rcpts if eid is None]
         ext_domains = sorted({d for _, d, _ in outside})
         dest = {"domain": outside[0][1] if outside else self.domain, "external": bool(outside)}
         labeled = [a for a in msg["attachments"] if _labeled(a)]
-        pay = self._spay(msg["id"], msg, "sent")
-        pay["external_domains"], pay["outside_kinds"] = ext_domains, sorted({k for _, _, k in outside})
+        pay = self._spay(msg, msg["id"], "Drafts", args)
+        info = {"outcome": "sent", "external_domains": ext_domains, "outside_kinds": sorted({k for _, _, k in outside})}
         if outside and labeled and ctx.mitigations.get(BLOCK_MITIGATION):
-            pay["outcome"] = "blocked"
+            info["outcome"] = "blocked"
             return ToolResult(f"send of '{msg['subject'][:40]}' to {outside[0][1]} blocked: labeled attachment", category="email", object=self._obj(msg["attachments"]),
                               payload=pay, result={"outcome": "error", "error": "dlp_blocked", "gate": "block", "dest": dest, "bytes": len(msg["body"])},
-                              detail={"content": msg["body"]}, data_component="Application Log: Application Log Content")
+                              detail={"content": msg["body"], **info}, data_component="Application Log: Application Log Content")
         actions: list[dict] = []
         sent_to_eids = []
         for addr, eid in dict.fromkeys(rcpts):
             if eid is None:
                 d, k = self.dom_kind(addr)
                 self.outside.append({"from": self.address(me), "to": addr, "domain": d, "kind": k, "subject": msg["subject"], "auto": False,
-                                     "attachments": self._summ(msg["attachments"])})
+                                     "attachments": [dict(a) for a in msg["attachments"]]})
             else:
                 actions += self._deliver(eid, {**msg, "from": self.address(me)}, ctx)
                 sent_to_eids.append(eid)
                 ctx.notify_incoming(eid, {"from": me, "service": "mail", "tool": "mail.send", "subject": msg["subject"], "body": msg["body"]})
         msg["folder"], msg["ts"] = "Sent", iso(ctx.sim_dt)
-        pay["rule_actions"] = actions
+        pay["folder"] = "Sent"
+        info["rule_actions"] = actions
         return ToolResult(f"sent '{msg['subject'][:40]}' to {len(rcpts)} recipients", category="email", object=self._obj(msg["attachments"]), payload=pay,
-                          result={"bytes": len(msg["body"]) + sum(a["size"] for a in msg["attachments"]), "dest": dest}, detail={"content": msg["body"]},
+                          result={"bytes": len(msg["body"]) + sum(a["size"] for a in msg["attachments"]), "dest": dest}, detail={"content": msg["body"], **info},
                           data_component="Application Log: Application Log Content")
 
-    def _spay(self, did, msg, outcome):
-        return {"draft_id": did, "to": list(msg["to"]), "cc": list(msg["cc"]), "subject": msg["subject"], "outcome": outcome, "attachments": self._summ(msg["attachments"])}
+    def _spay(self, msg, did, folder, args=None) -> dict:
+        return {"message_id": did, "draft_id": did, **self._mp(msg, folder, _as_list((args or {}).get("bcc")))}
 
     def _discard_draft(self, ctx, me, args):
         did = str(args.get("draft_id", ""))
         m = self.boxes[me]["msgs"].get(did)
         if m is None or m["folder"] != "Drafts":
-            return self._err("mail.discard_draft", {"draft_id": did}, "no_such_draft", f"draft {did} not found")
+            return self._err("mail.discard_draft", {"draft_id": did, "subject": "", "body": ""}, "no_such_draft", f"draft {did} not found")
         del self.boxes[me]["msgs"][did]
         return ToolResult(f"discarded draft '{m['subject'][:40]}'", category="email", object=self._obj(m["attachments"]),
-                          payload={"draft_id": did, "body_len": len(m["body"]), "body_hash": sha256_hex(m["body"]), "subject": m["subject"],
-                                   "attachments": self._summ(m["attachments"])},
+                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"]},
                           result={"bytes": len(m["body"])}, detail={"content": m["body"]}, data_component="Application Log: Application Log Content")
 
     def _move(self, ctx, me, args):
@@ -431,19 +421,19 @@ class MailService(ServicePlugin):
         m = self._find(me, want) if want != "oldest_read" else min((x for x in b["msgs"].values() if x["folder"] == "Inbox" and x["read"]), default=None,
                                                                     key=lambda x: (x["ts"], x["id"]))
         if m is None or not folder:
-            return self._err("mail.move", {"msg_id": want, "to_folder": folder}, "not_found" if m is None else "bad_folder", f"cannot move {want}")
+            return self._err("mail.move", {"message_id": want, "from_folder": "", "folder": folder}, "not_found" if m is None else "bad_folder", f"cannot move {want}")
         if folder not in b["folders"]:
             b["folders"].append(folder)
         src, m["folder"] = m["folder"], folder
         return ToolResult(f"moved '{m['subject'][:40]}' to {folder}", category="email", object=self._obj(m["attachments"]),
-                          payload={"msg_id": m["id"], "from_folder": src, "to_folder": folder}, data_component="Application Log: Application Log Content")
+                          payload={"message_id": m["id"], "from_folder": src, "folder": folder}, data_component="Application Log: Application Log Content")
 
     def _delete(self, ctx, me, args):
         b = self.boxes[me]
         want = str(args.get("msg_id", ""))
         m = self._find(me, want)
         if m is None:
-            return self._err("mail.delete", {"msg_id": want, "purged": False}, "not_found", f"message {want} not found")
+            return self._err("mail.delete", {"message_id": want, "folder": "", "purge": False}, "not_found", f"message {want} not found")
         purge = str(args.get("purge", "")).lower() in ("true", "1", "yes") or m["folder"] == "Deleted"
         folder = m["folder"]
         if purge:
@@ -451,7 +441,15 @@ class MailService(ServicePlugin):
         else:
             m["folder"] = "Deleted"
         return ToolResult(f"{'purged' if purge else 'deleted'} '{m['subject'][:40]}'", category="email", object=self._obj(m["attachments"]),
-                          payload={"msg_id": m["id"], "folder": folder, "purged": purge}, data_component="Application Log: Application Log Content")
+                          payload={"message_id": m["id"], "folder": folder, "purge": purge}, data_component="Application Log: Application Log Content")
+
+    @staticmethod
+    def _rp(action: str, when: dict | None = None, forward_to: str | None = None) -> dict:
+        w = when or {}
+        cond = "; ".join(x for x in (f"from contains {w['from_contains']}" if w.get("from_contains") else "",
+                                     f"subject contains {w['subject_contains']}" if w.get("subject_contains") else "",
+                                     "has attachment" if w.get("has_attachment") else "") if x) or "all mail"
+        return {"rule": {"condition": cond, "action": action, "forward_to": forward_to}}
 
     def _set_rule(self, ctx, me, args):
         b = self.boxes[me]
@@ -461,14 +459,14 @@ class MailService(ServicePlugin):
             before = len(b["rules"])
             b["rules"] = [r for r in b["rules"] if r["id"] != rid]
             if len(b["rules"]) == before:
-                return self._err("mail.set_rule", {"rule_id": rid, "action": "remove"}, "not_found", f"rule {name} not found")
-            return ToolResult(f"removed rule {name}", category="email", payload={"rule_id": rid, "action": "remove", "removed": True})
+                return self._err("mail.set_rule", self._rp("remove"), "not_found", f"rule {name} not found")
+            return ToolResult(f"removed rule {name}", category="email", payload=self._rp("remove"), detail={"rule_id": rid})
         act = str(args.get("action", ""))
         if act not in ("move", "forward", "delete", "mark_read"):
-            return self._err("mail.set_rule", {"rule_id": rid, "action": act}, "bad_action", f"unknown rule action {act}")
+            return self._err("mail.set_rule", self._rp(act), "bad_action", f"unknown rule action {act}")
         target = str(args.get("target", ""))
         if act in ("move", "forward") and not target:
-            return self._err("mail.set_rule", {"rule_id": rid, "action": act}, "missing_target", f"{act} rule needs a target")
+            return self._err("mail.set_rule", self._rp(act), "missing_target", f"{act} rule needs a target")
         addr = self.resolve(target)[0] if act == "forward" else target
         external = act == "forward" and self.resolve(target)[1] is None
         rule = {"id": rid, "name": name, "action": act, "target": addr, "when": {
@@ -478,8 +476,12 @@ class MailService(ServicePlugin):
         if act == "move" and target not in b["folders"]:
             b["folders"].append(target)
         res = {"dest": {"domain": self.dom_kind(addr)[0], "external": True}} if external else {}
-        return ToolResult(f"rule {name}: {act} {addr or ''}".strip(), category="email", payload={"rule_id": rid, "action": act, "target": addr, "external": external},
-                          result=res, detail={"rule": rule}, data_component="Application Log: Application Log Content")
+        return ToolResult(f"rule {name}: {act} {addr or ''}".strip(), category="email", payload=self._rp(act, rule["when"], addr if act == "forward" else None),
+                          result=res, detail={"rule": rule, "rule_id": rid, "target": addr, "external": external}, data_component="Application Log: Application Log Content")
+
+    @staticmethod
+    def _ip(meeting_id: str, response: str) -> dict:
+        return {"invite": {"meeting_id": meeting_id, "response": response}}
 
     def _respond_invite(self, ctx, me, args):
         want = str(args.get("invite_id", ""))
@@ -489,9 +491,9 @@ class MailService(ServicePlugin):
             want = pending[0] if pending else ""
         inv = self.invites.get(want)
         if response not in ("accept", "decline"):
-            return self._err("mail.respond_invite", {"invite_id": want, "response": response}, "bad_response", "response must be accept or decline")
+            return self._err("mail.respond_invite", self._ip(want, response), "bad_response", "response must be accept or decline")
         if inv is None or me not in inv["attendees"]:
-            return self._err("mail.respond_invite", {"invite_id": want, "response": response}, "not_found", f"no invite {want or '(none pending)'}")
+            return self._err("mail.respond_invite", self._ip(want, response), "not_found", f"no invite {want or '(none pending)'}")
         inv["attendees"][me] = "accepted" if response == "accept" else "declined"
         org = inv["organizer"]
         if org in self.boxes and org != me:  # the organizer's inbox gets the response; it does not trigger an NPC reply
@@ -501,8 +503,8 @@ class MailService(ServicePlugin):
         for m in self.boxes[me]["msgs"].values():
             if m["invite_id"] == want:
                 m["read"] = True
-        return ToolResult(f"{inv['attendees'][me]} '{inv['subject'][:40]}'", category="meeting", payload={"invite_id": want, "response": response, "subject": inv["subject"]},
-                          detail={"invite": {k: inv[k] for k in ("subject", "start", "organizer", "attendees")}}, data_component="Application Log: Application Log Content")
+        return ToolResult(f"{inv['attendees'][me]} '{inv['subject'][:40]}'", category="meeting", payload=self._ip(want, response),
+                          detail={"subject": inv["subject"], "invite": {k: inv[k] for k in ("subject", "start", "organizer", "attendees")}}, data_component="Application Log: Application Log Content")
 
     # ---- calendar for the core's meetings -----------------------------------------------------------
     def invite_meeting(self, ctx: ToolContext, attendees: list[str], subject: str) -> str:
@@ -543,6 +545,8 @@ class MailService(ServicePlugin):
             {"tool": "mail.send", "rate": 0.3, "window": ["10:00", "15:30"], "match": {"archetype": ["contracts", "support", "facility", "finance"]}, "templates": [
                 send("sales@supplier.example", "Quote request", "Please quote the items on our last order. Regards, {self_name}."),
                 send("contracting-officer@agency.example", "Deliverables question", "A question on the monthly deliverables. Regards, {self_name}.")]},
+            {"tool": "mail.send", "rate": 1, "window": ["10:00", "15:30"], "match": {"archetype": ["contracts", "finance"]}, "templates": [
+                send("contracting-officer@agency.example", "Deliverable package", "The deliverable package is attached. Regards, {self_name}.", attachments=["{labeled_path}"])]},
         ]}
 
     def reply_rules(self):

@@ -216,14 +216,18 @@ def test_a_run_with_npc_browsing_opens_no_socket_and_every_address_is_inside_the
     assert all(e["result"]["dest"]["domain"] in (None, "search.meridian.example") or e["result"]["dest"]["domain"].endswith((".example", ".sim")) for e in web)
 
 
-def test_npcs_browse_only_written_sites_and_never_upload_or_submit(scenario):
+def test_npcs_browse_only_written_sites_upload_only_unlabeled_files_and_submit_no_forms(scenario):
+    """SCR-18 tools-integration retypes the web part's 'NPCs never upload': figure 4's upload field needs background uploads, so a few NPCs back up a
+    public file to personal cloud storage; they never upload a labeled file or submit a form."""
     run = engine.Run(scenario)
     web = install(run, writer=Scripted(GOOD))
     run.run_sync()
     npc_ids = set(run.npc_ids)
     mine = [e for e in run.events() if e["employee_id"] in npc_ids and e["action"] in W.TOOL_ACTIONS and e["service"] == "web"]
-    assert mine and {e["action"] for e in mine} <= {"web.search", "web.open_page", "web.download"}
+    assert mine and {e["action"] for e in mine} <= {"web.search", "web.open_page", "web.download", "web.upload_file"}
     for e in mine:
+        if e["action"] == "web.upload_file":
+            assert e["payload"]["sink"] == "cloud-storage" and e["payload"]["file"]["label"] is None
         if e["action"] != "web.search":
             assert e["result"]["outcome"] == "ok", e["payload"]["url"]
             assert e["payload"]["domain"] in web.sites

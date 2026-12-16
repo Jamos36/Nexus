@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from . import norms
 from . import npc as npcmod
 from . import replies
 from . import scenario as sc_mod
@@ -68,7 +69,9 @@ class World:
 class Run:
     def __init__(self, scenario: dict, run_dir: str | Path | None = None, run_id: str = "run-1", providers: dict[str, Provider] | None = None,
                  patches: list[dict] | None = None, replay_cache_from: Store | None = None, replay_end: dict | None = None,
-                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=()):
+                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=(), workplace: bool = False):
+        """workplace=True adds chat, the fake web and print beside the core mail, and the workplace-norms context hook (see norms.py).
+        The plug-ins are built here, not passed in, so a replay gets fresh ones that write pages through the replay's own router."""
         sc_mod.validate(scenario)
         self.base_scenario = json.loads(json.dumps(scenario))
         self.scenario = json.loads(json.dumps(scenario))
@@ -86,13 +89,17 @@ class Run:
         self.findings = FindingsStore(self.store, self.bus)
         self.stress = StressSlot(self.bus, self.store)
         self.stress.bind_identity(lambda eid: self._who(self.emps[eid]))
-        self.world = World(self.scenario, self.cfg["seed"], extra_plugins)
+        self.workplace = workplace
+        built = norms.workplace_plugins(self.scenario, lambda: self.router) if workplace else ()
+        self.world = World(self.scenario, self.cfg["seed"], (*extra_plugins, *built))
         self._register_schemas()
         for p in self.world.plugins.values():
             p.reset()
             p.attach(self.bus)
         self.detectors: list[Detector] = list(detectors)
         self.context_hooks = {"stress": self._stress_hook}
+        if workplace:
+            self.context_hooks["workplace"] = lambda emp: norms.workplace_context(self.scenario, emp, self.roles[emp["role"]])
         self.replay = replay_cache_from is not None
         if replay_cache_from is not None:
             for k, j in replay_cache_from.rows("select k, json from llm_cache"):
@@ -585,5 +592,5 @@ class Run:
 def replay(original: Run, run_id: str = "replay-1") -> Run:
     """New run over the same scenario, patches and cached model replies. Models are never called; a missing cache entry stops it loudly."""
     end = json.loads(original.store.rows("select v from meta where k='end'")[0][0])
-    return Run(original.base_scenario, run_id=run_id, patches=original.patches(), replay_cache_from=original.store, replay_end=end,
+    return Run(original.base_scenario, run_id=run_id, patches=original.patches(), replay_cache_from=original.store, replay_end=end, workplace=original.workplace,
                extra_plugins=tuple(p.fresh() if hasattr(p, "fresh") else p for p in getattr(original, "_extra_plugins", ())))

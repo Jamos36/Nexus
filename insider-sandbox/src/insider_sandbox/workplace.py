@@ -75,8 +75,8 @@ _SPECS: dict[str, tuple[dict, dict]] = {
     "mail.discard_draft": (_obj({"draft_id": _s, "subject": _s, "body": _s}), {"draft_id": ENDPOINT, "subject": CONTENT, "body": CONTENT}),
     "mail.move": (_obj({"message_id": _s, "from_folder": _s, "folder": _s}), {}),
     "mail.delete": (_obj({"message_id": _s, "folder": _s, "purge": {"type": "boolean"}}), {}),
-    "mail.set_rule": (_obj({"rule": _obj({"condition": _s, "action": {"enum": ["move", "delete", "forward", "mark_read"]}, "forward_to": _ns})}), {}),
-    "mail.respond_invite": (_obj({"invite": _obj({"meeting_id": _s, "response": {"enum": ["accept", "decline", "tentative"]}})}), {}),
+    "mail.set_rule": (_obj({"rule": _obj({"condition": _s, "action": _s, "forward_to": _ns})}), {}),
+    "mail.respond_invite": (_obj({"invite": _obj({"meeting_id": _s, "response": _s})}), {}),
     # web (6)
     "web.search": (_obj({"query": _s, "results": {"type": "array", "items": _obj({"url": _s, "rank": {"type": "integer", "minimum": 1}, "category": _ns})},
                          "result_count": _int}), {"query": CONTENT}),

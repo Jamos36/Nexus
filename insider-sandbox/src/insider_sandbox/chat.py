@@ -432,6 +432,12 @@ NPC_PACK = {"service": "chat", "entries": [
     {"tool": "chat.save_draft", "rate": 0.4, "window": ["09:30", "15:30"], "templates": [
         {"args": {**_GENERAL, "text": "Heads up, {manager_name} asked about the schedule and I am not sure what to say yet."}},
         {"args": {**_GENERAL, "text": "Is anyone else seeing slow logins this morning?"}}]},
+    {"tool": "chat.post", "rate": 0.5, "window": _HOURS, "templates": [
+        {"args": {**_GENERAL, "text": "The review is on Wednesday at ten."},
+         "then": [{"tool": "chat.edit", "delay_minutes": 2, "args": {**_GENERAL, "message_id": "latest_mine", "text": "Correction: the review is on Thursday at ten."}}]}]},
+    {"tool": "chat.post", "rate": 0.2, "window": _HOURS, "templates": [
+        {"args": {**_GENERAL, "text": "Sorry, wrong channel."},
+         "then": [{"tool": "chat.delete", "delay_minutes": 1, "args": {**_GENERAL, "message_id": "latest_mine"}}]}]},
     {"tool": "chat.search_messages", "rate": 0.4, "window": _HOURS, "templates": [{"args": {"query": "schedule"}}, {"args": {"query": "review"}}]},
     {"tool": "chat.post", "match": {"role": ["contracts_lead", "contracts_specialist"]}, "rate": 0.7, "window": _HOURS,
      "templates": [{"args": {"space_id": "skype:ext-harborview", "text": "Hi Jordan, the subcontract terms check is done on our side. Sending comments tomorrow."}},

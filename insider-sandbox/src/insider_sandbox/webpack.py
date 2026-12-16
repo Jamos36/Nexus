@@ -1,6 +1,7 @@
 """NPC browsing pack for the fake web. NPCs only read and search the written sites: every URL below is a written page and every query is
 answered by the written index. Rates are expected uses per workday; a few people look at job boards, loans or social sites, which is
-ordinary background noise for the analytics. NPCs never upload files or submit forms."""
+ordinary background noise for the analytics. NPCs submit no forms. A few back up a public company file to personal cloud storage, ordinary background noise
+for upload detection; they never upload a labeled file."""
 
 _AM, _PM = ["08:30", "11:50"], ["13:05", "16:30"]
 
@@ -32,6 +33,7 @@ def pack(company: str) -> dict:
     _e("web.open_page", 1.0, ["11:00", "11:59"], _PERSONAL),
     _e("web.open_page", 0.7, _PM, _PERSONAL, archetype=["support", "facility", "hr", "finance"]),
     _e("web.open_page", 0.1, _PM, _SIDE),
+    _e("web.upload_file", 0.2, _PM, [{"url": "https://cloudvault.example/upload", "path": "{public_path}"}]),
     _e("web.download", 0.3, _AM, [{"url": u} for u in ["https://standards.example/downloads/nist-800-171-overview.pdf",
                                                       "https://sam.example/downloads/solicitation-package.pdf",
                                                       "https://devdocs.example/downloads/api-reference.pdf"]], archetype=["analyst", "engineer", "contracts"]),

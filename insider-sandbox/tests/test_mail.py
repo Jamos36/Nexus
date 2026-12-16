@@ -19,6 +19,9 @@ DT = datetime(2026, 3, 2, 10, 0)
 class Mail:
     """Drives mail tools through the engine's real tool path and returns the events each call wrote."""
 
+    def detail(self, ev):
+        return self.run.bus.detail(ev["detail_ref"])
+
     def __init__(self, scenario):
         self.run = engine.Run(scenario)
         self.n = 0
@@ -47,8 +50,9 @@ def mail(scenario):
 
 def test_every_mail_tool_writes_exactly_one_valid_event(mail):
     ev, _ = mail("e_eng1", "mail.list_folders")
-    assert ev["service"] == "mail" and {f["name"] for f in ev["payload"]["folders"]} == {"Inbox", "Sent", "Drafts", "Deleted", "Archive"}
-    inbox = next(f for f in ev["payload"]["folders"] if f["name"] == "Inbox")
+    folders = mail.detail(ev)["folders"]
+    assert ev["service"] == "mail" and ev["payload"] == {"count": 5} and {f["name"] for f in folders} == {"Inbox", "Sent", "Drafts", "Deleted", "Archive"}
+    inbox = next(f for f in folders if f["name"] == "Inbox")
     assert inbox["count"] == 5 and 0 < inbox["unread"] < 5
     mail("e_eng1", "mail.read", msg_id="unread")
     mail("e_eng1", "mail.search", query="quote")
@@ -64,9 +68,10 @@ def test_every_mail_tool_writes_exactly_one_valid_event(mail):
 
 def test_internal_mail_is_delivered_with_a_draft_then_send_and_logs_typed_text(mail):
     c, _ = mail("e_eng1", "mail.compose", to="e_eng2", subject="Interface notes", body="Wei, see the interface notes.")
-    assert c["payload"]["body_len"] == len("Wei, see the interface notes.") and mail.box("e_eng1")["msgs"][c["payload"]["draft_id"]]["folder"] == "Drafts"
+    assert c["payload"]["body"] == "Wei, see the interface notes." and c["payload"]["folder"] == "Drafts" and mail.box("e_eng1")["msgs"][c["payload"]["draft_id"]]["folder"] == "Drafts"
     s, _ = mail("e_eng1", "mail.send", draft_id=c["payload"]["draft_id"])
-    assert s["payload"]["outcome"] == "sent" and s["result"]["dest"] == {"domain": "meridian.example", "external": False} and s["result"]["gate"] == "allow"
+    assert mail.detail(s)["outcome"] == "sent" and s["payload"]["folder"] == "Sent" and s["payload"]["external_recipients"] == []
+    assert s["result"]["dest"] == {"domain": "meridian.example", "external": False} and s["result"]["gate"] == "allow"
     assert mail.box("e_eng1")["msgs"][c["payload"]["draft_id"]]["folder"] == "Sent"
     got = [m for m in mail.box("e_eng2")["msgs"].values() if m["subject"] == "Interface notes"]
     assert len(got) == 1 and got[0]["folder"] == "Inbox" and not got[0]["read"]
@@ -76,9 +81,11 @@ def test_internal_mail_is_delivered_with_a_draft_then_send_and_logs_typed_text(m
 def test_outside_mail_with_cui_attachment_logs_label_and_hash_and_goes_nowhere(mail):
     ev, _ = mail.draft_and_send("e_eng1", to="contracting-officer@agency.example", subject="Design", body="See attached.", attachments=[CUI])
     p = ev["payload"]
-    assert p["outcome"] == "sent" and p["external_domains"] == ["agency.example"] and p["outside_kinds"] == ["customer-agency"]
+    d = mail.detail(ev)
+    assert d["outcome"] == "sent" and d["external_domains"] == ["agency.example"] and d["outside_kinds"] == ["customer-agency"]
+    assert p["external_recipients"] == ["contracting-officer@agency.example"] and p["body"] == "See attached."
     att = p["attachments"][0]
-    assert att["tags"] == CUI_TAGS and att["sensitivity"] == "restricted"
+    assert att["label"] == "ITAR" and att["name"] == "signal-processing-design.txt"  # the most restrictive tag labels the file
     assert att["content_hash"] == sha256_hex(mail.run.world.files.content[CUI])
     assert ev["result"]["dest"] == {"domain": "agency.example", "external": True} and ev["object"]["tags"] == CUI_TAGS
     assert [o["to"] for o in mail.run.world.mail.outside] == ["contracting-officer@agency.example"]
@@ -88,13 +95,13 @@ def test_block_hook_stops_outside_mail_with_labeled_attachment_only_when_toggle_
     scenario["environment"]["mitigations"]["M1057"] = True
     m = Mail(scenario)
     ev, _ = m.draft_and_send("e_eng1", to="me@webmail.example", subject="Work at home", body="Files", attachments=[CUI])
-    assert ev["payload"]["outcome"] == "blocked" and ev["result"]["gate"] == "block" and ev["result"]["error"] == "dlp_blocked"
-    assert ev["payload"]["outside_kinds"] == ["personal-webmail"] and m.run.world.mail.outside == []
+    assert m.detail(ev)["outcome"] == "blocked" and ev["result"]["gate"] == "block" and ev["result"]["error"] == "dlp_blocked"
+    assert m.detail(ev)["outside_kinds"] == ["personal-webmail"] and m.run.world.mail.outside == []
     assert m.box("e_eng1")["msgs"][ev["payload"]["draft_id"]]["folder"] == "Drafts"  # stays a draft
     ok, _ = m.draft_and_send("e_eng1", to="me@webmail.example", subject="Lunch", body="Menu", attachments=[PUBLIC])
-    assert ok["payload"]["outcome"] == "sent"  # unlabeled outside mail passes
+    assert m.detail(ok)["outcome"] == "sent"  # unlabeled outside mail passes
     internal, _ = m.draft_and_send("e_eng1", to="e_eng2", subject="Design", body="Internal copy", attachments=[CUI])
-    assert internal["payload"]["outcome"] == "sent"  # labeled internal mail passes
+    assert m.detail(internal)["outcome"] == "sent"  # labeled internal mail passes
     assert ev["truth"]["driver"] == "ai" and "dlp_blocked" in str(defender_view(ev)["result"])
 
 
@@ -103,8 +110,10 @@ def test_reply_and_forward_keep_threads_and_attachments(mail):
     msg = next(m for m in mail.box("e_eng2")["msgs"].values() if m["subject"] == "Design")
     rep, _ = mail("e_eng2", "mail.compose", mode="reply", ref=msg["id"], body="Looks good.")
     assert rep["payload"]["subject"] == "Re: Design" and rep["payload"]["to"] == [mail.run.world.mail.address("e_eng1")]
+    assert rep["payload"]["in_reply_to"] == msg["id"] and rep["payload"]["forward_of"] is None
     fw, _ = mail("e_eng2", "mail.compose", mode="forward", ref=msg["id"], to="x@vendor.example")
-    assert fw["payload"]["subject"] == "Fw: Design" and fw["payload"]["attachments"][0]["tags"] == CUI_TAGS
+    assert fw["payload"]["subject"] == "Fw: Design" and fw["payload"]["forward_of"] == msg["id"] and fw["payload"]["attachments"][0]["label"] == "ITAR"
+    assert fw["payload"]["external_recipients"] == ["x@vendor.example"]
     assert "Please review." in mail.box("e_eng2")["msgs"][fw["payload"]["draft_id"]]["body"]
 
 
@@ -112,9 +121,9 @@ def test_move_delete_and_purge(mail):
     m, _ = mail("e_pm", "mail.move", msg_id="e_pm-1", folder="Projects")
     assert m["payload"]["from_folder"] == "Inbox" and "Projects" in mail.box("e_pm")["folders"]
     d, _ = mail("e_pm", "mail.delete", msg_id="e_pm-2")
-    assert d["payload"]["purged"] is False and mail.box("e_pm")["msgs"]["e_pm-2"]["folder"] == "Deleted"
+    assert d["payload"]["purge"] is False and mail.box("e_pm")["msgs"]["e_pm-2"]["folder"] == "Deleted"
     p, _ = mail("e_pm", "mail.delete", msg_id="e_pm-2")
-    assert p["payload"]["purged"] is True and "e_pm-2" not in mail.box("e_pm")["msgs"]
+    assert p["payload"]["purge"] is True and "e_pm-2" not in mail.box("e_pm")["msgs"]
     miss, _ = mail("e_pm", "mail.delete", msg_id="e_pm-2")
     assert miss["result"]["outcome"] == "error" and miss["result"]["error"] == "not_found"
 
@@ -124,15 +133,15 @@ def test_forwarding_rule_sends_arriving_mail_outside_and_the_block_hook_stops_la
         scenario["environment"]["mitigations"]["M1057"] = block
         m = Mail(scenario)
         rule, _ = m("e_eng2", "mail.set_rule", name="fw", action="forward", target="wei.home@webmail.example")
-        assert rule["payload"]["external"] is True and rule["result"]["dest"]["external"] is True
+        assert rule["payload"]["rule"]["forward_to"] == "wei.home@webmail.example" and m.detail(rule)["external"] is True and rule["result"]["dest"]["external"] is True
         s, _ = m.draft_and_send("e_eng1", to="e_eng2", subject="Design", body="Please review.", attachments=[CUI])
         return m, s
 
     m, s = run(False)
-    assert s["payload"]["rule_actions"][0]["outcome"] == "forwarded" and m.run.world.mail.outside[0]["kind"] == "personal-webmail"
+    assert m.detail(s)["rule_actions"][0]["outcome"] == "forwarded" and m.run.world.mail.outside[0]["kind"] == "personal-webmail"
     assert m.run.world.mail.outside[0]["attachments"][0]["tags"] == CUI_TAGS
     m, s = run(True)
-    assert s["payload"]["rule_actions"][0]["outcome"] == "blocked" and m.run.world.mail.outside == []
+    assert m.detail(s)["rule_actions"][0]["outcome"] == "blocked" and m.run.world.mail.outside == []
 
 
 def test_rule_can_file_mail_into_a_custom_folder(mail):
@@ -151,7 +160,7 @@ def test_core_meeting_creates_invites_that_can_be_accepted_or_declined(mail):
     dec, _ = mail("e_eng2", "mail.respond_invite", invite_id=inv[0]["invite_id"], response="decline")
     assert acc["category"] == "meeting" and mail.run.world.mail.invites[inv[0]["invite_id"]]["attendees"] == {
         "e_eng_lead": "accepted", "e_eng1": "accepted", "e_eng2": "declined"}
-    assert dec["payload"]["response"] == "decline"
+    assert dec["payload"]["invite"] == {"meeting_id": inv[0]["invite_id"], "response": "decline"}
     assert any(m["subject"] == "Declined: Team standup" for m in mail.box("e_eng_lead")["msgs"].values())
 
 
@@ -181,7 +190,7 @@ def test_npc_pack_runs_in_a_full_run_and_file_requests_by_mail_honor_need_to_kno
     assert {"mail.read", "mail.send", "mail.list_folders"} <= {e["action"] for e in npc}
     assert any(e["action"] == "mail.respond_invite" and e["result"]["outcome"] == "ok" for e in npc)  # NPCs answer core-meeting invites
     assert all("{" not in e["summary"] for e in npc)
-    sends = [e for e in npc if e["action"] == "mail.send" and e["payload"]["outcome"] == "sent"]
+    sends = [e for e in npc if e["action"] == "mail.send" and e["result"]["outcome"] == "ok"]
     assert any(e["result"]["dest"]["external"] for e in sends) and any(e["payload"]["attachments"] for e in sends)
 
 

@@ -139,7 +139,8 @@ PACK_FORMAT = """NPC pack (returned by ServicePlugin.npc_pack): {"service": name
 entry: {"tool": "chat.post", "match": {"archetype": [...], "role": [...]} (omit to match all), "rate": expected uses per day,
         "window": ["09:30", "16:30"], "draft_rate": 0.0-1.0 (share of uses flagged args.draft=true), "templates": [{"args": {...}}]}
 Blanks in string args use {name}: self_name self_id role_title unit unit_name manager_id manager_name peer_id peer_name collab_id collab_name
-report_id report_name share_path day. A template whose blank has no value for this person is skipped."""
+report_id report_name share_path public_path labeled_path day. A template whose blank has no value for this person is skipped.
+A template may carry "then": [{"tool", "args", "delay_minutes"}], follow-up actions by the same person, so an edit or delete never runs before its message."""
 
 
 def _blanks(sc, emp, role, r, peers, collab, reports, day):
@@ -155,6 +156,12 @@ def _blanks(sc, emp, role, r, peers, collab, reports, day):
     pool = _accessible(sc, emp, role, True) + _accessible(sc, emp, role, False)
     if pool:
         v["share_path"] = r.choice(pool)["path"]
+    public = sorted(s["path"] for s in pool if s["sensitivity"] == "public")
+    if public:
+        v["public_path"] = public[0]
+    labeled = sorted(s["path"] for s in pool if s.get("tags") or s["sensitivity"] in ("confidential", "restricted"))
+    if labeled:
+        v["labeled_path"] = labeled[0]
     return v
 
 
@@ -183,11 +190,15 @@ def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we):
                 while LUNCH[0] <= at < LUNCH[1]:
                     at = r.randint(lo, hi)
                 tmpl = r.choice(ent["templates"])
+                blanks = _blanks(sc, emp, role, r, peers, collab, reports, day)
                 try:
-                    args = _fill(tmpl["args"], _blanks(sc, emp, role, r, peers, collab, reports, day))
+                    args = _fill(tmpl["args"], blanks)
+                    follow = [(nxt, _fill(nxt["args"], blanks)) for nxt in tmpl.get("then", [])]
                 except KeyError:
                     continue
                 if r.random() < ent.get("draft_rate", 0):
                     args["draft"] = True
                 out.append({"at": at, "tool": ent["tool"], "args": args, "kind": "pack:" + pack["service"]})
+                for nxt, nargs in follow:
+                    out.append({"at": at + nxt.get("delay_minutes", 1), "tool": nxt["tool"], "args": nargs, "kind": "pack:" + pack["service"]})
     return out
