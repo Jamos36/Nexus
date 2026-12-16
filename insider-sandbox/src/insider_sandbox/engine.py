@@ -109,7 +109,8 @@ class Run:
             p.reset()
             p.attach(self.bus)
         self.detectors: list[Detector] = list(detectors)
-        self.context_hooks: dict = {"stress": lambda emp: self.stress.get(emp["id"])}
+        self.context_hooks: dict = {"stress": lambda emp: {"situation": self._private_life(emp["id"], self.bus.sim_dt),
+                                                             "life_events": list(self._life_events.get(emp["id"], []))}}
         if workplace:
             self.context_hooks["workplace"] = lambda emp: norms.workplace_context(self.scenario, emp, self.roles[emp["role"]])
         self.replay = replay_cache_from is not None

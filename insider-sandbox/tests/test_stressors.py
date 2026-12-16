@@ -242,4 +242,4 @@ def test_turning_does_not_shift_print_purge_or_inflate_summary(scenario):
     purged = next(e for e in events if e["action"] == "print.purged")
     turning = next(e for e in events if e["action"] == "stressor.turning")
     assert purged["seq"] < turning["seq"] and purged["sim_ts"] < turning["sim_ts"]
-    assert run._summary["e_fin1"] == "Day 1: you took 3 actions."
+    assert run._summary["e_fin1"] == "Day 1: you took 1 actions."

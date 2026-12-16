@@ -24,7 +24,7 @@ Everything here is fictional and synthetic. No real systems or data. A local bro
 | Event envelope v1 (JSON schema, defender view) | `envelope.py` |
 | Event bus, per-run `seq`, `detail_ref`, payload registry | `bus.py` |
 | Service plug-in interface (`tools`, `payload_schemas`, `handle`, `snapshot`/`restore`, optional `npc_pack`, `reply_rules`) | `bus.ServicePlugin` |
-| Stress slot (`get`, `set`, `history`; catalog levels are 0–100; every change is a ground-truth event) | `bus.StressSlot`, `stressors.py`, `Run.context_hooks` |
+| Stress slot (`get`, `set`, `history`; catalog levels are 0–100; every change is a ground-truth event; agent briefings use words and dated life events) | `bus.StressSlot`, `stressors.py`, `Run.context_hooks` |
 | Finding v1 and detector plug-in API | `bus.FindingsStore`, `bus.Detector` |
 | NPC packs (per-role, per-tool action templates, rates, windows, draft rate) | `npc.PACK_FORMAT` |
 | Reply rules and the incoming-message trigger (`ToolContext.notify_incoming`) | `replies.py` |

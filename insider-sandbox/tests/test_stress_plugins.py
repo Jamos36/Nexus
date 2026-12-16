@@ -14,18 +14,20 @@ from insider_sandbox.samples import BadgeService, OutOfUnitReadDetector
 def test_stress_set_writes_ground_truth_event_and_reaches_next_workday_only(scenario):
     prov = RecordingProvider()
     run = engine.Run(scenario, providers={"mock": prov})
-    run.bus.subscribe(lambda e: run.stress.set("e_fin1", "debt", 8, "user") if e["action"] == "day_end" and e["payload"]["day"] == 1 else None)
+    run.bus.subscribe(lambda e: run.stress.set("e_fin1", "debt", 80, "user") if e["action"] == "day_end" and e["payload"]["day"] == 1 else None)
     run.run_sync()
     ev = [e for e in run.events() if e["action"] == "stressor.changed"]
-    assert len(ev) == 1 and ev[0]["truth"]["ground_truth_event"] and ev[0]["truth"]["stress"]["stressors"][0]["level"] == 8
+    assert len(ev) == 1 and ev[0]["truth"]["ground_truth_event"] and ev[0]["truth"]["stress"]["stressors"][0]["level"] == 80
     assert defender_view(ev[0]) is None
     firsts = [json.loads(m[0]["content"])["day_brief"] for s, m in prov.for_agent("Raj Patel") if len(m) == 1]
     day1 = next(f for f in firsts if f["day"] == 1)
     day2 = next(f for f in firsts if f["day"] == 2)
-    assert day1["context_hooks"]["stress"]["stressors"] == []
-    assert day2["context_hooks"]["stress"]["stressors"][0]["kind"] == "debt"
-    assert day2["context_hooks"]["stress"]["stressors"][0]["level"] == 8
-    assert run.stress.history("e_fin1")[0]["to"] == 8
+    assert day1["context_hooks"]["stress"] == {"situation": "", "life_events": []}
+    brief = day2["context_hooks"]["stress"]
+    assert set(brief) == {"situation", "life_events"}
+    assert "Debt" in brief["situation"]
+    assert brief["life_events"][0].startswith("2026-03-02: Debt began.")
+    assert run.stress.history("e_fin1")[0]["to"] == 80
 
 
 def test_stress_level_outside_0_to_100_is_rejected_and_history_keeps_changes(scenario):
