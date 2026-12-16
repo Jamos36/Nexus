@@ -92,4 +92,5 @@ input[type=file] { font: inherit; color: var(--muted); max-width: 100%; }
 input[type=file]::file-selector-button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 9px; margin-right: 8px; cursor: pointer; font: inherit; }
 
 /* Normal weeks tables: keep the choice in a select readable instead of clipped to a few letters. */
-td select { min-width: 11em; }
+td select { min-width: 15em; }
+td input:not([type=number]) { min-width: 10em; }
