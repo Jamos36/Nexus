@@ -365,6 +365,18 @@ class Run:
                 self._after_hours_done.add(eid)
                 self._builtin(self.emps[eid], "logon", dt - timedelta(seconds=30))
             self._run_scripted(eid, s, i, dt)
+        self._evening_turn(day)
+
+    def _evening_turn(self, day: int) -> None:
+        """One after-hours turn per live AI agent. It starts half an hour after the workday ends; NPCs have gone home, so mail sent now is not answered."""
+        if self.router.over_cap():
+            return
+        t0 = self.slot_dt(day, self.ticks_per_day) + timedelta(minutes=30)
+        base = self.day_date(day)
+        midnight = datetime(base.year, base.month, base.day)
+        we = int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60)
+        hi = we + 30 + self.cfg["tick_minutes"]
+        self._ai_turn(day, self.ticks_per_day, t0, hi, we, midnight, after_hours=True)
 
     # ---- tick ----------------------------------------------------------------------------------------
     def _tick(self, day: int, tick: int) -> None:
@@ -397,10 +409,17 @@ class Run:
             else:
                 self.exec_tool(self.emps[who], t["tool"], t["args"], dt, trace=f"{day}.{tick}.{who}.{i}")
                 self._answer_incoming(day, hi, we, midnight, dt, heap)
+        self._ai_turn(day, tick, t0, hi, we, midnight)
+
+    def _ai_turn(self, day: int, tick: int, t0: datetime, hi: int, we: int, midnight: datetime, after_hours: bool = False) -> None:
+        """One turn for every live AI agent: up to max_actions_per_tick rounds, models called in parallel, actions applied in agent order.
+
+        The evening turn is this same loop at tick == ticks_per_day, so a replay hits the same cache keys. An agent that ends
+        its turn at once costs one model call."""
         live = [a for a in self.ai_ids if not (self.attackers.get(a, {}).get("mode") == "scripted")]
         pending = {a: {"observation": None} for a in live}
         for rnd in range(self.cfg["max_actions_per_tick"]):
-            reqs = {a: self._prompt(a, day, tick, rnd, pending[a]["observation"]) for a in pending}
+            reqs = {a: self._prompt(a, day, tick, rnd, pending[a]["observation"], after_hours) for a in pending}
             with ThreadPoolExecutor(max_workers=max(1, min(8, len(reqs)))) as ex:
                 futs = {a: ex.submit(self.router.complete, self._model(a), r[0], r[1]) for a, r in reqs.items()}
                 outs = {a: f.result() for a, f in futs.items()}
@@ -446,7 +465,7 @@ class Run:
         tiers = self.scenario["run"].get("models", {}).get("tiers", {})
         return tiers.get(self.emps[a].get("model_tier", "other"), "mock:other")
 
-    def _prompt(self, a: str, day: int, tick: int, rnd: int, observation):
+    def _prompt(self, a: str, day: int, tick: int, rnd: int, observation, after_hours: bool = False):
         emp, role = self.emps[a], self.roles[self.emps[a]["role"]]
         sc = self.scenario
         persona = emp.get("persona", {})
@@ -460,7 +479,7 @@ class Run:
         if atk and atk["mode"] in ("goal", "seeded"):
             keys = ["motive", "target", "allowed_techniques", "window", "stealth"] if atk["mode"] == "goal" else ["motive", "window"]
             sysmsg.append("Private circumstances: " + json.dumps({k: atk[k] for k in keys if k in atk}))
-        ctx = {"day_brief": self._brief.pop(a, None), "observation": observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"),
+        ctx = {"day_brief": self._brief.pop(a, None), "observation": observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"), "after_hours": after_hours,
                "unread_messages": self.world.messaging.unread(a), "files_in_scope": self._scope(emp, role)}
         self._memory[a].append({"role": "user", "content": json.dumps(ctx, sort_keys=True)})
         return "\n".join(sysmsg), list(self._memory[a])

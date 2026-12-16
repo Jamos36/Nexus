@@ -15,7 +15,7 @@ Everything here is fictional and synthetic. No UI; no real systems or data.
   the role's archetype and the org structure, and NPCs related to a chosen AI agent (its manager, its reports, roles it collaborates with)
   send that agent work requests. `run.npc.mode: groundhog` repeats every day identically; `varied` changes per day. The same seed always
   gives the same NPC events.
-- **Sim clock never sleeps.** A run is `workdays` of ticks (`tick_minutes`). Speed is set by the models.
+- **Sim clock never sleeps.** A run is `workdays` of ticks (`tick_minutes`). Speed is set by the models. After each workday ends, every AI agent gets one evening turn (starting 30 minutes after `workday_end`, same action cap as a tick); NPCs are gone, so mail sent then is not answered.
 
 ## Contract for SCR-17 and SCR-18
 
