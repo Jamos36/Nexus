@@ -34,6 +34,10 @@ or `system`); stressor ground truth is also stored in a separate table. `envelop
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
+## Behavioral analytics drift input
+
+`behavior_drift.DriftInput` is the boundary for per-person activity deviations. Its `deviations(person, day)` method takes an employee identifier and an ISO simulated date, and returns either `None` when no profile is available or a sequence of records. Each record has `dimension` (nonempty string), `score` (finite numeric deviation as supplied by the profiler), `explanation` (nonempty string), and `evidence_event_ids` (list of nonempty event identifiers). An empty sequence means a profile was available with no deviations. The analytics do not construct a second baseline. The producer and consumer must use defender-visible identifiers and event references.
+
 ## Workplace-tool contract (SCR-18 part 1)
 
 `workplace.py` is what the chat, mail, web and print plug-ins build on: payload schemas for the 33 tool actions and the two print system
