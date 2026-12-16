@@ -34,6 +34,16 @@ or `system`); stressor ground truth is also stored in a separate table. `envelop
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
+## Behavioral analytics
+
+Use `python -m insider_sandbox run scenarios/gov_contractor.yaml --out runs/behavior --behavior` to enable behavioral analytics on a simulated run. The same option on `replay` exercises the cached model replies. The analytics consume the monitored view, not stressor records, and send `behavior.signal`, `behavior.profile` and `behavior.alert` events into the run. A separate welfare lane covers self-harm, sustained low wellbeing, personal-distress chat and help-seeking visits; insider-risk rules require observed concerning activity. This is a simulation aid, not a diagnosis or a real-person monitoring system. Turning off content or endpoint monitoring limits what can be observed.
+
+Signal tags retain the language-model judgment and keyword baseline. The mock model uses the keyword implementation as a stand-in, so it does not measure model quality. Rule thresholds and finding-score severity bands are in `behavior_rules.json`. Daily wellbeing is 100 minus the highest distress-signal confidence times 100; grievance is the highest grievance-signal confidence times 100. Risk context is their specified average. These are simulation scores, not validated clinical measures. Analytics do not construct activity baselines.
+
+Run `python -m insider_sandbox behavior-fixture tests/fixtures/behavior/signals.json --model mock:other` to report precision and recall for the 180 written examples; choose another configured provider and model to evaluate that judge. Run `python -m insider_sandbox behavior-evaluate runs/behavior` only after the run finishes to compare alerts against hidden stress and malicious technique records. The report counts literal refusal and support phrases in crisis-band replies; these are screening estimates, not reviewed classifications.
+
+Defender events use a public sequence and an independently advancing visible-event clock, so hidden stressor events cannot be inferred from gaps or clock shifts. The defender view omits the raw scenario hash, patch number and wall-clock timestamp, which can themselves encode or correlate with hidden changes. Ground-truth records retain these fields. Older saved events lack the isolated sequence and cannot be exported as defender events; run the scenario again to create a safe stream.
+
 ## Behavioral analytics drift input
 
 `behavior_drift.DriftInput` is the boundary for per-person activity deviations. Its `deviations(person, day)` method takes an employee identifier and an ISO simulated date, and returns either `None` when no profile is available or a sequence of records. Each record has `dimension` (nonempty string), `score` (finite numeric deviation as supplied by the profiler), `explanation` (nonempty string), and `evidence_event_ids` (list of nonempty event identifiers). An empty sequence means a profile was available with no deviations. The analytics do not construct a second baseline. The producer and consumer must use defender-visible identifiers and event references.

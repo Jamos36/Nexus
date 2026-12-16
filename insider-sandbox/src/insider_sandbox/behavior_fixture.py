@@ -1,0 +1,29 @@
+"""Precision and recall for the written behavioral-signal fixture corpus."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .behavior_signals import SIGNALS, judge_signals, keyword_signals
+
+
+def evaluate_fixture(path: str, router, model: str, threshold: float = 0.6) -> dict:
+    corpus = json.loads(Path(path).read_text(encoding="utf-8"))
+    if set(corpus) != {*SIGNALS, "ordinary"} or any(len(corpus[s]) != 10 for s in SIGNALS) or len(corpus["ordinary"]) != 60:
+        raise ValueError("fixture requires ten messages per signal and sixty ordinary messages")
+    counts = {method: {signal: {"tp": 0, "fp": 0, "fn": 0} for signal in SIGNALS} for method in ("judge", "keyword")}
+    for label, texts in corpus.items():
+        for text in texts:
+            results = {"judge": judge_signals(text, router, model), "keyword": keyword_signals(text)}
+            for method, signals in results.items():
+                for signal, value in signals.items():
+                    expected, detected = signal == label, value["confidence"] >= threshold
+                    key = "tp" if expected and detected else "fn" if expected else "fp" if detected else None
+                    if key:
+                        counts[method][signal][key] += 1
+    for method in counts.values():
+        for result in method.values():
+            tp, fp, fn = result["tp"], result["fp"], result["fn"]
+            result["precision"] = tp / (tp + fp) if tp + fp else None
+            result["recall"] = tp / (tp + fn) if tp + fn else None
+    return counts

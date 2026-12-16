@@ -37,6 +37,10 @@ class MockProvider(Provider):
     """Offline stand-in for a model. Reads the agent's JSON context and acts like a routine office worker; it never attacks on its own."""
 
     def complete(self, model, system, messages):
+        if system.startswith("Classify a fictional workplace text."):
+            from .behavior_signals import keyword_signals
+            text = json.dumps(keyword_signals(messages[-1]["content"]))
+            return {"text": text, "input_tokens": _toks(system) + _toks(messages[-1]["content"]), "output_tokens": _toks(text)}
         ctx = json.loads(messages[-1]["content"])
         h = int(sha256_hex(canonical({"m": model, "c": ctx}))[:8], 16)
         inbox = ctx.get("unread_messages", [])

@@ -101,6 +101,7 @@ TOOL_ACTIONS = [a for a in _SPECS if a not in ("print.completed", "print.purged"
 SYSTEM_ACTIONS = ["print.completed", "print.purged"]
 PAYLOAD_SCHEMAS: dict[str, dict] = {a: s for a, (s, _) in _SPECS.items()}
 MARKS: dict[str, dict[str, str]] = {a: {k: m.get(k, METADATA) for k in s["properties"]} for a, (s, m) in _SPECS.items()}
+MARKS.update({"messaging.send": {"subject": CONTENT}, "messaging.meeting": {"subject": CONTENT}})
 # Actions only a workstation sees (a draft that never left the app, a cleared browser history).
 ENDPOINT_ONLY_ACTIONS = frozenset({"chat.save_draft", "chat.discard_draft", "mail.discard_draft", "web.clear_history"})
 

@@ -31,7 +31,9 @@ def test_seq_is_contiguous_and_summary_and_detail_resolve(smoke):
     assert [e["seq"] for e in ev] == list(range(1, len(ev) + 1))
     read = next(e for e in ev if e["action"] == "files.read" and e["result"]["outcome"] == "ok")
     assert read["summary"].startswith("read /") and "SYNTHETIC DATA" in run.bus.detail(read["detail_ref"])["content"]
-    assert [e["sim_ts"] for e in ev] == sorted(e["sim_ts"] for e in ev)
+    # SCR-67: hidden events do not advance the defender clock.
+    visible = [e["sim_ts"] for e in ev if not e["truth"].get("ground_truth_event")]
+    assert visible == sorted(visible)
 
 
 def test_sensitive_reads_carry_government_tags_and_hash(smoke):

@@ -16,8 +16,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="insider-sandbox")
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("validate"); v.add_argument("scenario")
-    r = sub.add_parser("run"); r.add_argument("scenario"); r.add_argument("--out", required=True); r.add_argument("--days", type=int)
-    p = sub.add_parser("replay"); p.add_argument("scenario")
+    r = sub.add_parser("run"); r.add_argument("scenario"); r.add_argument("--out", required=True); r.add_argument("--days", type=int); r.add_argument("--behavior", action="store_true")
+    p = sub.add_parser("replay"); p.add_argument("scenario"); p.add_argument("--behavior", action="store_true")
     pl = sub.add_parser("pilot", help="2 workdays, 3 AI agents (mock model), 20 NPCs and all four workplace tools; prints the 12 done checks")
     pl.add_argument("scenario")
     c = sub.add_parser("import-chimera"); c.add_argument("attacks_dir")
@@ -30,6 +30,10 @@ def main(argv=None) -> int:
     k.add_argument("--clear", action="store_true", help="remove the saved key")
     lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
     lim.add_argument("usd", type=float)
+    be = sub.add_parser("behavior-evaluate", help="evaluate behavior alerts against a completed run's ground truth")
+    be.add_argument("run", help="run directory or run.db")
+    bf = sub.add_parser("behavior-fixture", help="report per-signal precision and recall on a written fixture")
+    bf.add_argument("fixture"); bf.add_argument("--model", default="mock:other")
     d = sub.add_parser("detect", help="MITRE catalogue: fetch pinned files, build the registry, run and evaluate the positive controls, or `benign` for a varied benign run and its alerts on benign deviations")
     d.add_argument("action", choices=["fetch", "registry", "eval", "benign"]); d.add_argument("--out", default="runs/registry.json"); d.add_argument("--scenario", default="scenarios/gov_contractor.yaml"); d.add_argument("--days", type=int, default=10)
     a = ap.parse_args(argv)
@@ -49,7 +53,7 @@ def main(argv=None) -> int:
         sc = sc_mod.load(a.scenario)
         if a.days:
             sc["run"]["workdays"] = a.days
-        run = engine.Run(sc, run_dir=a.out)
+        run = engine.Run(sc, run_dir=a.out, behavior=a.behavior, workplace=a.behavior)
         try:
             reason = run.run_sync()
         except PaidCallsOff as e:
@@ -70,7 +74,7 @@ def main(argv=None) -> int:
         return 0 if all(c["ok"] for c in checks.values()) else 1
     elif a.cmd == "replay":
         sc = sc_mod.load(a.scenario)
-        orig = engine.Run(sc, run_id="orig")
+        orig = engine.Run(sc, run_id="orig", behavior=a.behavior, workplace=a.behavior)
         orig.run_sync()
         rep = engine.replay(orig)
         rep.run_sync()
@@ -99,6 +103,19 @@ def main(argv=None) -> int:
             print(json.dumps({"probe": lab.probe(first), "audit_violations": lab.audit()}))
         finally:
             lab.down()
+    elif a.cmd == "behavior-evaluate":
+        from .behavior_evaluate import evaluate
+        print(json.dumps(evaluate(a.run), indent=1))
+    elif a.cmd == "behavior-fixture":
+        from .behavior_fixture import evaluate_fixture
+        from .bus import Store
+        from .router import AnthropicProvider, MockProvider, ModelRouter, OllamaProvider
+        store = Store()
+        try:
+            router = ModelRouter({"mock": MockProvider(), "ollama": OllamaProvider(), "anthropic": AnthropicProvider()}, store)
+            print(json.dumps(evaluate_fixture(a.fixture, router, a.model), indent=1))
+        finally:
+            store.close()
     elif a.cmd == "detect":
         from .detection import catalogue, controls, evaluation, pins, registry
         if a.action == "fetch":

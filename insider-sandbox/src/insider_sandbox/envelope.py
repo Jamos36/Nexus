@@ -82,6 +82,7 @@ ENVELOPE_SCHEMA = {
                 # A legitimate departure from the person's usual day; ref names the surge, tasking or travel record behind it.
                 "benign_deviation": {"type": "object", "required": ["kind", "ref"], "additionalProperties": False,
                                      "properties": {"kind": {"enum": ["surge", "late_night", "sanctioned_cross_dept", "travel", "remote_logon"]}, "ref": _s}},
+                "public_seq": {"type": ["integer", "null"], "minimum": 1},
                 # Who drives the actor: a model-driven AI agent, a scripted NPC, or the engine itself. Never shown to a defender.
                 "driver": {"enum": ["ai", "npc", "system"]},
             },
@@ -115,6 +116,13 @@ def defender_view(ev: dict) -> dict | None:
     if ev["truth"].get("ground_truth_event"):
         return None
     out = copy.deepcopy(ev)
+    public_seq = out["truth"].get("public_seq")
+    if public_seq is None:
+        raise ValueError("legacy event lacks an isolated defender sequence; it must not be exported as a defender event")
+    out["seq"] = public_seq
     del out["truth"]
+    out.pop("scenario_hash", None)
+    out.pop("patch_no", None)
+    out.pop("wall_ts", None)
     out["payload"] = {k: v for k, v in out["payload"].items() if not k.startswith("_")}
     return out
