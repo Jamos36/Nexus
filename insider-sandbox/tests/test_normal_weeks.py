@@ -262,3 +262,19 @@ def test_an_early_trip_on_the_first_day_keeps_its_clock_time_in_a_real_run(scena
     want = min(t["at"] for t in N.routine(scenario, "e_eng2", 1) if t["tool"] == "logon")
     got = next(e for e in run.events() if e["employee_id"] == "e_eng2" and e["action"] == "logon")
     assert want < 9 * 60 and int(got["sim_ts"][11:13]) * 60 + int(got["sim_ts"][14:16]) == want
+
+
+def test_a_pack_follow_up_past_the_session_end_still_follows_its_message(scenario):
+    """PACK_FORMAT: a follow-up (edit, delete) never runs before its message. Here the follow-up lands past the usual logoff."""
+    pack = {"service": "chat", "entries": [{"tool": "chat.post", "rate": 1, "window": ["16:40", "16:40"], "templates": [{"args": {"text": "hello"}, "then": [{"tool": "chat.delete", "args": {}, "delay_minutes": 120}]}]}]}
+    scenario["run"]["npc"].update(mode="varied", variation={"end_sd_minutes": 0, "start_sd_minutes": 0, "remote_logon_rate": 0, "cross_dept_rate": 0})
+    checked = 0
+    for day in range(1, 201):
+        tasks = N.routine(scenario, "e_fin2", day, [pack])
+        post = next((t for t in tasks if t["tool"] == "chat.post"), None)  # a day that ends before the window has none
+        if post:
+            delete = next(t for t in tasks if t["tool"] == "chat.delete")
+            off = next(t for t in tasks if t["tool"] == "logoff")
+            assert post["at"] < delete["at"] < off["at"] and tasks.index(post) < tasks.index(delete)
+            checked += 1
+    assert checked >= 5

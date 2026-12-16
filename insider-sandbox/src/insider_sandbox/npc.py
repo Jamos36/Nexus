@@ -189,8 +189,12 @@ def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
                               "args": {"to": a["id"], "subject": subj, "body": f"{emp['name']} ({role['title']}) asks {a['name']}: {subj.lower()}. Please reply today."}})
     tasks += _tasked(sc, emp, npc_id, day, rng(cfg["npc_seed"], "tasked", npc_id, day), sh, lo, hi)
     off = {"at": end - r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"}
-    for t in tasks:  # requests and follow-ups drawn from fixed offsets can land past a short or shifted session's end
-        t["at"] = min(t["at"], off["at"] - 1)
+    # Requests and follow-ups drawn from fixed offsets can land past the session's end. Log off after the last of them, so a post still precedes
+    # its edit or delete; only when the date has no room left are the overflowing tasks packed, in their order, just before the logoff.
+    off["at"] = min(max(off["at"], max(t["at"] for t in tasks) + 1), LAST_MINUTE)
+    over = sorted((i for i, t in enumerate(tasks) if t["at"] >= off["at"]), key=lambda i: (tasks[i]["at"], i))
+    for rank, i in enumerate(over):
+        tasks[i]["at"] = off["at"] - len(over) + rank
     tasks.append(off)
     for t in tasks:  # a session's own logon and logoff carry its reason; work outside the usual hours carries the surge or trip behind it
         outside = t["at"] >= we or t["at"] < ws
