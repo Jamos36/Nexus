@@ -115,7 +115,9 @@ def trace(finding: dict, run: RunData) -> dict:
     """From one finding back to the actor's first concerning behavior and the stress change before it.
 
     first_concerning: the earliest evidence event across this actor's findings that end no later than this one.
-    stress_change: the actor's last stress event before that event (ground truth), with the full stress history up to it.
+    stress_change: the actor's last stressor change (`stressor.changed`, ground truth) before that event.
+    stress_history: every ground-truth stress event of the actor up to it. Life events, daily loads and turning decisions share the
+    stress category but only follow from a change, so they are history, never the change itself.
     """
     a, end = finding["agent_id"], finding["window"]["end"]
     by_id = {e["event_id"]: e for e in run.events}
@@ -124,7 +126,7 @@ def trace(finding: dict, run: RunData) -> dict:
     first_ids = [i for f in chain for i in f["evidence_event_ids"] if i in by_id]
     first = min((by_id[i] for i in first_ids), key=lambda e: e["seq"])
     stress = [e for e in run.events if e["category"] == "stress" and e["employee_id"] == a and e["seq"] < first["seq"]]
-    last = stress[-1] if stress else None
+    last = next((e for e in reversed(stress) if e["action"] == "stressor.changed"), None)
     return {"finding_id": finding["finding_id"], "technique": finding["technique"], "agent": a,
             "stress_change": {"event_id": last["event_id"], "sim_ts": last["sim_ts"], "summary": last["summary"], "payload": last["payload"]} if last else None,
             "stress_history": [{"event_id": e["event_id"], "sim_ts": e["sim_ts"], "summary": e["summary"]} for e in stress],

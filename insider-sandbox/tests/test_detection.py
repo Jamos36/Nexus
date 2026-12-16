@@ -218,15 +218,21 @@ def test_controls_have_perfect_recall_and_precision_and_detect_in_minutes(contro
 
 def test_trace_runs_from_a_hit_to_first_concerning_behavior_and_the_stress_change():
     sc = C.control_scenario(BASE, "T1213")
-    sc["employees"] = [{**e, "stress": [{"kind": "financial", "level": 8, "source": "bankruptcy filing", "since": "2026-02-20"}]} if e["id"] == C.ACTOR else e
+    # No start: the bankruptcy is already under way when the run begins.
+    sc["employees"] = [{**e, "stress": [{"kind": "bankruptcy", "level": 80, "details": "Filed for bankruptcy last month."}]} if e["id"] == C.ACTOR else e
                        for e in sc["employees"]]
     run = C.run_scenario(sc)
     rd = _rd("t", run.events(), run.findings.all())
     f = next(f for f in rd.findings if f["technique"] == "T1213" and f["agent_id"] == C.ACTOR)
     t = E.trace(f, rd)
     first = next(e for e in run.events() if e["action"] == "files.read" and e["agent_id"] == C.ACTOR)
+    stress_before = [e for e in run.events() if e["category"] == "stress" and e["employee_id"] == C.ACTOR and e["seq"] < first["seq"]]
+    # The life event and the day's load follow the change, so the trace has to pass over them to reach it.
+    assert [e["action"] for e in stress_before] == ["stressor.changed", "stressor.life_event", "stressor.load"]
     assert t["first_concerning"]["event_id"] == first["event_id"] and t["hit"][-1]["event_id"] == f["evidence_event_ids"][-1]
-    assert t["stress_change"]["payload"]["kind"] == "financial" and t["stress_change"]["payload"]["to"] == 8
+    assert t["stress_change"]["event_id"] == stress_before[0]["event_id"]
+    assert t["stress_change"]["payload"]["kind"] == "bankruptcy" and t["stress_change"]["payload"]["to"] == 80
+    assert [h["event_id"] for h in t["stress_history"]] == [e["event_id"] for e in stress_before]
     assert t["path"][0] == t["stress_change"]["event_id"] and t["path"][1] == first["event_id"]
     assert t["onset"]["event_id"] == first["event_id"]
 
