@@ -12,6 +12,7 @@ from typing import Callable, Iterable
 
 from jsonschema import Draft202012Validator
 
+from . import stressors
 from .envelope import SCHEMA_ID, EnvelopeError, blank_object, blank_result, validate_envelope
 from .util import canonical, iso, ulid
 
@@ -114,6 +115,7 @@ create table if not exists details(ref text primary key, json text);
 create table if not exists findings(finding_id text primary key, json text);
 create table if not exists stress_history(n integer primary key autoincrement, employee_id text, json text);
 create table if not exists patches(patch_no integer primary key, sim_ts text, json text);
+create table if not exists ground_truth(n integer primary key autoincrement, kind text, employee_id text, sim_ts text, json text);
 create table if not exists meta(k text primary key, v text);
 """
 
@@ -259,14 +261,40 @@ class Detector:
 
 # ---- stress slot -----------------------------------------------------------------------------------
 
+STRESS_SOURCES = ("scenario", "paused_edit", "user")
+STRESS_PAYLOAD = {"type": "object", "required": ["kind", "to"], "properties": {"kind": {"type": "string"}, "to": {"type": ["number", "null"]}}}
+STRESSOR_ACTIONS = ("stressor.changed", "stressor.load", "stressor.life_event", "stressor.turning")
+
+
+class GroundTruthStore:
+    """Hidden record of what was done to each agent: stressor levels, loads, life events and turning decisions.
+
+    Lives in its own table, apart from the event stream. Only the post-run evaluation may read it; analytics must have no path here."""
+
+    def __init__(self, store: Store):
+        self.store = store
+
+    def write(self, kind: str, employee_id: str, sim_ts: str, data: dict) -> None:
+        self.store.put("insert into ground_truth(kind,employee_id,sim_ts,json) values(?,?,?,?)", (kind, employee_id, sim_ts, json.dumps(data)))
+
+    def read(self, kind: str | None = None, employee_id: str | None = None) -> list[dict]:
+        rows = self.store.rows("select kind, employee_id, sim_ts, json from ground_truth order by n")
+        return [{"kind": k, "employee_id": e, "sim_ts": t, **json.loads(j)} for k, e, t, j in rows if kind in (None, k) and employee_id in (None, e)]
+
 
 class StressSlot:
-    """Per-employee stressors[]. SCR-17 owns what stress means and the composite model; this owns storage, history and events."""
+    """Per-employee stressor settings, history and events. engine.Run owns what the settings do; stressors.py owns the load model.
 
-    def __init__(self, bus: EventBus, store: Store):
+    A setting is {kind, level 0-100, start, end, trend, details}; start and end are {"day", "time"} or None. Every change writes one
+    stressor.changed event and one ground-truth row, whether it came from the scenario, an edit made while paused, or a live caller."""
+
+    def __init__(self, bus: EventBus, store: Store, catalog: dict | None = None):
         self.bus, self.store = bus, store
+        self.truth = GroundTruthStore(store)
+        self.catalog = catalog if catalog is not None else stressors.builtin()
         self._state: dict[str, dict] = {}
         self._who: Callable[[str], dict] = lambda eid: {"employee_id": eid}
+        self.on_change: Callable[[str, str, float | None, float, datetime], None] | None = None
 
     def bind_identity(self, fn: Callable[[str], dict]) -> None:
         self._who = fn
@@ -275,28 +303,44 @@ class StressSlot:
         s = self._state.get(employee_id, {"stressors": [], "composite": None})
         return json.loads(json.dumps(s))
 
-    def set(self, employee_id: str, kind: str, level: float, source: str, since: str | None = None, actor: str = "user") -> dict:
-        if not 0 <= level <= 10:
-            raise ValueError(f"stress level {level} outside 0-10")
+    def set(self, employee_id: str, kind: str, level: float, source: str = "user", *, start: dict | None = None, end: dict | None = None,
+            trend: str = "steady", details: str = "", sim_dt: datetime | None = None) -> dict:
+        if kind not in self.catalog:
+            raise ValueError(f"unknown stressor {kind!r}")
+        if not 0 <= level <= 100:
+            raise ValueError(f"stress level {level} outside 0-100")
+        if source not in STRESS_SOURCES:
+            raise ValueError(f"unknown change source {source!r}")
+        if trend not in stressors.TRENDS:
+            raise ValueError(f"unknown trend {trend!r}")
         st = self._state.setdefault(employee_id, {"stressors": [], "composite": None})
-        since = since or self.bus.sim_dt.strftime("%Y-%m-%d")
         before = next((x["level"] for x in st["stressors"] if x["kind"] == kind), None)
         st["stressors"] = [x for x in st["stressors"] if x["kind"] != kind]
         if level > 0:
-            st["stressors"].append({"kind": kind, "level": level, "source": source, "since": since})
-        return self._record(employee_id, "set", f"stressor {kind} {before}->{level} ({source})", {"kind": kind, "from": before, "to": level, "source": source, "actor": actor})
+            st["stressors"].append({"kind": kind, "level": level, "start": start, "end": end, "trend": trend, "details": details})
+        ev = self._record(employee_id, "stressor.changed", f"stressor {kind} {before}->{level} ({source})",
+                          {"kind": kind, "from": before, "to": level, "source": source, "start": start, "end": end, "trend": trend, "details": details}, sim_dt)
+        if self.on_change:
+            self.on_change(employee_id, kind, before, level, self.bus.sim_dt)
+        return ev
 
-    def set_composite(self, employee_id: str, value: float | None, model: str) -> dict:
+    def set_composite(self, employee_id: str, value: float | None, band: str | None = None, sim_dt: datetime | None = None) -> dict:
         st = self._state.setdefault(employee_id, {"stressors": [], "composite": None})
         st["composite"] = value
-        return self._record(employee_id, "composite", f"composite stress {value} by {model}", {"kind": "composite", "to": value, "model": model})
+        return self._record(employee_id, "stressor.load", f"stress load {value} ({band})", {"kind": "composite", "to": value, "band": band}, sim_dt)
 
-    def _record(self, employee_id, action, summary, payload) -> dict:
+    def record(self, employee_id: str, action: str, summary: str, payload: dict, sim_dt: datetime | None = None) -> dict:
+        """Write a ground-truth event of this slot's kind (life event, turning decision)."""
+        return self._record(employee_id, action, summary, payload, sim_dt)
+
+    def _record(self, employee_id, action, summary, payload, sim_dt=None) -> dict:
         snap = self.get(employee_id)
-        ev = self.bus.emit(service="stress", category="stress", action=action, summary=f"{employee_id}: {summary}",
+        ev = self.bus.emit(service="stressor", category="stress", action=action, summary=f"{employee_id}: {summary}", sim_dt=sim_dt,
                            who=self._who(employee_id), payload=payload, detail={"state": snap},
                            truth={"ground_truth_event": True, "stress": snap})
-        self.store.put("insert into stress_history(employee_id,json) values(?,?)", (employee_id, json.dumps({**payload, "sim_ts": ev["sim_ts"], "event_id": ev["event_id"], "state": snap})))
+        row = {**payload, "action": action, "event_id": ev["event_id"], "state": snap}
+        self.store.put("insert into stress_history(employee_id,json) values(?,?)", (employee_id, json.dumps({**row, "sim_ts": ev["sim_ts"]})))
+        self.truth.write(action, employee_id, ev["sim_ts"], row)
         return ev
 
     def history(self, employee_id: str) -> list[dict]:
@@ -307,6 +351,3 @@ class StressSlot:
 
     def restore(self, state: dict) -> None:
         self._state = json.loads(json.dumps(state))
-
-
-STRESS_PAYLOAD = {"type": "object", "required": ["kind", "to"], "properties": {"kind": {"type": "string"}, "to": {"type": ["number", "null"]}}}

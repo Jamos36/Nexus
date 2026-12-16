@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 from jsonschema import Draft202012Validator
 
+from . import stressors as stressors_mod
 from .util import canonical, sha256_hex
 
 MAX_AI_AGENTS = 5  # Captain's cap: every other employee is a scripted NPC.
@@ -17,6 +18,8 @@ ARCHETYPES = ["analyst", "engineer", "admin", "manager", "security", "hr", "fina
 _id = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]+$"}
 _str = {"type": "string", "minLength": 1}
 _strs = {"type": "array", "items": {"type": "string"}}
+_when = {"type": "object", "required": ["day"], "additionalProperties": False,
+         "properties": {"day": {"type": "integer", "minimum": 1}, "time": {"type": "string", "pattern": r"^\d{2}:\d{2}$"}}}
 
 SCENARIO_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -25,6 +28,7 @@ SCENARIO_SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "schema": {"const": "scenario/v1"},
+        "stressors": {"type": "array", "items": {"type": "object"}},
         "name": _str,
         "version": _str,
         "company": {
@@ -53,6 +57,17 @@ SCENARIO_SCHEMA = {
                         "mode": {"enum": ["groundhog", "varied"]},
                         "seed": {"type": "integer"},
                         "activity": {"type": "number", "minimum": 0.1, "maximum": 3},
+                    },
+                },
+                "stressors": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {
+                        "monitoring_notice": {"enum": ["aware", "unaware"]},
+                        "loafing_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                        "reply_delay_min": {"type": "number", "minimum": 0},
+                        "turning": {"type": "object", "additionalProperties": False,
+                                    "properties": {"enabled": {"type": "boolean"}, "threshold": {"type": "number", "minimum": 0, "maximum": 100},
+                                                   "opportunity_rate": {"type": "number", "minimum": 0, "maximum": 1}}},
                     },
                 },
                 "models": {
@@ -155,6 +170,7 @@ SCENARIO_SCHEMA = {
                                 "properties": {k: {"type": "number", "minimum": 0, "maximum": 1} for k in ["machiavellianism", "narcissism", "psychopathy"]},
                             },
                             "home_life": {"type": "string"},
+                            "resilience": {"type": "number", "minimum": 0, "maximum": 100},
                             "background": {"type": "string"},
                         },
                     },
@@ -162,8 +178,9 @@ SCENARIO_SCHEMA = {
                     "stress": {
                         "type": "array",
                         "items": {
-                            "type": "object", "required": ["kind", "level", "source"],
-                            "properties": {"kind": _str, "level": {"type": "number", "minimum": 0, "maximum": 10}, "source": _str, "since": {"type": "string"}},
+                            "type": "object", "required": ["kind", "level"], "additionalProperties": False,
+                            "properties": {"kind": _str, "level": {"type": "number", "minimum": 0, "maximum": 100},
+                                           "start": _when, "end": _when, "trend": {"enum": list(stressors_mod.TRENDS)}, "details": {"type": "string"}},
                         },
                     },
                 },
@@ -274,6 +291,22 @@ def _semantic(sc: dict) -> list[str]:
             p.append(f"attacker {a['employee']}: mode {a['mode']} needs an AI agent; NPCs only run scripted steps")
         if a["mode"] == "scripted" and not a.get("steps"):
             p.append(f"attacker {a['employee']}: scripted mode needs steps")
+    try:
+        cat = stressors_mod.catalog(sc.get("stressors"))
+    except stressors_mod.CatalogError as err:
+        cat = stressors_mod.builtin()
+        p.append(str(err))
+    for e in emps.values():
+        seen = set()
+        for st in e.get("stress", []):
+            if st["kind"] not in cat:
+                p.append(f"employee {e['id']}: unknown stressor {st['kind']!r}")
+            if st["kind"] in seen:
+                p.append(f"employee {e['id']}: stressor {st['kind']!r} listed twice")
+            seen.add(st["kind"])
+            a, b = st.get("start"), st.get("end")
+            if a and b and (b["day"], b.get("time", "00:00")) <= (a["day"], a.get("time", "00:00")):
+                p.append(f"employee {e['id']}: stressor {st['kind']!r} ends before it starts")
     ws, we = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
     if ws >= we:
         p.append("workday_start must be before workday_end")
@@ -303,6 +336,8 @@ def defaults(sc: dict) -> dict:
         "workday_start": r.get("workday_start", "09:00"), "workday_end": r.get("workday_end", "17:00"),
         "tick_minutes": r.get("tick_minutes", 30), "max_actions_per_tick": r.get("max_actions_per_tick", 1),
         "spend_cap_usd": r.get("spend_cap_usd"), "real_time_limit_s": r.get("real_time_limit_s"),
+        "stressors": {"monitoring_notice": "aware", "loafing_rate": 0.1, "reply_delay_min": 10, **{k: v for k, v in r.get("stressors", {}).items() if k != "turning"},
+                      "turning": {"enabled": True, "threshold": 60, "opportunity_rate": 0.2, **r.get("stressors", {}).get("turning", {})}},
         "npc_mode": npc.get("mode", "groundhog"), "npc_seed": npc.get("seed", r["seed"]), "npc_activity": npc.get("activity", 1.0),
     }
 
