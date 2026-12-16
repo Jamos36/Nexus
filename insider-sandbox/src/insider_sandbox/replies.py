@@ -8,7 +8,7 @@ Rule format (plug-ins return a list from ServicePlugin.reply_rules):
    "templates": {"granted": [...], "refused": [...], "default": [...]},
    "service": "messaging" (default; a rule only answers messages that service delivered),
    "variants": {"granted": {"tool": ..., "args": {...}}} (optional: a different tool and args for one answer key)}
-blanks: sender sender_name subject path text, plus space_id and message_id when the incoming message carries them (chat)
+blanks: sender sender_name subject path attach text (attach is the path only when granted), plus space_id and message_id when the incoming message carries them (chat)
 """
 from __future__ import annotations
 
