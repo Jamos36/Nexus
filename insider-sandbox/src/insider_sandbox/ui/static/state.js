@@ -41,7 +41,7 @@ export async function load() {
   await validate();
 }
 
-// Editors create empty containers (persona.dark_triad, run.npc) so inputs have somewhere to write; none of them belongs in the file.
+// Screens create empty containers (persona.big_five, personal, run.npc, environment.monitoring) so inputs have somewhere to write; none of them belongs in the file.
 export function prune(node, key) {
   if (Array.isArray(node)) node.forEach((x) => prune(x));
   else if (node && typeof node === "object") {

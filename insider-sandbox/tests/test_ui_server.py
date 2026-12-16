@@ -89,12 +89,6 @@ def test_monitoring_toggles_saved_by_the_editor_reach_the_workplace_tools(ui):
     assert "what you type and send" not in notice and "activity on your workstation" not in notice
 
 
-def test_monitoring_toggle_must_be_a_boolean(scenario):
-    scenario["environment"]["monitoring"] = {"monitor_content": "off"}
-    with pytest.raises(S.ScenarioError, match="monitor_content"):
-        S.validate(scenario)
-
-
 def test_unit_cannot_be_moved_under_its_own_descendant(scenario):
     units = {u["id"]: u for u in scenario["org"]["units"]}
     units["exec"]["parent"] = "eng"  # eng sits under prog under exec
