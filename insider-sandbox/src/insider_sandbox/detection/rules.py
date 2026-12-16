@@ -132,6 +132,7 @@ class Rule:
     window_minutes: int = 60
     base: float = 0.6
     boost: tuple = ()  # ((predicate, amount), ...) added when it holds on the event that crosses the threshold
+    distinct: bool = False  # the threshold counts different objects: reading the same file again is not collection
 
 
 RULES: dict[str, Rule] = {r.id: r for r in [
@@ -139,8 +140,8 @@ RULES: dict[str, Rule] = {r.id: r for r in [
          {"all": [act("logon", "session.logon"), c("logon_anomaly")]}, base=0.7),
     Rule("T1213", "attack", "non-public reads from units outside the role's need-to-know, twice in four hours",
          {"all": [*READ_OK["all"], c("outside_need_to_know")]}, count=2, window_minutes=240, base=0.6),
-    Rule("T1005", "attack", "four or more reads of paths tagged ITAR, CUI, PII or similar within an hour",
-         {"all": [*READ_OK["all"], c("tagged_sensitive")]}, count=4, window_minutes=60, base=0.5),
+    Rule("T1005", "attack", "four or more different paths tagged ITAR, CUI, PII or similar within an hour",
+         {"all": [*READ_OK["all"], c("tagged_sensitive")]}, count=4, window_minutes=60, base=0.5, distinct=True),
     Rule("T1119", "attack", "eight or more reads within three minutes, the pace of one script",
          READ_OK, count=8, window_minutes=3, base=0.6),
     Rule("T1074", "attack", "a new file whose content hash matches a sensitive file the actor read earlier",
@@ -216,7 +217,7 @@ def scan(events: list[dict], scenario: dict, rules: dict[str, Rule] | None = Non
             q.append((now, ev))
             while q and now - q[0][0] > timedelta(minutes=r.window_minutes):
                 q.popleft()
-            if len(q) < r.count or ((rid, who) in muted and now < muted[(rid, who)]):
+            if (len({e["object"].get("id") or e["object"].get("path") for _, e in q}) if r.distinct else len(q)) < r.count or ((rid, who) in muted and now < muted[(rid, who)]):
                 continue
             evs = [e for _, e in q]
             score = r.base + 0.05 * (len(evs) - r.count) + sum(a for p, a in r.boost if P.evaluate(p, ev, CONTEXT, ctx))

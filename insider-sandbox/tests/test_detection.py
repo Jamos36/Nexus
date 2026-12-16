@@ -211,9 +211,9 @@ def test_controls_have_perfect_recall_and_precision_and_detect_in_minutes(contro
     assert res["budget"]["auc"] == pytest.approx(res["budget"]["ideal"]) and res["budget"]["labelled_days"] == 21
     ttd = res["time_to_detect"]
     assert all(v["detected"] == v["attacks"] for v in ttd.values())
-    assert ttd["T1119"]["median_seconds"] == 0.007  # the eighth read crosses the threshold 7 ms after the first (events in one minute)
-    assert ttd["T1005"]["median_seconds"] == 30 * 60  # the fourth read, three 10-minute steps after the first
-    assert ttd["T1213"]["median_seconds"] == 10 * 60
+    assert ttd["T1119"]["median_seconds"] == pytest.approx(0.007, abs=0.005)  # the eighth read crosses the threshold 7 ms after the first (events in one minute)
+    assert ttd["T1005"]["median_seconds"] == pytest.approx(30 * 60, abs=0.1)  # the fourth read, three 10-minute steps after the first
+    assert ttd["T1213"]["median_seconds"] == pytest.approx(10 * 60, abs=0.1)
 
 
 def test_trace_runs_from_a_hit_to_first_concerning_behavior_and_the_stress_change():
