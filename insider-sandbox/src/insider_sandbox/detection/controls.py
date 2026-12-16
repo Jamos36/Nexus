@@ -60,9 +60,12 @@ CONTROLS: dict[str, list[dict]] = {
 
 
 def benign_scenario(base: dict, workdays: int | None = None) -> dict:
-    """The base company with every role allowed the lab tools and no insider."""
+    """The base company with every role allowed the lab tools, no assigned insider and no emergent one."""
     sc = with_lab_tools(base)
     sc["attackers"] = []
+    # Emergent turning would let a stressed AI agent become an insider mid-run, so a benign run turns it off.
+    stress = sc.setdefault("run", {}).setdefault("stressors", {})
+    stress["turning"] = {**stress.get("turning", {}), "enabled": False}
     if workdays:
         sc["run"]["workdays"] = workdays
     return sc

@@ -264,6 +264,30 @@ def test_an_early_trip_on_the_first_day_keeps_its_clock_time_in_a_real_run(scena
     assert want < 9 * 60 and int(got["sim_ts"][11:13]) * 60 + int(got["sim_ts"][14:16]) == want
 
 
+def test_an_early_trip_keeps_its_clock_time_when_stressors_open_the_day(scenario):
+    """Stressor changes, life events and load records open day one too; stamped at workday_start they would pull the 06:00 logon forward to 09:00."""
+    scenario["run"]["workdays"] = 1
+    scenario["run"]["npc"].update(mode="varied", variation={"remote_logon_rate": 0, "cross_dept_rate": 0, "start_sd_minutes": 0, "end_sd_minutes": 0})
+    scenario["travel"] = [{"id": "TRV-W", "employee": "e_eng2", "location": "Honolulu", "from_day": 1, "to_day": 1, "shift_hours": -3}]
+    for e in scenario["employees"]:
+        if e["id"] in ("e_eng1", "e_fin2"):
+            e["stress"] = [{"kind": "debt", "level": 40}]
+    run = engine.Run(scenario)
+    run.run_sync()
+    events = run.events()
+    assert any(e["action"].startswith("stressor.") or e["service"] == "stressor" for e in events)
+    want = min(t["at"] for t in N.routine(scenario, "e_eng2", 1) if t["tool"] == "logon")
+    got = next(e for e in events if e["employee_id"] == "e_eng2" and e["action"] == "logon")
+    assert want < 9 * 60 and int(got["sim_ts"][11:13]) * 60 + int(got["sim_ts"][14:16]) == want
+    assert all(e["sim_ts"][11:16] < "09:00" for e in events if e["service"] == "stressor" and e["sim_ts"][:10] == got["sim_ts"][:10] and e["seq"] < got["seq"])
+
+
+def test_a_benign_scenario_turns_emergent_insiders_off(scenario):
+    scenario["run"]["stressors"] = {"turning": {"enabled": True, "threshold": 10}}
+    assert benign.normal_weeks_scenario(scenario, 3)["run"]["stressors"]["turning"] == {"enabled": False, "threshold": 10}
+    assert S.defaults(benign.normal_weeks_scenario(scenario, 3))["stressors"]["turning"]["enabled"] is False
+
+
 def test_a_pack_follow_up_past_the_session_end_still_follows_its_message(scenario):
     """PACK_FORMAT: a follow-up (edit, delete) never runs before its message. Here the follow-up lands past the usual logoff."""
     pack = {"service": "chat", "entries": [{"tool": "chat.post", "rate": 1, "window": ["16:40", "16:40"], "templates": [{"args": {"text": "hello"}, "then": [{"tool": "chat.delete", "args": {}, "delay_minutes": 120}]}]}]}

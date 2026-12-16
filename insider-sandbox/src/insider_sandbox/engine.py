@@ -154,7 +154,7 @@ class Run:
             apply_resume(self, resume)
             for event in self.bus.stream():
                 self._capture_message_arrival(event)
-        self._rebuild_people("scenario", self.slot_dt(1, 0))
+        self._rebuild_people("scenario", self._midnight(1))
 
     # ---- setup ---------------------------------------------------------------------------------------
     def _mk_router(self):
@@ -271,7 +271,7 @@ class Run:
         elif active and previous is not None and abs(level - previous["level"]) >= 20:
             self._life_event(a, f"{d['label']} got much {'worse' if level > previous['level'] else 'better'}.", at)
 
-    def _check_starts(self, now: datetime) -> None:
+    def _check_starts(self, now: datetime, stamp: datetime | None = None) -> None:
         """A stressor with a later start becomes a life event once its start time has come."""
         for a in self.ai_ids:
             for s in self.stress.get(a)["stressors"]:
@@ -280,14 +280,14 @@ class Run:
                 if start and start <= now and (end is None or now < end) and (a, s["kind"]) not in self._announced:
                     self._announced.add((a, s["kind"]))
                     d = self.catalog[s["kind"]]
-                    self._life_event(a, f"{d['label']} began. {d['description']}", start)
+                    self._life_event(a, f"{d['label']} began. {d['description']}", stamp or start)
 
     # ---- calendar ------------------------------------------------------------------------------------
     def day_date(self, day: int) -> date:
         return workday_date(self.cfg["start_date"], day)
 
     def _midnight(self, day: int) -> datetime:
-        """Control events that open a day are stamped at midnight: the bus never runs time backwards, so stamping them at workday_start would pull a trip's earlier work forward to it."""
+        """Control events that open a day, stressor changes and life events included, are stamped at midnight: the bus never runs time backwards, so stamping them at workday_start would pull a trip's earlier work forward to it."""
         d = self.day_date(day)
         return datetime(d.year, d.month, d.day)
 
@@ -353,7 +353,7 @@ class Run:
         self.bus.scenario_hash = sc_mod.scenario_hash(new)
         self.world.files.sync(new)
         self.world.web.sinks = {s["domain"]: s["kind"] for s in new["environment"].get("exfil_sinks", [])}
-        self._rebuild_people("paused_edit", at)
+        self._rebuild_people("paused_edit", self._midnight(day) if tick == 0 else at)
         self._mk_router()
         patch = {"patch_no": no, "sim_ts": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "ops": ops}
         self.store.put("insert into patches values(?,?,?)", (no, patch["sim_ts"], json.dumps(patch)))
@@ -453,18 +453,18 @@ class Run:
                 hooks["tasking"] = entry
             # A fresh thread per workday: only a summary of earlier days carries over, append-only within the day.
             first = {"day": day, "date": dt.date().isoformat(), "yesterday": self._summary.get(a, "This is your first day."), "context_hooks": hooks}
-            self._record_load(a, dt)
+            self._record_load(a, dt, self._midnight(day))
             self._memory[a] = []
             self._brief[a] = first
 
-    def _record_load(self, a: str, dt: datetime) -> None:
+    def _record_load(self, a: str, dt: datetime, at: datetime) -> None:
         """Ground truth: the agent's stress load at the start of each workday, written only when it changed."""
         slot = self.stress.get(a)
         if not slot["stressors"] and slot["composite"] is None:
             return
         st = self.stress_state(a, dt)
         if st["load"] != slot["composite"]:
-            self.stress.set_composite(a, st["load"], st["band"], sim_dt=dt)
+            self.stress.set_composite(a, st["load"], st["band"], sim_dt=at)
 
     def _day_end(self, day: int) -> None:
         self._after_hours(day)
@@ -582,7 +582,7 @@ class Run:
     # ---- tick ----------------------------------------------------------------------------------------
     def _tick(self, day: int, tick: int) -> None:
         t0 = self.slot_dt(day, tick)
-        self._check_starts(t0)
+        self._check_starts(t0, self._midnight(day) if tick == 0 else None)
         base = self.day_date(day)
         midnight = datetime(base.year, base.month, base.day)
         lo = int((t0 - midnight).total_seconds() // 60)
