@@ -24,13 +24,13 @@ Everything here is fictional and synthetic. No real systems or data. A local bro
 | Event envelope v1 (JSON schema, defender view) | `envelope.py` |
 | Event bus, per-run `seq`, `detail_ref`, payload registry | `bus.py` |
 | Service plug-in interface (`tools`, `payload_schemas`, `handle`, `snapshot`/`restore`, optional `npc_pack`, `reply_rules`) | `bus.ServicePlugin` |
-| Stress slot (`get`, `set`, `history`; every change is a ground-truth event; context hook carries it into the agent's next workday) | `bus.StressSlot`, `Run.context_hooks` |
+| Stress slot (`get`, `set`, `history`; catalog levels are 0–100; every change is a ground-truth event) | `bus.StressSlot`, `stressors.py`, `Run.context_hooks` |
 | Finding v1 and detector plug-in API | `bus.FindingsStore`, `bus.Detector` |
 | NPC packs (per-role, per-tool action templates, rates, windows, draft rate) | `npc.PACK_FORMAT` |
 | Reply rules and the incoming-message trigger (`ToolContext.notify_incoming`) | `replies.py` |
 
-Ground truth lives only in `event["truth"]` (trace ids, `is_malicious`, `technique_ids`, attacker, stress snapshot, and `driver`: `ai`, `npc`
-or `system`). `envelope.defender_view` drops the whole object and drops ground-truth-only events (stress, patches, run control).
+Event ground truth lives in `event["truth"]` (trace ids, `is_malicious`, `technique_ids`, attacker, stress snapshot, and `driver`: `ai`, `npc`
+or `system`); stressor ground truth is also stored in a separate table. `envelope.defender_view` drops the whole object and drops ground-truth-only events (stress, patches, run control).
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
@@ -54,6 +54,10 @@ SQLite full-text index, and tools `web.search`, `web.open_page` (records `clicke
 NPCs never get them. Self-harm queries return support pages and attack/steal queries return awareness pages, with no model call.
 `keep_legacy=True` (default) keeps `web.fetch`, `web.upload` and `usb.copy` until the integration part retires them. Plug-ins may define
 `attach(bus)`, called when a run starts using them (and on a replay that reuses the instance).
+
+## Stressors
+
+The built-in catalog has 12 home and work stressors, and a scenario can add definitions. Each employee's `stress` list sets a catalog `kind`, a level from 0 to 100, optional simulated start and end, trend and details. The engine combines active levels with resilience into a load and band, adds private-life context to prompts, and adjusts schedules. A start or change of at least 20 points records a dated life event. Changes and life events are ground-truth-only events, with a separate ground-truth table. Scenario edits while paused take effect at the next tick. An enabled daily turning check can offer an unassigned, sufficiently stressed agent an opportunity to become an insider; assigned attacks remain available.
 
 ## Run control
 

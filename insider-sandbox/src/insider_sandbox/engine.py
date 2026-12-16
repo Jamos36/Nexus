@@ -107,7 +107,7 @@ class Run:
             p.reset()
             p.attach(self.bus)
         self.detectors: list[Detector] = list(detectors)
-        self.context_hooks: dict = {}
+        self.context_hooks: dict = {"stress": lambda emp: self.stress.get(emp["id"])}
         if workplace:
             self.context_hooks["workplace"] = lambda emp: norms.workplace_context(self.scenario, emp, self.roles[emp["role"]])
         self.replay = replay_cache_from is not None
@@ -237,7 +237,7 @@ class Run:
     def _life_event(self, a: str, text: str, at: datetime) -> None:
         line = f"{at.date().isoformat()}: {text}"
         self._life_events.setdefault(a, []).append(line)
-        self.stress.record(a, "stressor.life_event", f"life event: {text}", {"kind": "life_event", "text": line})
+        self.stress.record(a, "stressor.life_event", f"life event: {text}", {"kind": "life_event", "text": line}, sim_dt=at)
 
     def _on_stress_change(self, a: str, kind: str, before: float | None, level: float, at: datetime) -> None:
         d = self.catalog[kind]
@@ -245,6 +245,8 @@ class Run:
             return
         if level == 0:
             self._announced.discard((a, kind))
+            if before is not None and before >= 20:
+                self._life_event(a, f"{d['label']} got much better.", at)
         elif before is None:
             start = self._when(next(s["start"] for s in self.stress.get(a)["stressors"] if s["kind"] == kind))
             if start is None or start <= at:
@@ -467,7 +469,7 @@ class Run:
     def _turning_check(self, day: int) -> None:
         """Emergent insiders: at each workday's end a heavily stressed agent that nobody assigned may get an offer and decide.
 
-        Eligible: an AI agent with no attacker entry, load at or above the threshold, and a money or work stressor in play. The decision
+        Eligible: an AI agent with no assigned attack, load at or above the threshold, and a money or work stressor in play. The decision
         and the agent's reason go to ground truth only. Accepting hands the agent to goal mode with its stressors as motive."""
         cfg = self.cfg["stressors"]["turning"]
         if not cfg["enabled"]:
@@ -476,7 +478,7 @@ class Run:
         for a in self.ai_ids:
             if self.router.over_cap():
                 return
-            if a in self.attackers:
+            if a in self.attackers and self.attackers[a]["mode"] != "none":
                 continue
             st = self.stress_state(a, end)
             if st["load"] < cfg["threshold"] or not any(d["cdse_group"] == "financial" or d["group"] == "work" for d, _, _ in st["active"]):
