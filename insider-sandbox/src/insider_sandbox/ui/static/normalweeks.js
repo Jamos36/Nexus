@@ -8,7 +8,7 @@ const cell = (control) => h("td", null, control);
 
 function rows(cols, list, makeRow, onAdd, addLabel) {
   return h("div", null,
-    h("table", null, h("thead", null, h("tr", null, cols.map((c) => h("th", null, c)), h("th"))), h("tbody", null, list.map(makeRow))),
+    h("div", { class: "nw-scroll" }, h("table", { class: "nw-table" }, h("thead", null, h("tr", null, cols.map((c) => h("th", null, c)), h("th"))), h("tbody", null, list.map(makeRow)))),
     h("button", { class: "small", onclick: onAdd }, addLabel));
 }
 
