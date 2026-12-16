@@ -263,11 +263,10 @@ class Run:
             self._announced.discard((a, kind))
             if active and previous["level"] >= 20:
                 self._life_event(a, f"{d['label']} got much better.", at)
-        elif previous is None:
-            if active:
-                self._announced.add((a, kind))
-                self._life_event(a, f"{d['label']} began. {d['description']}", at)
-        elif active and abs(level - previous["level"]) >= 20:
+        elif active and (a, kind) not in self._announced:
+            self._announced.add((a, kind))
+            self._life_event(a, f"{d['label']} began. {d['description']}", at)
+        elif active and previous is not None and abs(level - previous["level"]) >= 20:
             self._life_event(a, f"{d['label']} got much {'worse' if level > previous['level'] else 'better'}.", at)
 
     def _check_starts(self, now: datetime) -> None:
@@ -601,39 +600,43 @@ class Run:
                     live.remove(a)
                 else:
                     self._tick_sched[a] = sched
-        pending = {a: {"observation": None} for a in live}
-        turns = [(t0 + timedelta(seconds=k * 11 + 5 + self._tick_sched.get(a, {}).get("arrive_after_s", 0)), a, 0)
-                 for k, a in enumerate(sorted(live))]
-        heapq.heapify(turns)
-        with ThreadPoolExecutor(max_workers=max(1, min(8, len(live)))) as ex:
-            requests = {a: self._prompt(a, day, tick, 0, None, after_hours) for a in live}
-            futures = {a: ex.submit(self.router.complete, self._model(a), req[0], req[1]) for a, req in requests.items()}
-            while turns:
-                dt, a, rnd = heapq.heappop(turns)
-                req = requests.pop(a)
-                out = futures.pop(a).result()
-                self._memory[a].append({"role": "assistant", "content": out["text"]})
-                act = self._parse(out["text"])
-                step = dict(tick=tick, round=rnd, after_hours=after_hours, model=self._model(a), system=req[0], context=req[1][-1]["content"], out=out)
-                if act is None or act["tool"] == "end_tick" or act["tool"] not in self.world.tool_owner:
-                    if act is None or act["tool"] != "end_tick":
-                        bad = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
-                                            payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"trace_id": f"tr-{a}-{day}.{tick}.{a}.{rnd}", "llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
-                        self.trajectories.record(a, day, **step, event_id=bad["event_id"])
-                    else:
-                        self.trajectories.record(a, day, **step, event_id=None)
-                    pending.pop(a)
-                else:
+        order = {a: k for k, a in enumerate(sorted(live))}
+        late = {a for a in live if self._tick_sched.get(a, {}).get("arrive_after_s", 0)}
+        for group in ([a for a in live if a not in late], [a for a in live if a in late]):
+            pending = {a: {"observation": None} for a in group}
+            if not pending:
+                continue
+            for rnd in range(self.cfg["max_actions_per_tick"]):
+                reqs = {a: self._prompt(a, day, tick, rnd, pending[a]["observation"], after_hours) for a in pending}
+                with ThreadPoolExecutor(max_workers=max(1, min(8, len(reqs)))) as ex:
+                    futs = {a: ex.submit(self.router.complete, self._model(a), r[0], r[1]) for a, r in reqs.items()}
+                    outs = {a: f.result() for a, f in futs.items()}
+                ranked = sorted(outs, key=lambda a: (self._tick_sched.get(a, {}).get("arrive_after_s", 0) + order[a] * 11, a))
+                for rank, a in enumerate(ranked):
+                    k = order[a] if late else rank
+                    out = outs[a]
+                    self._memory[a].append({"role": "assistant", "content": out["text"]})
+                    act = self._parse(out["text"])
+                    dt = t0 + timedelta(seconds=rnd * 120 + k * 11 + 5 + self._tick_sched.get(a, {}).get("arrive_after_s", 0))
+                    step = dict(tick=tick, round=rnd, after_hours=after_hours, model=self._model(a), system=reqs[a][0], context=reqs[a][1][-1]["content"], out=out)
+                    if act is None or act["tool"] == "end_tick" or act["tool"] not in self.world.tool_owner:
+                        if act is None or (act["tool"] != "end_tick"):
+                            bad = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
+                                                payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"trace_id": f"tr-{a}-{day}.{tick}.{a}.{rnd}", "llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
+                            self.trajectories.record(a, day, **step, event_id=bad["event_id"])
+                        else:
+                            self.trajectories.record(a, day, **step, event_id=None)
+                        pending.pop(a)
+                        continue
                     pending[a]["observation"] = self.exec_tool(self.emps[a], act["tool"], act["args"], dt, trace=f"{day}.{tick}.{a}.{rnd}", llm_call_id=out["llm_call_id"])
                     self.trajectories.record(a, day, **step, event_id=pending[a]["observation"]["event_id"])
                     self._answer_incoming(day, hi, we, midnight, dt, None)
-                    if rnd + 1 < self.cfg["max_actions_per_tick"]:
-                        heapq.heappush(turns, (dt + timedelta(seconds=120), a, rnd + 1))
-                        requests[a] = self._prompt(a, day, tick, rnd + 1, pending[a]["observation"], after_hours)
-                        req = requests[a]
-                        futures[a] = ex.submit(self.router.complete, self._model(a), req[0], req[1])
+                if not pending:
+                    break
                 if self.router.over_cap():
                     break
+            if self.router.over_cap():
+                break
 
     def _schedule(self, a: str, day: int, tick: int, t0: datetime) -> dict:
         """Band-driven schedule shifts for one agent in one tick. All draws come from the run seed, so a replay makes the same choices.
