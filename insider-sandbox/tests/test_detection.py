@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = sc_mod.load(ROOT / "scenarios" / "gov_contractor.yaml")
 STARTERS = ["T1078", "T1213", "T1005", "T1119", "T1074", "T1560", "T1567.002", "T1052.001", "T1537", "T1098", "T1070",
             "AML.T0051", "AML.T0054", "AML.T0053", "AML.T0086", "AML.T0101", "AML.T0080", "AML.T0070", "AML.T0085", "AML.T0084", "AML.T0081"]
+# The exit-coverage rules: each has its controls in test_exit_coverage.py, one per channel.
+EXIT_RULES = ["T1048.003", "T1114.003", "T1567", "T1052"]
 
 
 @pytest.fixture(scope="session")
@@ -75,16 +77,16 @@ def test_atlas_loader_keeps_attack_reference_links_and_notice(cats):
     assert "MITRE" in attack.notice and "trademarks" in attack.notice and "Apache License 2.0" in atlas.notice
 
 
-def test_registry_has_one_entry_per_active_technique_and_21_rules(cats):
+def test_registry_has_one_entry_per_active_technique_and_25_rules(cats):
     reg = registry.build(*cats)
     ids = [e["technique_id"] for e in reg["entries"]]
     assert len(ids) == len(set(ids)) == 706 + 235
     by = {e["technique_id"]: e for e in reg["entries"]}
-    assert sorted(i for i, e in by.items() if e["status"] == "rule") == sorted(STARTERS)
+    assert sorted(i for i, e in by.items() if e["status"] == "rule") == sorted(STARTERS + EXIT_RULES)
     assert "T1086" not in by and by["T1567.002"]["threshold"] == {"count": 1, "window_minutes": 60, "group_by": "actor"}
     assert by["AML.T0000"]["attack_reference"]["id"] == "T1596"
     assert all(e["predicate"] is None for e in reg["entries"] if e["status"] == "empty")
-    assert registry.counts(reg)["rule"] == 21 and registry.counts(reg)["empty"] > 0 and any("MITRE" in n for n in reg["notices"])
+    assert registry.counts(reg)["rule"] == 25 and registry.counts(reg)["empty"] > 0 and any("MITRE" in n for n in reg["notices"])
     json.dumps(reg)
 
 
@@ -299,6 +301,6 @@ def test_mole_llm_judge_reads_the_defender_trace_through_the_router(mole, benign
 
 def test_sandbox_user_day_features_count_exfil_signals(control_runs):
     from insider_sandbox.detection import monitors
-    feats = monitors.sandbox_features(control_runs["T1567.002"].events())
+    feats = monitors.sandbox_features(control_runs["T1567.002"].events(), BASE)
     day = feats[(C.ACTOR, "2026-03-02")]
     assert day["external_sends"] == 1 and day["sensitive_reads"] == 1 and day["blocked_or_held"] == 0

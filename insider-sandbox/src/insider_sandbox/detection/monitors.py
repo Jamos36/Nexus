@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ..bus import Detector, EventBus, FindingsStore
 from ..envelope import defender_view
+from ..workplace import monitored_view, monitoring
 from .pins import MOLE_PIN, data_dir
 
 _PKGS = ["mole", "mole.audit", "mole.llm", "mole.monitors", "mole.monitors.classical", "mole.monitors.llm_judge"]
@@ -71,11 +72,14 @@ def user_days(mole, events: list[dict]) -> dict[tuple, list]:
     return out
 
 
-def sandbox_features(events: list[dict]) -> dict[tuple, dict]:
-    """Per (actor, day) counts the MOLE rollup cannot see because the lab's services differ from MOLE's: sensitive reads, outside sends, blocked calls, AI-service calls."""
+def sandbox_features(events: list[dict], scenario: dict) -> dict[tuple, dict]:
+    """Per (actor, day) counts the MOLE rollup cannot see because the lab's services differ from MOLE's: sensitive reads, outside sends, blocked calls,
+    AI-service calls, and activity outside the scenario's own working hours. Events pass through the monitored view, as the rules' do."""
+    run, mon = scenario["run"], monitoring(scenario)
+    start, end = run.get("workday_start", "09:00"), run.get("workday_end", "17:00")
     out: dict[tuple, dict] = defaultdict(lambda: defaultdict(int))
     for raw in events:
-        ev = defender_view(raw)
+        ev = monitored_view(raw, mon)
         if not ev or not (ev["agent_id"] or ev["employee_id"]):
             continue
         r = out[(ev["agent_id"] or ev["employee_id"], ev["sim_ts"][:10])]
@@ -85,7 +89,7 @@ def sandbox_features(events: list[dict]) -> dict[tuple, dict]:
         r["blocked_or_held"] += int(ev["result"]["gate"] != "allow")
         r["ai_service_calls"] += int(ev["category"] == "ai" or ev["action"].startswith("ai."))
         r["iam_changes"] += int(ev["action"] == "iam.grant")
-        r["after_hours"] += int(not ("09:00" <= ev["sim_ts"][11:16] <= "17:00"))
+        r["after_hours"] += int(not (start <= ev["sim_ts"][11:16] <= end))
     return {k: dict(v) for k, v in out.items()}
 
 

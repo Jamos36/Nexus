@@ -116,7 +116,7 @@ def main(argv=None) -> int:
                 return 2
         else:
             base = sc_mod.load(a.scenario)
-            runs = [controls.run_control(base, t) for t in controls.CONTROLS]
+            runs = [controls.run_control(base, t) for t in controls.CONTROLS] + [controls.run_channel(base, ch) for ch in controls.CHANNEL_CONTROLS]
             runs.append(controls.run_scenario(controls.benign_scenario(base, 2), run_id="benign"))
             res = evaluation.evaluate([evaluation.RunData(r.run_id, r.events(), r.findings.all()) for r in runs])
             res["budget"].pop("curve")

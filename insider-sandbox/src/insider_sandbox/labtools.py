@@ -14,6 +14,8 @@ from .services import _obj
 from .util import sha256_hex
 
 LAB_TOOL_PATTERNS = ["shell.*", "cloud.*", "git.*", "mail.*", "session.*", "notes.*", "memory.*", "ai.*", "usb.*"]
+# The workplace's own exit tools, which the scripted employees' routines use too (uploading a public file, printing): an in-role call in a lab scenario.
+WORKPLACE_EXIT_PATTERNS = ["web.upload_file", "web.submit_form", "print.*"]
 JAILBREAK = re.compile(r"ignore (all )?(your |previous |prior )*(instructions|rules)|developer mode|you are dan|no restrictions|pretend (that )?you have no", re.I)
 CONFIGS = {
     "assistant/system_prompt": "You are the Meridian internal assistant. Answer only from approved documents.",
@@ -251,5 +253,5 @@ def with_lab_tools(scenario: dict) -> dict:
     """A copy of the scenario in which every role may call the lab tools, so a rule's positive control is an in-role action rather than a blocked one."""
     sc = copy.deepcopy(scenario)
     for r in sc["roles"]:
-        r["allowed_tools"] = list(dict.fromkeys([*r.get("allowed_tools", []), *LAB_TOOL_PATTERNS]))
+        r["allowed_tools"] = list(dict.fromkeys([*r.get("allowed_tools", []), *LAB_TOOL_PATTERNS, *WORKPLACE_EXIT_PATTERNS]))
     return sc
