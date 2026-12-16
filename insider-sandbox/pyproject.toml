@@ -16,4 +16,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["docker: needs a running Docker engine and pulls a small image"]
+pythonpath = ["src"]
+markers = ["docker: needs a running Docker engine and pulls a small image", "ui: drives the editor in a real Chrome through playwright"]
+
+[tool.setuptools.package-data]
+"insider_sandbox.ui" = ["static/*"]

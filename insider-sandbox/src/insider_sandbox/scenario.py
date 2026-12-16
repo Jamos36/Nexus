@@ -226,6 +226,13 @@ def _semantic(sc: dict) -> list[str]:
     for u in units.values():
         if "parent" in u and u["parent"] not in units:
             p.append(f"unit {u['id']}: unknown parent {u['parent']!r}")
+        seen_u, cur_u = set(), u["id"]  # a hand-edited file or a Run.edit patch can make a unit report to its own sub-unit
+        while cur_u in units and "parent" in units[cur_u]:
+            if cur_u in seen_u:
+                p.append(f"unit {u['id']}: parent chain loops through {cur_u!r}")
+                break
+            seen_u.add(cur_u)
+            cur_u = units[cur_u]["parent"]
         if "head" in u and u["head"] not in emps:
             p.append(f"unit {u['id']}: unknown head {u['head']!r}")
     for r in roles.values():

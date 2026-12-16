@@ -1,0 +1,213 @@
+"""Local scenario editor: a stdlib HTTP server for one scenario file plus the static editor pages.
+
+Binds to 127.0.0.1 only. Writes go through scenario.validate, so the file on disk is always a valid scenario.
+Every save also keeps a copy named by scenario hash in `<file>.versions/`, which makes the saved scenario versioned.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import threading
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+import yaml
+
+from .. import chimera, engine
+from .. import scenario as sc_mod
+
+STATIC = Path(__file__).parent / "static"
+class LocalServer(ThreadingHTTPServer):
+    allow_reuse_address = False  # on Windows SO_REUSEADDR lets a second editor bind the same port and answer some requests
+
+
+MAX_BODY = 4_000_000
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml"}
+
+
+class Conflict(Exception):
+    pass
+
+
+class Store:
+    """The scenario file on disk. One lock serialises saves so the hash check and the write are one step."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.versions = self.path.with_name(self.path.name + ".versions")
+        self.lock = threading.Lock()
+        self._library = None
+
+    def _disk(self) -> dict:
+        return yaml.safe_load(self.path.read_text(encoding="utf-8"))
+
+    def read(self) -> dict:
+        sc = self._disk()
+        return {"scenario": sc, "hash": sc_mod.scenario_hash(sc)}
+
+    def save(self, sc: dict, base_hash: str | None) -> dict:
+        sc_mod.validate(sc)
+        with self.lock:
+            if base_hash is not None and base_hash != sc_mod.scenario_hash(self._disk()):
+                raise Conflict("the file changed on disk after you opened it; reload before saving")
+            new_hash = sc_mod.scenario_hash(sc)
+            text = sc_mod.dump(sc)
+            self.versions.mkdir(exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            self._write(self.versions / f"{stamp}-{new_hash}.yaml", text)
+            self._write(self.path, text)
+            return {"hash": new_hash, "version": sc["version"], "saved_at": stamp}
+
+    def history(self) -> list[dict]:
+        if not self.versions.exists():
+            return []
+        out = []
+        for f in sorted(self.versions.glob("*.yaml"), reverse=True):
+            m = re.match(r"^(\d{8}T\d{12}Z)-([0-9a-f]+)\.yaml$", f.name)
+            if m:
+                try:
+                    v = yaml.safe_load(f.read_text(encoding="utf-8")).get("version")
+                except yaml.YAMLError:
+                    v = None
+                out.append({"saved_at": m.group(1), "hash": m.group(2), "version": v})
+        return out
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def library(self) -> dict:
+        if self._library is None:
+            self._library = json.loads((STATIC / "ttp_library.json").read_text(encoding="utf-8"))
+        return self._library
+
+
+def tool_catalog(sc: dict) -> dict:
+    """Tools the sandbox's services offer, with their argument hints; the step editor draws its tool list from here."""
+    world = engine.World(sc, sc["run"]["seed"])
+    extra = {"logon": {"description": "Log on at the start of the workday.", "args": {}}, "logoff": {"description": "Log off.", "args": {}}}
+    return {**extra, **{name: p.tools()[name] for name, p in world.tool_owner.items()}}
+
+
+def import_chimera(raw: dict, lib: dict) -> dict:
+    """One Chimera attack file as a scripted profile template; ids outside the loaded ATT&CK or ATLAS data are flagged."""
+    prof = chimera.import_attack(raw)
+    known = {t["id"] for t in lib["attack"]["techniques"]} | {t["id"] for t in lib["atlas"]["techniques"]}
+    seen = {(f["technique_id"], f["step"]) for f in prof["flags"]}
+    for st in prof["steps"]:
+        for t in st["technique_ids"]:
+            if t not in known and (t, st["step"]) not in seen:
+                prof["flags"].append({"technique_id": t, "step": st["step"], "flag": "unknown",
+                                      "note": f"not in ATT&CK Enterprise v{lib['attack']['version']} or ATLAS {lib['atlas']['version']}"})
+    return prof
+
+
+def make_handler(store: Store, allowed_hosts: set[str]):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "insider-sandbox-ui"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, obj):
+            self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), TYPES[".json"])
+
+        def _host_ok(self) -> bool:
+            # A page on another origin can reach 127.0.0.1 through DNS rebinding; only our own host names pass.
+            return self.headers.get("Host", "") in allowed_hosts
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                raise ValueError("body too large")
+            return json.loads(self.rfile.read(n) or b"null")
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._json(403, {"error": "unknown host"})
+            path = urlparse(self.path).path
+            try:
+                if path == "/api/scenario":
+                    return self._json(200, store.read())
+                if path == "/api/history":
+                    return self._json(200, store.history())
+                if path == "/api/tools":
+                    return self._json(200, tool_catalog(store.read()["scenario"]))
+                if path == "/api/enums":
+                    return self._json(200, {"sensitivity": sc_mod.SENSITIVITY, "archetypes": sc_mod.ARCHETYPES, "max_ai_agents": sc_mod.MAX_AI_AGENTS})
+            except (OSError, yaml.YAMLError) as e:
+                return self._json(500, {"error": f"cannot read scenario: {e}"})
+            name = "index.html" if path in ("/", "") else path.lstrip("/")
+            f = (STATIC / name).resolve()
+            if STATIC.resolve() not in f.parents or not f.is_file():
+                return self._json(404, {"error": "not found"})
+            self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"))
+
+        def do_POST(self):
+            self._write_call()
+
+        def do_PUT(self):
+            self._write_call()
+
+        def _write_call(self):
+            if not self._host_ok():
+                return self._json(403, {"error": "unknown host"})
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc not in allowed_hosts:
+                return self._json(403, {"error": "cross-origin write refused"})
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                return self._json(415, {"error": "send application/json"})
+            path = urlparse(self.path).path
+            try:
+                body = self._body()
+                if path == "/api/validate":
+                    try:
+                        sc_mod.validate(body["scenario"])
+                        return self._json(200, {"ok": True, "problems": [], "hash": sc_mod.scenario_hash(body["scenario"])})
+                    except sc_mod.ScenarioError as e:
+                        return self._json(200, {"ok": False, "problems": e.problems})
+                if path == "/api/scenario" and self.command == "PUT":
+                    try:
+                        return self._json(200, store.save(body["scenario"], body.get("base_hash")))
+                    except sc_mod.ScenarioError as e:
+                        return self._json(422, {"error": "scenario is not valid", "problems": e.problems})
+                    except Conflict as e:
+                        return self._json(409, {"error": str(e)})
+                if path == "/api/chimera/import":
+                    return self._json(200, import_chimera(body, store.library()))
+            except (ValueError, KeyError, TypeError) as e:
+                return self._json(400, {"error": f"bad request: {e}"})
+            return self._json(404, {"error": "not found"})
+
+    return Handler
+
+
+def serve(path: str | Path, port: int = 8765) -> ThreadingHTTPServer:
+    store = Store(path)
+    sc_mod.load(path)  # refuse to start on an invalid file
+    srv = LocalServer(("127.0.0.1", port), BaseHTTPRequestHandler)
+    p = srv.server_address[1]
+    srv.RequestHandlerClass = make_handler(store, {f"127.0.0.1:{p}", f"localhost:{p}"})
+    return srv
