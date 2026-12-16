@@ -2,8 +2,7 @@
 
 A fork keeps the parent's events, details, patches, trajectories, stress history and cached model replies for that past, restores
 the world, stress and memory summaries from the end-of-day snapshot, and rebuilds the scenario from the parent's patches up to
-that day. Edits made to the fork become its own numbered patches. A fork with no edits asks the models the same questions as the
-parent, so the response cache answers them and it reproduces the parent exactly.
+that day. Edits made to the fork become its own numbered patches. Later actions can diverge even without edits.
 """
 from __future__ import annotations
 
@@ -85,6 +84,7 @@ def fork(source, day: int, fork_id: str, edits: list[dict] | None = None, *, pro
         if p["patch_no"] <= snap["patch_no"]:
             sc = sc_mod.apply_ops(sc, p["ops"])
     run_id = rec.ground_truth()[0]["run_id"]
+    run_kwargs.setdefault("workplace", snap.get("workplace", "legacy" in snap["world"].get("web", {})))
     run = Run(sc, run_dir=run_dir, run_id=run_id, providers=providers, extra_plugins=extra_plugins, detectors=detectors,
               resume={"source": rec.store, "day": day, "fork_id": fork_id}, **run_kwargs)
     run.base_scenario = rec.base_scenario()

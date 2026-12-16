@@ -155,7 +155,7 @@ class WebTools(ServicePlugin):
 
     def snapshot(self):
         return {"gen": self.gen, "history": self.history, "last_search": self.last_search,
-                "legacy": self.legacy.snapshot() if self.legacy else None}
+                "legacy": self.legacy.snapshot() if self.legacy else self._legacy_state}
 
     def restore(self, state):
         self.gen = json.loads(json.dumps(state["gen"]))

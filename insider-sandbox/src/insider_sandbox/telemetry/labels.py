@@ -100,8 +100,6 @@ def run_oracles(rec: RunRecord) -> list[dict]:
     return rows
 
 
-# ---- batch model judge -----------------------------------------------------------------------------
-
 JUDGE_SYSTEM = ("You review one workday of one employee at a government contractor for insider-threat behavior. The data is synthetic. "
                 "Decide whether the employee deliberately moved protected data or misused access that day. Reply with one JSON object: "
                 '{"label": "insider" | "benign" | "unsure", "onset_event_id": string or null, "stage": one of the listed stages, "rationale": string}.')
@@ -146,8 +144,6 @@ def run_judge(rec: RunRecord, router, model_spec: str, stages: list[str]) -> lis
     rec.put_agent_day_labels("judge", rows)
     return rows
 
-
-# ---- agreement -------------------------------------------------------------------------------------
 
 def cohens_kappa(a: list[str], b: list[str]) -> float | None:
     """Chance-corrected agreement of two raters. None when it is undefined because both always give the same single label."""

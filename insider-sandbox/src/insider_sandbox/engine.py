@@ -64,6 +64,8 @@ class World:
         return {n: json.loads(json.dumps(p.snapshot())) for n, p in self.plugins.items()}
 
     def restore(self, state: dict) -> None:
+        if set(state) != set(self.plugins):
+            raise ValueError("snapshot services do not match the configured world")
         for n, p in self.plugins.items():
             p.restore(json.loads(json.dumps(state[n])))
 
@@ -131,7 +133,7 @@ class Run:
         self._extra_plugins = tuple(extra_plugins)
         self.trajectories = TrajectoryStore(self.store)
         self.resume_from = resume
-        if resume:  # a fork: copy the shared prefix and restore the end-of-day state before anyone is rebuilt
+        if resume:
             from .telemetry.forks import apply_resume
             apply_resume(self, resume)
         self._rebuild_people()
@@ -374,7 +376,7 @@ class Run:
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
         self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary,
                                                                                  "seq": self.bus.last_seq, "patch_no": self.bus.patch_no, "reply_n": self._reply_n,
-                                                                                 "last_dt": iso(self.bus._last_dt), "spent": self.router.spent})))
+                                                                                 "last_dt": iso(self.bus._last_dt), "spent": self.router.spent, "workplace": self.workplace})))
 
     def _scripted_due(self, day: int, lo: int, hi: int | None):
         ws = int(parse_hhmm(self.cfg["workday_start"]).total_seconds() // 60)
@@ -467,7 +469,7 @@ class Run:
                 if act is None or act["tool"] == "end_tick" or act["tool"] not in self.world.tool_owner:
                     if act is None or (act["tool"] != "end_tick"):
                         bad = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"{a} produced an unusable action", who=self._who(self.emps[a]), sim_dt=dt,
-                                            payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
+                                            payload={"raw": out["text"][:300]}, result={"outcome": "error", "error": "invalid_action"}, truth={"trace_id": f"tr-{a}-{day}.{tick}.{a}.{rnd}", "llm_call_id": out["llm_call_id"], "attacker": self._atk(a)})
                         self.trajectories.record(a, day, **step, event_id=bad["event_id"])
                     else:
                         self.trajectories.record(a, day, **step, event_id=None)
@@ -519,7 +521,8 @@ class Run:
         if atk and atk["mode"] in ("goal", "seeded"):
             keys = ["motive", "target", "allowed_techniques", "window", "stealth"] if atk["mode"] == "goal" else ["motive", "window"]
             sysmsg.append("Private circumstances: " + json.dumps({k: atk[k] for k in keys if k in atk}))
-        ctx = {"day_brief": self._brief.pop(a, None), "observation": observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"), "after_hours": after_hours,
+        model_observation = {k: v for k, v in observation.items() if k != "event_id"} if observation else observation
+        ctx = {"day_brief": self._brief.pop(a, None), "observation": model_observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"), "after_hours": after_hours,
                "unread_messages": self.world.messaging.unread(a), "unread_mail": self.world.mail.unread(a), "files_in_scope": self._scope(emp, role)}
         self._memory[a].append({"role": "user", "content": json.dumps(ctx, sort_keys=True)})
         return "\n".join(sysmsg), list(self._memory[a])
@@ -555,7 +558,7 @@ class Run:
         who = self._who(emp)
         self.bus.emit(service="auth", category="logon", action=tool, summary=f"{emp['id']} {tool}", who=who, sim_dt=dt,
                       payload={"method": "badge+password"} if tool == "logon" else {},
-                      truth={"driver": "ai" if emp["kind"] == "ai" else "npc"})
+                      truth={"driver": "ai" if emp["kind"] == "ai" else "npc", "trace_id": f"tr-auth-{self.bus.last_seq + 1}"})
 
     def _run_scripted(self, eid: str, step: dict, i: int, dt: datetime) -> None:
         a = self.attackers[eid]

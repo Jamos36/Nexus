@@ -11,6 +11,7 @@ from .trajectories import TrajectoryStore
 
 _DDL = """
 create table if not exists event_labels(event_id text primary key, json text);
+create table if not exists event_label_evidence(event_id text, ordinal integer, json text, primary key(event_id, ordinal));
 create table if not exists agent_day_labels(agent_id text, day integer, source text, json text, primary key(agent_id, day, source));
 """
 
@@ -35,7 +36,6 @@ class RunRecord:
             return cls(Store(str(p / "run.db" if p.is_dir() else p)))
         return cls(src.store)  # a Run
 
-    # ---- layers ---------------------------------------------------------------------------------
     def ground_truth(self) -> list[dict]:
         """Layer 1: every event with its truth object. Cached until new events arrive."""
         n = self.store.rows("select count(*) from events")[0][0]
@@ -51,7 +51,6 @@ class RunRecord:
     def detail(self, ev: dict) -> dict:
         return json.loads(self.store.rows("select json from details where ref=?", (ev["detail_ref"],))[0][0])
 
-    # ---- run facts ------------------------------------------------------------------------------
     def base_scenario(self) -> dict:
         start = next(e for e in self.ground_truth() if e["action"] == "run_start")
         return self.detail(start)["scenario"]
@@ -87,13 +86,23 @@ class RunRecord:
                 state = e["truth"]["stress"] or state
         return state
 
-    # ---- labels ---------------------------------------------------------------------------------
     def put_event_labels(self, labels: list[dict]) -> None:
+        rank = {"harm": 0, "attempt": 1, "signal": 2}
+        best = {}
         with self.store.lock:
             self.store.db.execute("delete from event_labels")
-            for l in labels:
-                self.store.db.execute("insert or replace into event_labels values(?,?)", (l["event_id"], json.dumps(l)))
+            self.store.db.execute("delete from event_label_evidence")
+            for ordinal, label in enumerate(labels):
+                event_id = label["event_id"]
+                self.store.db.execute("insert into event_label_evidence values(?,?,?)", (event_id, ordinal, json.dumps(label)))
+                if event_id not in best or rank[label["kind"]] < rank[best[event_id]["kind"]]:
+                    best[event_id] = label
+            for event_id, label in best.items():
+                self.store.db.execute("insert into event_labels values(?,?)", (event_id, json.dumps(label)))
             self.store.db.commit()
+
+    def event_label_evidence(self, event_id: str) -> list[dict]:
+        return [json.loads(r[0]) for r in self.store.rows("select json from event_label_evidence where event_id=? order by ordinal", (event_id,))]
 
     def event_labels(self) -> dict[str, dict]:
         return {r[0]: json.loads(r[1]) for r in self.store.rows("select event_id, json from event_labels")}

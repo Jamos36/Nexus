@@ -146,13 +146,17 @@ python -m insider_sandbox pilot scenarios/gov_contractor.yaml   # 2 workdays, 3 
 `pilot.py` derives that world from the example scenario and answers the plan's 12 done checks (`pilot.done_checks`); `tests/test_workday_integration.py` owns them.
 Mail payloads now follow the workplace contract (body, label, `external_recipients`; sent/blocked outcome and outside kinds sit in the event detail).
 
+## Telemetry
+
+After a run, use `RunRecord.of(run)` from `insider_sandbox.telemetry.record` to read ground truth, the defender view and trajectories. `labels.run_oracles(record)` writes state-based labels; `record.event_label_evidence(event_id)` returns all oracle evidence for an event. `stages.stage_rows(record, labels)` derives daily Critical Path stages. `survival.observations` and `survival.survival_tables` summarize time to a stage. `probes.run_probes(record, run)` checks the recorded stream, and `forks.fork(run, day, fork_id)` restores a saved workday into a new run. Supply the same custom plug-ins to a fork; mismatched service sets are rejected. Trajectories and labels contain ground truth and must not be shared as defender logs.
+
 ## Known limits
 
 - Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for the core's meetings and work requests.
 - `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
 - Mobile-technique flagging uses a provisional id table (T1626-T1646) until the pinned ATT&CK loader lands in the detection part.
-- `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029`, labels, forks and snapshots restore into
-  forks belong to later parts (snapshots are stored per day and `World.restore` works).
+- `AML.M0026` (tool allowlist) is on or off per scenario; `M1057` and `M1034` toggles exist. `AML.M0029` belongs to a later part.
+- Telemetry provides ground-truth and defender views, per-day snapshots, trajectories, oracle labels, Critical Path stages, probes and survival tables. A fork restores a snapshot and copies its past. The offline example's unedited core fork reproduces its later action stream; other configurations have not been established to do so. The judge requires a separately configured model and human review.
 
 ## Print service (`print_service.py`)
 
