@@ -80,7 +80,7 @@ td { padding: 3px 4px; vertical-align: top; }
 .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
 .tabs button[aria-pressed="true"] { background: var(--accent-dim); border-color: var(--accent); }
 .ttp-list { max-height: 55vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
-.ttp-item { display: grid; grid-template-columns: 82px 1fr auto; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--line); align-items: start; }
+.ttp-item { display: grid; grid-template-columns: 112px 1fr auto; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--line); align-items: start; }
 .ttp-item.sub { padding-left: 24px; }
 .ttp-item .id { font-family: var(--font-mono); color: var(--accent); }
 .ttp-item .desc { color: var(--muted); font-size: 11.5px; }

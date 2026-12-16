@@ -118,6 +118,13 @@ def test_ttp_search_finds_atlas_prompt_injection_and_allows_it_for_an_attacker(a
     page.click("button[data-fw=atlas]")
     page.fill("#ttp-search", "prompt injection")
     page.wait_for_selector("[data-add='AML.T0051']")
+    assert "null" not in page.inner_text("#ttp-results")
+    # A 13-character sub-technique id must fit its column instead of running into the name beside it.
+    page.fill("#ttp-search", "AML.T0051.000")
+    page.wait_for_selector("[data-add='AML.T0051.000']")
+    assert page.evaluate("() => { const e = document.querySelector('#ttp-results .id'); return e.scrollWidth <= e.clientWidth; }")
+    page.fill("#ttp-search", "prompt injection")
+    page.wait_for_selector("[data-add='AML.T0051']")
     page.click("[data-add='AML.T0051']")
     assert page.locator("#allowed-list [data-technique='AML.T0051']").count() == 1
     save(page)

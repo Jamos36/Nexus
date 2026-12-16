@@ -31,12 +31,12 @@ export function picker({ onPick, pickLabel = "Add", fw0 = "attack", max = 60 }) 
     const lib = S.lib[st.fw];
     const tactics = Object.fromEntries(lib.tactics.map((t) => [t.id, t.name]));
     const hits = search(st.q, st.fw, st.tactic);
-    results.replaceChildren(...hits.slice(0, max).map((t) => h("div", { class: "ttp-item" + (t.parent ? " sub" : "") },
+    results.replaceChildren(...[...hits.slice(0, max).map((t) => h("div", { class: "ttp-item" + (t.parent ? " sub" : "") },
       h("span", { class: "id" }, t.id),
       h("div", null, h("strong", null, t.name), " ", h("span", { class: "tac" }, t.tactics.map((x) => tactics[x] || x).join(" · ")), h("div", { class: "desc" }, t.desc)),
       onPick ? h("button", { class: "small", "data-add": t.id, onclick: () => onPick(t.id) }, pickLabel) : null)),
       hits.length > max ? h("div", { class: "ttp-item muted" }, `Showing ${max} of ${hits.length}. Narrow the search.`) : null,
-      hits.length === 0 ? h("div", { class: "ttp-item muted" }, "No technique matches.") : null);
+      hits.length === 0 ? h("div", { class: "ttp-item muted" }, "No technique matches.") : null].filter(Boolean));
     count.textContent = `${hits.length} of ${lib.techniques.length}`;
   };
   const tabs = h("div", { class: "tabs" }, ["attack", "atlas"].map((fw) => h("button", { "aria-pressed": String(fw === st.fw), "data-fw": fw, onclick: (e) => {
@@ -59,9 +59,9 @@ export function render(root) {
   const allowed = h("div", { id: "allowed-list" });
   const paint = () => allowed.replaceChildren(...(cur.allowed_techniques || []).map((id) => chip(id, () => { cur.allowed_techniques = cur.allowed_techniques.filter((x) => x !== id); if (!cur.allowed_techniques.length) delete cur.allowed_techniques; touch(); paint(); })));
   if (cur) paint();
-  root.append(h("h2", null, "TTP library ", mark(publicMarking())),
+  root.append(...[h("h2", null, "TTP library ", mark(publicMarking())),
     h("p", { class: "note" }, `MITRE ATT&CK Enterprise ${S.lib.attack.version} and MITRE ATLAS ${S.lib.atlas.version}. ${S.lib.notice}`),
     cur ? h("p", { class: "note" }, "Allow puts a technique on the allowed list of ", h("strong", null, name(cur.employee)), "'s attacker profile (goal-driven profiles plan within it).") : h("p", { class: "note" }, "Create an attacker profile to allow techniques for it."),
     picker({ pickLabel: "Allow", onPick: cur ? (id) => { const a = (cur.allowed_techniques ??= []); if (!a.includes(id)) a.push(id); touch(); paint(); } : null }),
-    cur ? h("div", { class: "panel", style: "margin-top:10px" }, h("span", { class: "lab" }, "Allowed for " + name(cur.employee)), allowed) : null);
+    cur ? h("div", { class: "panel", style: "margin-top:10px" }, h("span", { class: "lab" }, "Allowed for " + name(cur.employee)), allowed) : null].filter(Boolean));
 }
