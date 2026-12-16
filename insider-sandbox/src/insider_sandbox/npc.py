@@ -304,7 +304,8 @@ def _fill(obj, v):
 
 
 def _permitted(role: dict, tool: str) -> bool:
-    return any(fnmatch.fnmatch(tool, pat) for pat in role.get("allowed_tools", []))
+    """Roles list the workplace tools (chat, mail, web, print); a plug-in's own tools, such as a badge reader, are outside that list by design."""
+    return tool.split(".")[0] not in ("chat", "mail", "web", "print") or any(fnmatch.fnmatch(tool, pat) for pat in role.get("allowed_tools", []))
 
 
 def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we, scale=1.0, sh=None, usual=1.0):

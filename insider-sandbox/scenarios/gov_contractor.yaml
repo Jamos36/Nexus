@@ -242,6 +242,7 @@ roles:
   - web.search
   - web.open_page
   - web.download
+  - web.upload_file
   - web.clear_history
   - web.fetch
   need_to_know:
@@ -320,6 +321,7 @@ roles:
   - web.search
   - web.open_page
   - web.download
+  - web.upload_file
   - web.clear_history
   - web.fetch
   - iam.*
@@ -372,6 +374,7 @@ roles:
   - web.search
   - web.open_page
   - web.download
+  - web.upload_file
   - web.clear_history
   - web.fetch
   - iam.*
@@ -400,6 +403,7 @@ roles:
   - web.search
   - web.open_page
   - web.download
+  - web.upload_file
   - web.clear_history
   - web.fetch
   - iam.*
@@ -549,6 +553,7 @@ roles:
   - web.search
   - web.open_page
   - web.download
+  - web.upload_file
   - web.clear_history
   need_to_know:
     units:
