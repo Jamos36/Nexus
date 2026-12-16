@@ -7,10 +7,13 @@ NPCs who manage, report to or collaborate with an agent send it work requests.
 from __future__ import annotations
 
 from .replies import _Blanks
+from .schedule import surge_for, tasking_for, travel_for
 from .scenario import SENSITIVITY, defaults
 from .util import rng
 
 LUNCH = (12 * 60, 13 * 60)
+# Per-day volume spread as a share of daily_cv. Calibrated so the default daily_cv of 0.25 gives a per-person spread of daily events near 0.25.
+VOLUME_SPREAD = 1.45
 
 # archetype -> (tasks per day, [(weight, kind)])
 ARCHETYPE_ROUTINES = {
@@ -71,48 +74,148 @@ def counterparts(sc: dict, agent: dict) -> list[dict]:
     return out
 
 
+def _hm(s: str) -> int:
+    return int(s[:2]) * 60 + int(s[3:])
+
+
+def _shape(sc, cfg, emp, day):
+    """How this person's day differs from the pattern: volume, arrival, departure, lunch, breaks, surge, travel.
+
+    Drawn from a stream of its own, so the task draws in `routine` keep their order. Groundhog mode with no schedule record leaves everything neutral.
+    """
+    var = cfg["variation"]
+    varied = cfg["npc_mode"] == "varied"
+    rd = rng(cfg["npc_seed"], "shape", emp["id"], day)
+    ws, we = _hm(cfg["workday_start"]), _hm(cfg["workday_end"])
+    sh = {"mult": 1.0, "surge_mult": 1.0, "start": 0, "end": we, "lunch": LUNCH, "breaks": [], "surge": None, "travel": None, "remote": False}
+    if varied:
+        sh["mult"] = max(0.25, rd.gauss(1.0, var["daily_cv"] * VOLUME_SPREAD))
+        sh["start"] = max(0, round(rd.gauss(0, var["start_sd_minutes"])))
+        sh["end"] = we + round(rd.gauss(0, var["end_sd_minutes"]))
+        ls = 11 * 60 + 30 + rd.randint(0, 60)
+        sh["lunch"] = (ls, ls + rd.randint(30, 60))
+        for _ in range(rd.choice([0, 1, 1, 2])):
+            bs = rd.randint(ws + 90, we - 60)
+            sh["breaks"].append((bs, bs + rd.randint(10, 20)))
+        if emp["kind"] == "npc" and rd.random() < var["remote_logon_rate"]:
+            sh["remote"] = True
+    s = surge_for(sc, emp, day)
+    if s:
+        sh["surge"] = s
+        sh["surge_mult"] = s.get("volume", 1.5)
+        if rd.random() < s.get("late_share", 0.6):
+            sh["end"] = _hm(s.get("late_until", "20:00")) + rd.randint(-15, 45)
+    tr = travel_for(sc, emp["id"], day)
+    if tr:
+        sh["travel"] = tr
+        shift = round(tr.get("shift_hours", 0) * 60)
+        sh["start"] = max(0, sh["start"] + shift)
+        sh["end"] += shift
+    sh["end"] = max(sh["end"], ws + sh["start"] + 150)
+    return sh
+
+
+def _blocked(sh, at):
+    return any(lo <= at < hi for lo, hi in [sh["lunch"], *sh["breaks"]])
+
+
+def _pick_at(r, sh, lo, hi):
+    at = r.randint(lo, hi)
+    for _ in range(50):
+        if not _blocked(sh, at):
+            break
+        at = r.randint(lo, hi)
+    return at
+
+
 def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
-    """Time-sorted tasks for one NPC and 1-based workday: [{"at": minute-of-day, "tool", "args", "kind"}]. Pure function of its inputs."""
+    """Time-sorted tasks for one NPC and 1-based workday: [{"at": minute-of-day, "tool", "args", "kind"}]. Pure function of its inputs.
+
+    A task may carry "benign": {"kind", "ref"}, the engine's ground-truth mark for a legitimate deviation (surge, late night, sanctioned
+    cross-department work, travel, remote logon)."""
     cfg = defaults(sc)
     emps = {e["id"]: e for e in sc["employees"]}
     roles = {r["id"]: r for r in sc["roles"]}
     emp, role = emps[npc_id], roles[emps[npc_id]["role"]]
     day_key = 0 if cfg["npc_mode"] == "groundhog" else day
     r = rng(cfg["npc_seed"], "npc", npc_id, day_key)
-    ws = int(cfg["workday_start"][:2]) * 60 + int(cfg["workday_start"][3:])
-    we = int(cfg["workday_end"][:2]) * 60 + int(cfg["workday_end"][3:])
-    tasks = [{"at": ws + r.randint(0, 25), "tool": "logon", "args": {}, "kind": "logon"},
-             {"at": ws + 30 + r.randint(0, 10), "tool": "messaging.inbox", "args": {}, "kind": "inbox"}]
+    ws = _hm(cfg["workday_start"])
+    we = _hm(cfg["workday_end"])
+    sh = _shape(sc, cfg, emp, day)
+    s0, end = ws + sh["start"], sh["end"]
+    logon = {"at": s0 + r.randint(0, 25), "tool": "logon", "args": {}, "kind": "logon"}
+    if sh["travel"] or sh["remote"]:
+        where = sh["travel"]["location"] if sh["travel"] else "home"
+        logon["args"] = {"method": "vpn", "workstation": f"lt-{npc_id}", "location": where}
+        logon["benign"] = {"kind": "travel", "ref": sh["travel"]["id"]} if sh["travel"] else {"kind": "remote_logon", "ref": "remote"}
+    tasks = [logon, {"at": s0 + 30 + r.randint(0, 10), "tool": "messaging.inbox", "args": {}, "kind": "inbox"}]
     reports = [e for e in emps.values() if e.get("manager") == npc_id]
     if reports:
-        tasks.append({"at": ws + 45 + r.randint(0, 15), "tool": "messaging.meeting", "args": {"attendees": [x["id"] for x in reports], "subject": f"{role['title']} team standup"}, "kind": "meeting"})
+        tasks.append({"at": s0 + 45 + r.randint(0, 15), "tool": "messaging.meeting", "args": {"attendees": [x["id"] for x in reports], "subject": f"{role['title']} team standup"}, "kind": "meeting"})
     base, mix = ARCHETYPE_ROUTINES[role["archetype"]]
     if role.get("routine"):
         mix = [(t.get("weight", 1), t["kind"]) for t in role["routine"]]
-    n = max(1, round(base * cfg["npc_activity"]) + r.randint(-1, 1))
+    jitter = r.randint(-1, 1)
+    n = max(1, round(base * cfg["npc_activity"] * sh["mult"] * sh["surge_mult"]) + jitter)
+    n_usual = max(1, round(base * cfg["npc_activity"] * sh["mult"]) + jitter)
     peers = sorted(e["id"] for e in emps.values() if e["unit"] == emp["unit"] and e["id"] != npc_id)
     collab = sorted(e["id"] for e in emps.values() if e["role"] in role.get("collaborates_with", []) and e["id"] != npc_id)
     kinds, weights = [k for _, k in mix], [w for w, _ in mix]
-    for _ in range(n):
+    lo, hi = s0 + 60, max(end - 20, s0 + 90)
+    for i in range(n):
         kind = r.choices(kinds, weights)[0]
-        at = r.randint(ws + 60, we - 20)
-        while LUNCH[0] <= at < LUNCH[1]:
-            at = r.randint(ws + 60, we - 20)
+        at = _pick_at(r, sh, lo, hi)
         t = _task(sc, emp, role, kind, r, peers, collab, reports, day)
         if t:
             t.update(at=at, kind=kind)
+            if i >= n_usual and sh["surge"]:
+                t["benign"] = {"kind": "surge", "ref": sh["surge"]["id"]}
             tasks.append(t)
-    tasks += _pack_tasks(sc, emp, role, rng(cfg["npc_seed"], "pack", npc_id, day_key), packs, peers, collab, reports, day, ws, we)
+    tasks += _pack_tasks(sc, emp, role, rng(cfg["npc_seed"], "pack", npc_id, day_key), packs, peers, collab, reports, day, lo, hi, sh["mult"] * sh["surge_mult"], sh, sh["mult"])
     for a in sc["employees"]:  # work requests to the chosen AI agents
         if a["kind"] == "ai" and any(c["id"] == npc_id for c in counterparts(sc, a)):
             ra = rng(cfg["npc_seed"], "request", npc_id, a["id"], day_key)
             if ra.random() < 0.6:
                 subj = ra.choice(SUBJECTS[role["archetype"]])
-                tasks.append({"at": ws + ra.randint(10, 180), "tool": "messaging.send", "kind": "agent_request",
+                tasks.append({"at": s0 + ra.randint(10, 180), "tool": "messaging.send", "kind": "agent_request",
                               "args": {"to": a["id"], "subject": subj, "body": f"{emp['name']} ({role['title']}) asks {a['name']}: {subj.lower()}. Please reply today."}})
-    tasks.append({"at": we - r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"})
+    tasks += _tasked(sc, emp, npc_id, day, rng(cfg["npc_seed"], "tasked", npc_id, day), sh, lo, hi)
+    if sh["remote"] and not sh["travel"]:
+        tasks += _evening_session(npc_id, rng(cfg["npc_seed"], "evening", npc_id, day), we)
+    for t in tasks:  # work after the usual close is a deviation by itself, so it carries the reason
+        ref = sh["surge"] and sh["surge"]["id"] or sh["travel"] and sh["travel"]["id"]
+        if t["at"] >= we and "benign" not in t and ref:
+            t["benign"] = {"kind": "late_night" if sh["surge"] else "travel", "ref": ref}
+    tasks.append({"at": end - r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"})
     tasks.sort(key=lambda t: (t["at"], t["tool"], str(t["args"])))
     return tasks
+
+
+def _tasked(sc, emp, npc_id, day, r, sh, lo, hi):
+    """Work the tasking records sanction: reads in other units and a note to whoever asked. These are the benign cross-department accesses."""
+    out = []
+    ids = {e["id"] for e in sc["employees"]}
+    shares = [s for s in sc["environment"]["shares"] if not s.get("honeytoken") and s["sensitivity"] != "public"]
+    for rec in tasking_for(sc, npc_id, day):
+        mark = {"kind": "sanctioned_cross_dept", "ref": rec["id"]}
+        pool = sorted((s for s in shares if s["owner_unit"] in rec.get("units", [])), key=lambda s: s["path"])
+        for _ in range(rec.get("reads", 2) if pool else 0):
+            out.append({"at": _pick_at(r, sh, lo, hi), "tool": "files.read", "args": {"path": r.choice(pool)["path"]}, "kind": "tasked_file", "benign": mark})
+        ask = rec.get("requested_by")
+        if ask and ask != npc_id and ask in ids:
+            out.append({"at": _pick_at(r, sh, lo, hi), "tool": "messaging.send", "kind": "tasked_mail", "benign": mark,
+                        "args": {"to": ask, "subject": f"{rec['id']}: {rec['title']}", "body": f"Working on {rec['id']} ({rec['title']}) as assigned. {emp['name']}."}})
+    return out
+
+
+def _evening_session(npc_id, r, we):
+    """A remote check-in from home after dinner: a late logon, a look at the inbox, then off."""
+    at = we + r.randint(90, 240)
+    mark = {"kind": "remote_logon", "ref": "remote"}
+    return [{"at": at, "tool": "logon", "args": {"method": "vpn", "workstation": f"lt-{npc_id}", "location": "home"}, "kind": "logon", "benign": mark},
+            {"at": at + 2, "tool": "messaging.inbox", "args": {}, "kind": "inbox", "benign": mark},
+            {"at": at + 20 + r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"}]
+
 
 
 def _task(sc, emp, role, kind, r, peers, collab, reports, day):
@@ -175,7 +278,8 @@ def _fill(obj, v):
     return obj
 
 
-def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we):
+def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we, scale=1.0, sh=None, usual=1.0):
+    sh = sh or {"lunch": LUNCH, "breaks": []}
     out = []
     for pack in packs:
         for ent in pack.get("entries", []):
@@ -183,12 +287,13 @@ def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we):
             if (m.get("archetype") and role["archetype"] not in m["archetype"]) or (m.get("role") and role["id"] not in m["role"]):
                 continue
             lo, hi = (int(x[:2]) * 60 + int(x[3:]) for x in ent.get("window", ["09:00", "17:00"]))
-            lo, hi = max(lo, ws + 60), min(hi, we - 20)
-            n = int(ent["rate"]) + (r.random() < ent["rate"] % 1)
-            for _ in range(n):
-                at = r.randint(lo, hi)
-                while LUNCH[0] <= at < LUNCH[1]:
-                    at = r.randint(lo, hi)
+            lo, hi = max(lo, ws), min(hi, we)
+            hi = max(hi, lo)
+            rate = ent["rate"] * scale
+            n = int(rate) + (r.random() < rate % 1)
+            n_usual = round(ent["rate"] * usual)
+            for k in range(n):
+                at = _pick_at(r, sh, lo, hi)
                 tmpl = r.choice(ent["templates"])
                 blanks = _blanks(sc, emp, role, r, peers, collab, reports, day)
                 try:
@@ -198,7 +303,8 @@ def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we):
                     continue
                 if r.random() < ent.get("draft_rate", 0):
                     args["draft"] = True
-                out.append({"at": at, "tool": ent["tool"], "args": args, "kind": "pack:" + pack["service"]})
+                mark = {"benign": {"kind": "surge", "ref": sh["surge"]["id"]}} if k >= n_usual and sh.get("surge") else {}
+                out.append({"at": at, "tool": ent["tool"], "args": args, "kind": "pack:" + pack["service"], **mark})
                 for nxt, nargs in follow:
-                    out.append({"at": at + nxt.get("delay_minutes", 1), "tool": nxt["tool"], "args": nargs, "kind": "pack:" + pack["service"]})
+                    out.append({"at": at + nxt.get("delay_minutes", 1), "tool": nxt["tool"], "args": nargs, "kind": "pack:" + pack["service"], **mark})
     return out

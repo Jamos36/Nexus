@@ -137,3 +137,21 @@ def test_ttp_library_holds_both_frameworks_with_the_versions_the_plan_names():
     assert "AML.T0051" in {t["id"] for t in lib["atlas"]["techniques"]}
     assert lib["attack"]["revoked"]["T1086"] == "T1059.001" and lib["attack"]["revoked"]["T1214"] == "T1552.002"
     assert "T1086" not in ids
+
+
+def test_normal_weeks_settings_save_and_a_bad_record_is_refused(ui):
+    """Intent: SCR-82 normal-weeks, the variation, tasking, surge and travel settings are editable and saved to the file."""
+    call, path = ui
+    _, cur = call("GET", "/api/scenario")
+    sc = cur["scenario"]
+    sc["run"]["npc"]["variation"] = {"daily_cv": 0.4}
+    sc["surges"].append({"id": "SRG-X", "name": "Audit", "units": ["fin"], "from_day": 2, "to_day": 3, "volume": 2})
+    sc["tasking"].append({"id": "TKT-X", "assignee": "e_fin2", "title": "Check", "from_day": 2, "to_day": 2, "units": ["eng"]})
+    status, saved = call("PUT", "/api/scenario", {"scenario": sc, "base_hash": cur["hash"]})
+    assert status == 200
+    on_disk = S.load(path)
+    assert on_disk["run"]["npc"]["variation"] == {"daily_cv": 0.4} and {s["id"] for s in on_disk["surges"]} >= {"SRG-X"}
+    sc["tasking"][-1]["assignee"] = "e_nobody"
+    status, body = call("PUT", "/api/scenario", {"scenario": sc, "base_hash": saved["hash"]})
+    assert status >= 400 and "unknown employee" in json.dumps(body)
+    assert call("GET", "/api/enums")[1]["tasking_systems"] == S.TASKING_SYSTEMS

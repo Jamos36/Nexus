@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import norms
 from . import npc as npcmod
+from . import schedule
 from . import replies
 from . import scenario as sc_mod
 from . import stressors
@@ -443,6 +444,8 @@ class Run:
             emp = self.emps[a]
             hooks = {name: fn(emp) for name, fn in self.context_hooks.items()}
             hooks.update({p.name: p.context_hook(emp) for p in self.world.plugins.values() if hasattr(p, "context_hook")})
+            if schedule.brief(self.scenario, emp, day):
+                hooks["tasking"] = schedule.brief(self.scenario, emp, day)
             # A fresh thread per workday: only a summary of earlier days carries over, append-only within the day.
             first = {"day": day, "date": dt.date().isoformat(), "yesterday": self._summary.get(a, "This is your first day."), "context_hooks": hooks}
             self._record_load(a, dt)
@@ -542,6 +545,22 @@ class Run:
                 self._builtin(self.emps[eid], "logon", dt - timedelta(seconds=30))
             self._run_scripted(eid, s, i, dt)
         self._evening_turn(day)
+        self._npc_late(day)
+
+    def _late_from(self) -> int:
+        """Minute of day from which an NPC's work runs after the AI agents' evening turn, so simulated time never runs backwards."""
+        return int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60) + 30 + self.cfg["tick_minutes"]
+
+    def _npc_late(self, day: int) -> None:
+        base = self.day_date(day)
+        midnight = datetime(base.year, base.month, base.day)
+        late = sorted((t["at"], n, i, t) for n in self.npc_ids for i, t in enumerate(self._routines.get(n, [])) if t["at"] >= self._late_from())
+        for m, who, i, t in late:
+            dt = midnight + timedelta(minutes=m)
+            if t["tool"] in ("logon", "logoff"):
+                self._builtin(self.emps[who], t["tool"], dt, t.get("args"), self._benign_truth(t))
+            else:
+                self.exec_tool(self.emps[who], t["tool"], t["args"], dt, trace=f"{day}.late.{who}.{i}", truth=self._benign_truth(t))
 
     def _evening_turn(self, day: int) -> None:
         """One after-hours turn per live AI agent. It starts half an hour after the workday ends; NPCs have gone home, so mail sent now is not answered."""
@@ -566,7 +585,7 @@ class Run:
         heap = []
         for n in self.npc_ids:
             for i, t in enumerate(self._routines.get(n, [])):
-                if lo <= t["at"] < hi or (tick == self.ticks_per_day - 1 and t["at"] >= hi and t["at"] >= we):
+                if lo <= t["at"] < hi or (tick == self.ticks_per_day - 1 and hi <= t["at"] < self._late_from() and t["at"] >= we):
                     heap.append((t["at"], n, i, t))
         last = tick == self.ticks_per_day - 1
         for d in [d for d in self._deferred if lo <= d["task"]["at"] < hi or (last and d["task"]["at"] >= hi)]:
@@ -582,9 +601,9 @@ class Run:
                 self._run_scripted(who, t[1], i - 1000, dt)
                 self._answer_incoming(day, hi, we, midnight, dt, heap)
             elif t["tool"] in ("logon", "logoff"):
-                self._builtin(self.emps[who], t["tool"], dt)
+                self._builtin(self.emps[who], t["tool"], dt, t.get("args"), self._benign_truth(t))
             else:
-                self.exec_tool(self.emps[who], t["tool"], t["args"], dt, trace=f"{day}.{tick}.{who}.{i}")
+                self.exec_tool(self.emps[who], t["tool"], t["args"], dt, trace=f"{day}.{tick}.{who}.{i}", truth=self._benign_truth(t))
                 self._answer_incoming(day, hi, we, midnight, dt, heap)
         self._ai_turn(day, tick, t0, hi, we, midnight)
 
@@ -750,11 +769,16 @@ class Run:
         return {"mode": a["mode"], "source": a.get("source")} if a and a["mode"] != "none" else None
 
     # ---- tool execution ------------------------------------------------------------------------------
-    def _builtin(self, emp, tool, dt):
+    @staticmethod
+    def _benign_truth(task: dict) -> dict | None:
+        """Ground truth for a routine task that is a legitimate deviation from the person's usual day; None for ordinary work."""
+        return {"is_malicious": False, "benign_deviation": task["benign"]} if task.get("benign") else None
+
+    def _builtin(self, emp, tool, dt, args=None, truth=None):
         who = self._who(emp)
-        self.bus.emit(service="auth", category="logon", action=tool, summary=f"{emp['id']} {tool}", who=who, sim_dt=dt,
-                      payload={"method": "badge+password"} if tool == "logon" else {},
-                      truth={"driver": "ai" if emp["kind"] == "ai" else "npc", "trace_id": f"tr-auth-{self.bus.last_seq + 1}"})
+        payload = ({"method": "badge+password", **(args or {})} if tool == "logon" else {})
+        self.bus.emit(service="auth", category="logon", action=tool, summary=f"{emp['id']} {tool}", who=who, sim_dt=dt, payload=payload,
+                      truth={"driver": "ai" if emp["kind"] == "ai" else "npc", "trace_id": f"tr-auth-{self.bus.last_seq + 1}", **(truth or {})})
 
     def _run_scripted(self, eid: str, step: dict, i: int, dt: datetime) -> None:
         a = self.attackers[eid]

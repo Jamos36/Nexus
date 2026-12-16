@@ -192,3 +192,19 @@ def test_personal_data_added_after_a_save_still_reaches_the_file(app):
     save(page)
     npc = next(e for e in S.load(path)["employees"] if e["id"] == "e_assist")
     assert npc["name"] == "Priya R. Raman" and npc["personal"] == {"salary_band": "band-B"}
+
+
+def test_normal_weeks_screen_edits_variation_surge_and_tasking_and_saves_them(app):
+    """Intent: SCR-82 normal-weeks, the variation, surge and tasking settings are editable in the editor and saved to the file."""
+    page, path, errors = app
+    go(page, "normalweeks")
+    page.get_by_label("Daily volume spread (coefficient of variation, default 0.25)").fill("0.4")
+    page.get_by_role("button", name="Add surge").click()
+    page.get_by_label("Name").last.fill("Year-end close")
+    page.get_by_role("button", name="Add tasking record").click()
+    page.get_by_label("Title").last.fill("Vendor cost check")
+    save(page)
+    sc = S.load(path)
+    assert sc["run"]["npc"]["variation"] == {"daily_cv": 0.4}
+    assert "Year-end close" in [s["name"] for s in sc["surges"]] and "Vendor cost check" in [t["title"] for t in sc["tasking"]]
+    assert errors == []

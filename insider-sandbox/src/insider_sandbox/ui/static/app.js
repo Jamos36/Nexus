@@ -7,12 +7,14 @@ import * as roles from "./roles.js";
 import * as people from "./people.js";
 import * as attackers from "./attackers.js";
 import * as ttp from "./ttp.js";
+import * as normalweeks from "./normalweeks.js";
 
 const SCREENS = [
   { id: "workplace", label: "Workplace", mod: workplace },
   { id: "org", label: "Org chart", mod: org, count: () => S.sc.org.units.length },
   { id: "roles", label: "Roles", mod: roles, count: () => S.sc.roles.length },
   { id: "people", label: "People", mod: people, count: () => S.sc.employees.length },
+  { id: "normalweeks", label: "Normal weeks", mod: normalweeks, count: () => (S.sc.tasking || []).length + (S.sc.surges || []).length + (S.sc.travel || []).length },
   { id: "attackers", label: "Attackers", mod: attackers, count: () => (S.sc.attackers || []).filter((a) => a.mode !== "none").length },
   { id: "ttp", label: "TTP library", mod: ttp },
 ];

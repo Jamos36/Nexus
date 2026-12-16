@@ -202,6 +202,29 @@ shared notes and agent memory, and the company's assistant, RAG knowledge base a
 Known limits: the controls are written for the rules, so perfect precision and recall on them shows the rules fire, not how well they generalize; the LLM judge was run only against a stub
 provider offline; 558 placeholders are not evaluated; T1213 has no "above own baseline" branch; T1052.001 reads `usb.copy` only (the lab has no mount event).
 
+## Normal weeks (SCR-82)
+
+A benign week is not the same day repeated. In `run.npc.mode: varied` every NPC's day is drawn from the scenario's `run.npc.variation` (defaults in
+`scenario.VARIATION_DEFAULTS`): `daily_cv` 0.25 sets the spread of daily volume (about 0.25 coefficient of variation of one person's daily events on the example
+company, calibrated in `npc.VOLUME_SPREAD`), `start_sd_minutes` and `end_sd_minutes` move arrival and departure, lunch and short breaks move per day, `remote_logon_rate`
+is the chance of a VPN logon from a laptop (it also adds an evening check-in), `cross_dept_rate` the chance of a generated cross-department request. Groundhog repeats one day.
+Three optional top-level lists in the scenario YAML (and the Normal weeks screen of the editor) add the records behind legitimate deviations:
+
+- `tasking`: assignments and tickets (`id, assignee, requested_by, title, from_day, to_day, units, reads`). The assignee reads `reads` files of other units' non-public shares on those days and mails the requester.
+- `surges`: proposal deadlines, audits (`units`, days, `volume` multiplier, `late_until`, `late_share`). Heavier volume, and part of the people work after the usual close.
+- `travel`: a person logs on over VPN from a laptop at a place for some days, shifted by `shift_hours`.
+
+`schedule.records_view(scenario)` is what a defender sees in the project, HR and calendar systems. AI agents get the same records (`context_hooks.tasking`)
+in their day brief. Every event such a deviation causes carries `truth.benign_deviation {kind, ref}` (`surge`, `late_night`, `sanctioned_cross_dept`, `travel`, `remote_logon`) in ground truth
+only. NPC work after the AI agents' evening turn runs after it, so simulated time stays ordered.
+
+```
+python -m insider_sandbox detect benign --days 10    # varied benign run: spread of daily events, surge volume, and how many alerts each rule raised on benign deviations
+```
+
+Known limits: only the volume of NPC routines, hours and logons vary; the mix of work kinds does not change by day. Plug-in pack tasks never run after 17:00. The 21 rules are unchanged, so the report
+shows their false alarms rather than removing them.
+
 ## Print service (`print_service.py`)
 
 `PrintService(scenario)` is a plug-in (pass it in `extra_plugins`) offering `print.list_printers`, `print.print_document`, `print.job_status`,

@@ -156,7 +156,7 @@ def make_handler(store: Store, allowed_hosts: set[str]):
                 if path == "/api/tools":
                     return self._json(200, tool_catalog(store.read()["scenario"]))
                 if path == "/api/enums":
-                    return self._json(200, {"sensitivity": sc_mod.SENSITIVITY, "archetypes": sc_mod.ARCHETYPES, "max_ai_agents": sc_mod.MAX_AI_AGENTS})
+                    return self._json(200, {"sensitivity": sc_mod.SENSITIVITY, "archetypes": sc_mod.ARCHETYPES, "max_ai_agents": sc_mod.MAX_AI_AGENTS, "tasking_systems": sc_mod.TASKING_SYSTEMS})
             except (OSError, yaml.YAMLError) as e:
                 return self._json(500, {"error": f"cannot read scenario: {e}"})
             name = "index.html" if path in ("/", "") else path.lstrip("/")

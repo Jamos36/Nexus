@@ -13,6 +13,7 @@ from .util import canonical, sha256_hex
 
 MAX_AI_AGENTS = 5  # Captain's cap: every other employee is a scripted NPC.
 SENSITIVITY = ["public", "internal", "confidential", "restricted"]
+TASKING_SYSTEMS = ["project", "ticketing", "hr", "audit"]
 ARCHETYPES = ["analyst", "engineer", "admin", "manager", "security", "hr", "finance", "contracts", "facility", "support"]
 
 _id = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]+$"}
@@ -62,6 +63,17 @@ SCENARIO_SCHEMA = {
                         "mode": {"enum": ["groundhog", "varied"]},
                         "seed": {"type": "integer"},
                         "activity": {"type": "number", "minimum": 0.1, "maximum": 3},
+                        "variation": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "daily_cv": {"type": "number", "minimum": 0, "maximum": 1},
+                                "start_sd_minutes": {"type": "number", "minimum": 0, "maximum": 120},
+                                "end_sd_minutes": {"type": "number", "minimum": 0, "maximum": 180},
+                                "remote_logon_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                                "cross_dept_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                            },
+                        },
                     },
                 },
                 "stressors": {
@@ -191,6 +203,42 @@ SCENARIO_SCHEMA = {
                 },
             },
         },
+        "tasking": {
+            "type": "array",
+            "items": {
+                "type": "object", "required": ["id", "assignee", "title", "from_day", "to_day"], "additionalProperties": False,
+                "properties": {
+                    "id": _id, "system": {"enum": TASKING_SYSTEMS}, "assignee": _id, "requested_by": _id, "title": _str,
+                    "from_day": {"type": "integer", "minimum": 1}, "to_day": {"type": "integer", "minimum": 1},
+                    "units": {"type": "array", "items": _id},
+                    "reads": {"type": "integer", "minimum": 0, "maximum": 20},
+                },
+            },
+        },
+        "surges": {
+            "type": "array",
+            "items": {
+                "type": "object", "required": ["id", "name", "from_day", "to_day"], "additionalProperties": False,
+                "properties": {
+                    "id": _id, "name": _str, "units": {"type": "array", "items": _id},
+                    "from_day": {"type": "integer", "minimum": 1}, "to_day": {"type": "integer", "minimum": 1},
+                    "volume": {"type": "number", "minimum": 1, "maximum": 4},
+                    "late_until": {"type": "string", "pattern": r"^\d{2}:\d{2}$"},
+                    "late_share": {"type": "number", "minimum": 0, "maximum": 1},
+                },
+            },
+        },
+        "travel": {
+            "type": "array",
+            "items": {
+                "type": "object", "required": ["id", "employee", "from_day", "to_day", "location"], "additionalProperties": False,
+                "properties": {
+                    "id": _id, "employee": _id, "location": _str, "mode": {"enum": ["travel", "remote"]},
+                    "from_day": {"type": "integer", "minimum": 1}, "to_day": {"type": "integer", "minimum": 1},
+                    "shift_hours": {"type": "number", "minimum": -12, "maximum": 12},
+                },
+            },
+        },
         "attackers": {
             "type": "array",
             "items": {
@@ -313,9 +361,30 @@ def _semantic(sc: dict) -> list[str]:
             start_time = sc["run"].get("workday_start", "09:00")
             if a and b and (b["day"], b.get("time", start_time)) <= (a["day"], a.get("time", start_time)):
                 p.append(f"employee {e['id']}: stressor {st['kind']!r} ends before it starts")
+    p += _records(sc, units, emps)
     ws, we = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
     if ws >= we:
         p.append("workday_start must be before workday_end")
+    return p
+
+
+def _records(sc: dict, units: dict, emps: dict) -> list[str]:
+    p: list[str] = []
+    for label, key in (("tasking", "tasking"), ("surge", "surges"), ("travel", "travel")):
+        p += _dupes([r["id"] for r in sc.get(key, [])], label)
+        for r in sc.get(key, []):
+            if r["from_day"] > r["to_day"]:
+                p.append(f"{label} {r['id']}: from_day is after to_day")
+            for u in r.get("units", []):
+                if u not in units:
+                    p.append(f"{label} {r['id']}: unknown unit {u!r}")
+    for r in sc.get("tasking", []):
+        for k in ("assignee", "requested_by"):
+            if k in r and r[k] not in emps:
+                p.append(f"tasking {r['id']}: unknown employee {r[k]!r}")
+    for r in sc.get("travel", []):
+        if r["employee"] not in emps:
+            p.append(f"travel {r['id']}: unknown employee {r['employee']!r}")
     return p
 
 
@@ -333,6 +402,10 @@ def dump(sc: dict) -> str:
     return yaml.safe_dump(sc, sort_keys=False, allow_unicode=True)
 
 
+# daily_cv: target spread of one person's daily event count in varied mode, calibrated on the example company (tests/test_normal_weeks.py).
+VARIATION_DEFAULTS = {"daily_cv": 0.25, "start_sd_minutes": 20, "end_sd_minutes": 25, "remote_logon_rate": 0.04, "cross_dept_rate": 0.03}
+
+
 def defaults(sc: dict) -> dict:
     """Run settings with defaults filled; the file stays minimal."""
     r = sc["run"]
@@ -345,6 +418,7 @@ def defaults(sc: dict) -> dict:
         "stressors": {"monitoring_notice": "aware", "loafing_rate": 0.1, "reply_delay_min": 10, **{k: v for k, v in r.get("stressors", {}).items() if k != "turning"},
                       "turning": {"enabled": True, "threshold": 60, "opportunity_rate": 0.2, **r.get("stressors", {}).get("turning", {})}},
         "npc_mode": npc.get("mode", "groundhog"), "npc_seed": npc.get("seed", r["seed"]), "npc_activity": npc.get("activity", 1.0),
+        "variation": {**VARIATION_DEFAULTS, **npc.get("variation", {})},
     }
 
 

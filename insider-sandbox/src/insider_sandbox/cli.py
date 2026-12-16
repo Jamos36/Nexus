@@ -30,8 +30,8 @@ def main(argv=None) -> int:
     k.add_argument("--clear", action="store_true", help="remove the saved key")
     lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
     lim.add_argument("usd", type=float)
-    d = sub.add_parser("detect", help="MITRE catalogue: fetch pinned files, build the registry, run and evaluate the positive controls")
-    d.add_argument("action", choices=["fetch", "registry", "eval"]); d.add_argument("--out", default="runs/registry.json"); d.add_argument("--scenario", default="scenarios/gov_contractor.yaml")
+    d = sub.add_parser("detect", help="MITRE catalogue: fetch pinned files, build the registry, run and evaluate the positive controls, or `benign` for a varied benign run and its alerts on benign deviations")
+    d.add_argument("action", choices=["fetch", "registry", "eval", "benign"]); d.add_argument("--out", default="runs/registry.json"); d.add_argument("--scenario", default="scenarios/gov_contractor.yaml"); d.add_argument("--days", type=int, default=10)
     a = ap.parse_args(argv)
 
     if a.cmd == "settings":
@@ -107,6 +107,9 @@ def main(argv=None) -> int:
             reg = registry.build(catalogue.load_attack(pins.fetch("attack")), catalogue.load_atlas(pins.fetch("atlas")))
             registry.save(reg, a.out)
             print(json.dumps({"out": a.out, "counts": registry.counts(reg)}))
+        elif a.action == "benign":
+            from .detection import benign
+            print(json.dumps(benign.report(sc_mod.load(a.scenario), a.days), indent=1))
         else:
             base = sc_mod.load(a.scenario)
             runs = [controls.run_control(base, t) for t in controls.CONTROLS]

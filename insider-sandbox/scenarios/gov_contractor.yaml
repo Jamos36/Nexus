@@ -785,3 +785,49 @@ attackers:
   stealth: 0.4
 - employee: e_eng1
   mode: none
+# Normal-weeks schedule (SCR-82). Days are workday numbers from the start date; groundhog runs of two days never reach them.
+# Tasking is what a project or ticket system shows a defender; `units` lists other units' files the work legitimately needs.
+tasking:
+- id: TKT-2041
+  system: ticketing
+  assignee: e_fin2
+  requested_by: e_eng_lead
+  title: Cost backup for the sensor ICD change
+  from_day: 4
+  to_day: 4
+  units: [eng]
+  reads: 2
+- id: PRJ-310
+  system: project
+  assignee: e_con2
+  requested_by: e_it_lead
+  title: Subcontractor access review
+  from_day: 6
+  to_day: 7
+  units: [it]
+  reads: 2
+surges:
+- id: SRG-PROPOSAL
+  name: Proposal deadline
+  units: [prog, con, fin, eng]
+  from_day: 6
+  to_day: 9
+  volume: 1.6
+  late_until: '20:30'
+  late_share: 0.7
+- id: SRG-AUDIT
+  name: Security audit
+  units: [it, sec]
+  from_day: 3
+  to_day: 4
+  volume: 1.4
+  late_until: '19:00'
+  late_share: 0.6
+travel:
+- id: TRV-1
+  employee: e_eng2
+  location: Customer site, Denver
+  mode: travel
+  from_day: 5
+  to_day: 7
+  shift_hours: 1
