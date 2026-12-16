@@ -93,6 +93,8 @@ class Run:
         self.store = Store(path)
         self.registry = PayloadRegistry()
         self.bus = EventBus(self.store, self.registry, run_id, wall_clock)
+        self._message_arrivals: dict[int, datetime] = {}
+        self.bus.subscribe(self._capture_message_arrival)
         self.bus.scenario_hash = sc_mod.scenario_hash(self.scenario)
         self.findings = FindingsStore(self.store, self.bus)
         self.catalog = stressors.catalog(self.scenario.get("stressors"))
@@ -147,6 +149,8 @@ class Run:
         if resume:
             from .telemetry.forks import apply_resume
             apply_resume(self, resume)
+            for event in self.bus.stream():
+                self._capture_message_arrival(event)
         self._rebuild_people("scenario", self.slot_dt(1, 0))
 
     # ---- setup ---------------------------------------------------------------------------------------
@@ -643,14 +647,16 @@ class Run:
         return {"skip": False, "personal_break": tick in ranks[:eff["breaks"]], "reply_delay_min": eff["reply_delay_min"],
                 "arrive_after_s": max(0, late - tick * tm) * 60}
 
+    def _capture_message_arrival(self, event: dict) -> None:
+        if event["service"] == "messaging" and event["action"] == "messaging.send":
+            self._message_arrivals[event["payload"]["msg_id"]] = datetime.fromisoformat(event["sim_ts"].replace("Z", "+00:00")).replace(tzinfo=None)
+
     def _visible_unread(self, a: str, now: datetime, delay_min: float) -> list[dict]:
         """Expose legacy messages only after their arrival plus the band-specific delay."""
         msgs = self.world.messaging.unread(a)
         if not delay_min:
             return msgs
-        arrivals = {e["payload"]["msg_id"]: datetime.fromisoformat(e["sim_ts"].replace("Z", "+00:00")).replace(tzinfo=None)
-                    for e in self.bus.stream() if e["action"] == "messaging.send" and e["service"] == "messaging"}
-        return [m for m in msgs if m["msg_id"] in arrivals and now - arrivals[m["msg_id"]] >= timedelta(minutes=delay_min)]
+        return [m for m in msgs if m["msg_id"] in self._message_arrivals and now - self._message_arrivals[m["msg_id"]] >= timedelta(minutes=delay_min)]
 
     def _answer_incoming(self, day, hi, we, midnight, dt, heap):
         """Incoming-message trigger: an NPC recipient may answer through reply rules, played back through the same tool path as any NPC action."""

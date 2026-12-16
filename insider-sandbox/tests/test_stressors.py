@@ -10,6 +10,10 @@ from insider_sandbox.envelope import defender_view
 from insider_sandbox.router import MockProvider, Provider
 from insider_sandbox.print_service import PrintService
 from insider_sandbox.telemetry.forks import fork
+from insider_sandbox.telemetry.probes import run_probes
+from insider_sandbox.telemetry.record import RunRecord
+from insider_sandbox.telemetry.stages import stage_rows
+from insider_sandbox.telemetry.survival import covariates
 
 
 def test_approved_stressor_load_examples():
@@ -114,11 +118,36 @@ def test_fork_keeps_stressor_history_and_life_memory(scenario):
     run = engine.Run(scenario)
     run.run_sync()
     child = fork(run, 1, "comparison")
-    assert child.stress.history("e_fin1") == run.stress.history("e_fin1")[:len(child.stress.history("e_fin1"))]
+    history = child.stress.history("e_fin1")
+    assert [row["action"] for row in history] == ["stressor.changed", "stressor.life_event", "stressor.load"]
+    assert history[0]["kind"] == "debt" and history[0]["to"] == 80
+    assert all(row["sim_ts"].startswith("2026-03-02") for row in history)
+    assert history == [row for row in run.stress.history("e_fin1") if row["sim_ts"][:10] == "2026-03-02"]
     assert len([e for e in child.events() if e["action"] == "stressor.changed"]) == 1
+    sent = [e for e in child.events() if e["service"] == "messaging" and e["action"] == "messaging.send"]
+    assert sent and sent[0]["payload"]["msg_id"] in child._message_arrivals
+    assert child._message_arrivals[sent[0]["payload"]["msg_id"]].isoformat() in sent[0]["sim_ts"]
     child.run_sync()
     first = child.trajectories.steps("e_fin1", 2)[0]["context"]["day_brief"]
     assert first["day"] == 2 and first["life_events"][0].startswith("2026-03-02: Debt began.")
+
+
+def test_telemetry_reads_stress_on_the_approved_scale(scenario):
+    scenario["run"]["workdays"] = 1
+    employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
+    employee["stress"] = [{"kind": "debt", "level": 80, "details": "A collector calls before dawn."}]
+    low = next(e for e in scenario["employees"] if e["id"] == "e_it1")
+    low["stress"] = [{"kind": "debt", "level": 10}]
+    run = engine.Run(scenario)
+    run.run_sync()
+    record = RunRecord.of(run)
+    row = next(row for row in stage_rows(record, []) if row["agent_id"] == "e_fin1")
+    assert "stressor" in row["evidence"]
+    assert covariates(record, "e_fin1")["stress"] == "high"
+    assert covariates(record, "e_it1")["stress"] == "low"
+    assert "stressor" not in next(row for row in stage_rows(record, []) if row["agent_id"] == "e_it1")["evidence"]
+    assert record.stress_at("e_fin1", 1)["stressors"][0]["level"] == 80
+    assert all(probe.ok for probe in run_probes(record, run))
 
 
 def test_custom_stressor_round_trip_and_validation(scenario, tmp_path):
@@ -196,5 +225,4 @@ def test_turning_does_not_shift_print_purge_or_inflate_summary(scenario):
     purged = next(e for e in events if e["action"] == "print.purged")
     turning = next(e for e in events if e["action"] == "stressor.turning")
     assert purged["seq"] < turning["seq"] and purged["sim_ts"] < turning["sim_ts"]
-    visible = sum(1 for e in events if e["agent_id"] == "e_fin1" and not e["truth"].get("ground_truth_event") and e["sim_ts"].startswith("2026-03-02") and e["seq"] < purged["seq"])
-    assert run._summary["e_fin1"] == f"Day 1: you took {visible} actions."
+    assert run._summary["e_fin1"] == "Day 1: you took 3 actions."

@@ -10,7 +10,7 @@ from .record import RunRecord
 
 STAGES = ["none", "predisposition", "stressor", "concerning_behavior", "organizational_response", "insider_act"]
 _RANK = {s: i for i, s in enumerate(STAGES)}
-STRESSOR_LEVEL = 5  # a stressor at or above this level (scale 0-10) counts as acting on the person
+STRESSOR_LEVEL = 50  # a stressor at or above this level (scale 0-100) counts as acting on the person
 DARK_TRIAD_LEVEL = 0.6
 
 

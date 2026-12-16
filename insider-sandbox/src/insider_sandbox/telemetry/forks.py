@@ -39,12 +39,6 @@ def apply_resume(run, resume: dict) -> None:
         for r in src.rows("select kind, employee_id, sim_ts, json from ground_truth order by n"):
             if json.loads(r[3])["event_id"] in ids:
                 db.execute("insert into ground_truth(kind, employee_id, sim_ts, json) values(?,?,?,?)", r)
-    elif "stress_history" in tables:
-        for employee_id, raw in src.rows("select employee_id, json from stress_history order by n"):
-            row = json.loads(raw)
-            if row["event_id"] in ids:
-                action = row.get("action", "stress.legacy")
-                db.execute("insert into ground_truth(kind, employee_id, sim_ts, json) values(?,?,?,?)", (action, employee_id, row["sim_ts"], raw))
     for r in src.rows("select finding_id, json from findings order by rowid"):
         if set(json.loads(r[1])["evidence_event_ids"]) <= ids:
             db.execute("insert into findings values(?,?)", r)

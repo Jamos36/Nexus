@@ -59,6 +59,8 @@ NPCs never get them. Self-harm queries return support pages and attack/steal que
 
 The built-in catalog has 12 home and work stressors, and a scenario can add definitions. Each employee's `stress` list sets a catalog `kind`, a level from 0 to 100, optional simulated start and end, trend and details. The engine combines active levels with resilience into a load and band, adds private-life context to prompts, and adjusts schedules. A start or change of at least 20 points records a dated life event. Changes and life events are ground-truth-only events, with a separate ground-truth table. Scenario edits while paused take effect at the next tick. An enabled daily turning check can offer an unassigned, sufficiently stressed agent an opportunity to become an insider; assigned attacks remain available.
 
+`run.stressors` defaults to `monitoring_notice: aware`, `loafing_rate: 0.1`, and `reply_delay_min: 10`. Its `turning` settings default to `enabled: true`, `threshold: 60`, and `opportunity_rate: 0.2` per agent per simulated day. Set `monitoring_notice: unaware` to omit the notice in both core and workplace runs; monitoring itself still follows the environment toggles.
+
 ## Run control
 
 `Run.pause()`, `edit(ops)` (only while paused or before start; stored as numbered patch with simulated time and applied at the tick
@@ -153,7 +155,7 @@ attachment is not sent: the send event has payload `outcome: blocked`, `result.g
 `engine.Run(scenario, workplace=True)` adds chat, the fake web (written sites plus model-written pages from the scenario's cheapest model) and print
 beside the core mail, and registers the `workplace` context hook (`norms.py`). Every plug-in's `npc_pack()` is already collected by the NPC
 scheduler, so NPCs use all four tools with no model call. The hook gives each AI agent, in its day brief, which app is for what, badge-release
-printing, the label rule and a logon monitoring notice worded from the `monitor_content` and `monitor_endpoint` toggles. A replay builds fresh
+printing and the label rule. When `run.stressors.monitoring_notice` is `aware`, it also gives a logon notice worded from the `monitor_content` and `monitor_endpoint` toggles. Core runs receive the notice too. A replay builds fresh
 plug-ins, so model-written pages come from the replay's own cache. Roles allow `chat.*`, `mail.*`, `print.*` and `web.search`, `web.open_page`,
 `web.download`, `web.clear_history` (uploads stay outside the allowlist). NPC pack templates may carry `then` follow-ups (a post, then its edit).
 

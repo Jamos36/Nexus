@@ -82,7 +82,7 @@ class RunRecord:
         end_date = next((d for d, n in self.day_dates().items() if n == day), None)
         state = {"stressors": [], "composite": None}
         for e in self.ground_truth():
-            if e["service"] == "stress" and e["employee_id"] == employee_id and (end_date is None or e["sim_ts"][:10] <= end_date):
+            if e["service"] == "stressor" and e["employee_id"] == employee_id and (end_date is None or e["sim_ts"][:10] <= end_date):
                 state = e["truth"]["stress"] or state
         return state
 
