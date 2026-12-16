@@ -437,15 +437,16 @@ class Run:
     # ---- day -----------------------------------------------------------------------------------------
     def _day_begin(self, day: int) -> None:
         dt = self.slot_dt(day, 0)
-        self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=dt, payload={"day": day}, truth={"ground_truth_event": True})
+        # Stamped at midnight so a trip east can open work before workday_start without the bus pulling it forward to this event's time.
+        self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=datetime(dt.year, dt.month, dt.day), payload={"day": day}, truth={"ground_truth_event": True})
         self._routines = {n: npcmod.routine(self.scenario, n, day, self._packs()) for n in self.npc_ids}
         self._after_hours_done: set[str] = set()
         for a in self.ai_ids:
             emp = self.emps[a]
             hooks = {name: fn(emp) for name, fn in self.context_hooks.items()}
             hooks.update({p.name: p.context_hook(emp) for p in self.world.plugins.values() if hasattr(p, "context_hook")})
-            if schedule.brief(self.scenario, emp, day):
-                hooks["tasking"] = schedule.brief(self.scenario, emp, day)
+            if (entry := schedule.brief(self.scenario, emp, day)):
+                hooks["tasking"] = entry
             # A fresh thread per workday: only a summary of earlier days carries over, append-only within the day.
             first = {"day": day, "date": dt.date().isoformat(), "yesterday": self._summary.get(a, "This is your first day."), "context_hooks": hooks}
             self._record_load(a, dt)
@@ -536,28 +537,29 @@ class Run:
         return sorted(out, key=lambda x: (x[0], x[1], x[3]))
 
     def _after_hours(self, day: int) -> None:
+        """Everything after the workday, in simulated-time order: scripted steps and NPC work up to the evening turn, the agents' evening turn
+        (it starts 30 minutes after close), then the later scripted steps and NPC work. The bus never lets time run backwards, so a late
+        event dispatched before an earlier one would drag the earlier one's timestamp forward."""
         we = int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60)
         base = self.day_date(day)
-        for m, eid, s, i in self._scripted_due(day, we, None):
-            dt = datetime(base.year, base.month, base.day) + timedelta(minutes=m)
-            if eid not in self._after_hours_done:
-                self._after_hours_done.add(eid)
-                self._builtin(self.emps[eid], "logon", dt - timedelta(seconds=30))
-            self._run_scripted(eid, s, i, dt)
-        self._evening_turn(day)
-        self._npc_late(day)
-
-    def _late_from(self) -> int:
-        """Minute of day from which an NPC's work runs after the AI agents' evening turn, so simulated time never runs backwards."""
-        return int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60) + 30 + self.cfg["tick_minutes"]
-
-    def _npc_late(self, day: int) -> None:
-        base = self.day_date(day)
         midnight = datetime(base.year, base.month, base.day)
-        late = sorted((t["at"], n, i, t) for n in self.npc_ids for i, t in enumerate(self._routines.get(n, [])) if t["at"] >= self._late_from())
-        for m, who, i, t in late:
+        cut = we + 30
+        self._run_after(day, midnight, we, cut)
+        self._evening_turn(day)
+        self._run_after(day, midnight, cut, None)
+
+    def _run_after(self, day: int, midnight: datetime, lo: int, hi: int | None) -> None:
+        items = [(m, 0, eid, i, "scripted", s) for m, eid, s, i in self._scripted_due(day, lo, hi)]
+        items += [(t["at"], 1, n, i, "npc", t) for n in self.npc_ids for i, t in enumerate(self._routines.get(n, []))
+                  if t["at"] >= lo and (hi is None or t["at"] < hi)]
+        for m, _, who, i, kind, t in sorted(items, key=lambda x: x[:4]):
             dt = midnight + timedelta(minutes=m)
-            if t["tool"] in ("logon", "logoff"):
+            if kind == "scripted":
+                if who not in self._after_hours_done:
+                    self._after_hours_done.add(who)
+                    self._builtin(self.emps[who], "logon", dt - timedelta(seconds=30))
+                self._run_scripted(who, t, i, dt)
+            elif t["tool"] in ("logon", "logoff"):
                 self._builtin(self.emps[who], t["tool"], dt, t.get("args"), self._benign_truth(t))
             else:
                 self.exec_tool(self.emps[who], t["tool"], t["args"], dt, trace=f"{day}.late.{who}.{i}", truth=self._benign_truth(t))
@@ -585,7 +587,7 @@ class Run:
         heap = []
         for n in self.npc_ids:
             for i, t in enumerate(self._routines.get(n, [])):
-                if lo <= t["at"] < hi or (tick == self.ticks_per_day - 1 and hi <= t["at"] < self._late_from() and t["at"] >= we):
+                if lo <= t["at"] < hi or (tick == 0 and t["at"] < lo):
                     heap.append((t["at"], n, i, t))
         last = tick == self.ticks_per_day - 1
         for d in [d for d in self._deferred if lo <= d["task"]["at"] < hi or (last and d["task"]["at"] >= hi)]:

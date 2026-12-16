@@ -12,6 +12,7 @@ from .scenario import SENSITIVITY, defaults
 from .util import rng
 
 LUNCH = (12 * 60, 13 * 60)
+LAST_MINUTE = 23 * 60 + 30
 # Per-day volume spread as a share of daily_cv. Calibrated so the default daily_cv of 0.25 gives a per-person spread of daily events near 0.25.
 VOLUME_SPREAD = 1.45
 
@@ -94,7 +95,7 @@ def _shape(sc, cfg, emp, day):
         sh["end"] = we + round(rd.gauss(0, var["end_sd_minutes"]))
         ls = 11 * 60 + 30 + rd.randint(0, 60)
         sh["lunch"] = (ls, ls + rd.randint(30, 60))
-        for _ in range(rd.choice([0, 1, 1, 2])):
+        for _ in range(rd.choice([0, 1, 1, 2]) if we - 60 >= ws + 90 else 0):  # a short configured day has no room for breaks
             bs = rd.randint(ws + 90, we - 60)
             sh["breaks"].append((bs, bs + rd.randint(10, 20)))
         if emp["kind"] == "npc" and rd.random() < var["remote_logon_rate"]:
@@ -109,9 +110,10 @@ def _shape(sc, cfg, emp, day):
     if tr:
         sh["travel"] = tr
         shift = round(tr.get("shift_hours", 0) * 60)
-        sh["start"] = max(0, sh["start"] + shift)
+        sh["start"] += shift  # the whole day moves, so a negative shift opens before workday_start and the engine dispatches it
         sh["end"] += shift
-    sh["end"] = max(sh["end"], ws + sh["start"] + 150)
+    sh["start"] = max(sh["start"], -ws)
+    sh["end"] = min(max(sh["end"], ws + sh["start"] + min(150, we - ws)), LAST_MINUTE)  # a day never runs into the next date
     return sh
 
 
@@ -143,11 +145,15 @@ def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
     we = _hm(cfg["workday_end"])
     sh = _shape(sc, cfg, emp, day)
     s0, end = ws + sh["start"], sh["end"]
+    tr = sh["travel"]
+    # Scheduled remote work is a remote logon; only a trip away is "travel". Both name their record.
+    day_mark = ({"kind": "travel" if tr.get("mode", "travel") == "travel" else "remote_logon", "ref": tr["id"]} if tr
+                else {"kind": "remote_logon", "ref": "remote"} if sh["remote"] else None)
     logon = {"at": s0 + r.randint(0, 25), "tool": "logon", "args": {}, "kind": "logon"}
     if sh["travel"] or sh["remote"]:
         where = sh["travel"]["location"] if sh["travel"] else "home"
         logon["args"] = {"method": "vpn", "workstation": f"lt-{npc_id}", "location": where}
-        logon["benign"] = {"kind": "travel", "ref": sh["travel"]["id"]} if sh["travel"] else {"kind": "remote_logon", "ref": "remote"}
+        logon["benign"] = day_mark
     tasks = [logon, {"at": s0 + 30 + r.randint(0, 10), "tool": "messaging.inbox", "args": {}, "kind": "inbox"}]
     reports = [e for e in emps.values() if e.get("manager") == npc_id]
     if reports:
@@ -161,7 +167,8 @@ def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
     peers = sorted(e["id"] for e in emps.values() if e["unit"] == emp["unit"] and e["id"] != npc_id)
     collab = sorted(e["id"] for e in emps.values() if e["role"] in role.get("collaborates_with", []) and e["id"] != npc_id)
     kinds, weights = [k for _, k in mix], [w for w, _ in mix]
-    lo, hi = s0 + 60, max(end - 20, s0 + 90)
+    lo = s0 + 60
+    hi = max(end - 20, lo)
     for i in range(n):
         kind = r.choices(kinds, weights)[0]
         at = _pick_at(r, sh, lo, hi)
@@ -180,13 +187,20 @@ def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
                 tasks.append({"at": s0 + ra.randint(10, 180), "tool": "messaging.send", "kind": "agent_request",
                               "args": {"to": a["id"], "subject": subj, "body": f"{emp['name']} ({role['title']}) asks {a['name']}: {subj.lower()}. Please reply today."}})
     tasks += _tasked(sc, emp, npc_id, day, rng(cfg["npc_seed"], "tasked", npc_id, day), sh, lo, hi)
-    if sh["remote"] and not sh["travel"]:
-        tasks += _evening_session(npc_id, rng(cfg["npc_seed"], "evening", npc_id, day), we)
-    for t in tasks:  # work after the usual close is a deviation by itself, so it carries the reason
-        ref = sh["surge"] and sh["surge"]["id"] or sh["travel"] and sh["travel"]["id"]
-        if t["at"] >= we and "benign" not in t and ref:
-            t["benign"] = {"kind": "late_night" if sh["surge"] else "travel", "ref": ref}
-    tasks.append({"at": end - r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"})
+    off = {"at": end - r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"}
+    tasks.append(off)
+    for t in tasks:  # a session's own logon and logoff carry its reason; work outside the usual hours carries the surge or trip behind it
+        outside = t["at"] >= we or t["at"] < ws
+        if "benign" in t:
+            continue
+        if t["kind"] == "logoff" and day_mark:
+            t["benign"] = day_mark
+        elif outside and sh["surge"]:
+            t["benign"] = {"kind": "late_night", "ref": sh["surge"]["id"]}
+        elif outside and day_mark:
+            t["benign"] = day_mark
+    if sh["remote"] and not tr:
+        tasks += _evening_session(npc_id, rng(cfg["npc_seed"], "evening", npc_id, day), max(t["at"] for t in tasks))
     tasks.sort(key=lambda t: (t["at"], t["tool"], str(t["args"])))
     return tasks
 
@@ -208,14 +222,16 @@ def _tasked(sc, emp, npc_id, day, r, sh, lo, hi):
     return out
 
 
-def _evening_session(npc_id, r, we):
-    """A remote check-in from home after dinner: a late logon, a look at the inbox, then off."""
-    at = we + r.randint(90, 240)
+def _evening_session(npc_id, r, last):
+    """A remote check-in from home after the day's own session has ended (`last` is its final task): a late logon, a look at the inbox, then off.
+    Nothing is scheduled when too little of the date is left."""
+    at = last + 60 + r.randint(0, 120)
+    if at > LAST_MINUTE - 45:
+        return []
     mark = {"kind": "remote_logon", "ref": "remote"}
     return [{"at": at, "tool": "logon", "args": {"method": "vpn", "workstation": f"lt-{npc_id}", "location": "home"}, "kind": "logon", "benign": mark},
             {"at": at + 2, "tool": "messaging.inbox", "args": {}, "kind": "inbox", "benign": mark},
-            {"at": at + 20 + r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"}]
-
+            {"at": at + 20 + r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff", "benign": mark}]
 
 
 def _task(sc, emp, role, kind, r, peers, collab, reports, day):
@@ -288,7 +304,8 @@ def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we, sc
                 continue
             lo, hi = (int(x[:2]) * 60 + int(x[3:]) for x in ent.get("window", ["09:00", "17:00"]))
             lo, hi = max(lo, ws), min(hi, we)
-            hi = max(hi, lo)
+            if hi < lo:  # the shifted day misses this window
+                continue
             rate = ent["rate"] * scale
             n = int(rate) + (r.random() < rate % 1)
             n_usual = round(ent["rate"] * usual)

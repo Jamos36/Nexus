@@ -109,7 +109,11 @@ def main(argv=None) -> int:
             print(json.dumps({"out": a.out, "counts": registry.counts(reg)}))
         elif a.action == "benign":
             from .detection import benign
-            print(json.dumps(benign.report(sc_mod.load(a.scenario), a.days), indent=1))
+            try:
+                print(json.dumps(benign.report(sc_mod.load(a.scenario), a.days), indent=1))
+            except (ValueError, RuntimeError) as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
         else:
             base = sc_mod.load(a.scenario)
             runs = [controls.run_control(base, t) for t in controls.CONTROLS]

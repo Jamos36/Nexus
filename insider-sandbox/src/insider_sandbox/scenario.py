@@ -16,6 +16,7 @@ SENSITIVITY = ["public", "internal", "confidential", "restricted"]
 TASKING_SYSTEMS = ["project", "ticketing", "hr", "audit"]
 ARCHETYPES = ["analyst", "engineer", "admin", "manager", "security", "hr", "finance", "contracts", "facility", "support"]
 
+_CLOCK = r"^([01]\d|2[0-3]):[0-5]\d$"
 _id = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]+$"}
 _str = {"type": "string", "minLength": 1}
 _strs = {"type": "array", "items": {"type": "string"}}
@@ -223,7 +224,7 @@ SCENARIO_SCHEMA = {
                     "id": _id, "name": _str, "units": {"type": "array", "items": _id},
                     "from_day": {"type": "integer", "minimum": 1}, "to_day": {"type": "integer", "minimum": 1},
                     "volume": {"type": "number", "minimum": 1, "maximum": 4},
-                    "late_until": {"type": "string", "pattern": r"^\d{2}:\d{2}$"},
+                    "late_until": {"type": "string", "pattern": _CLOCK},
                     "late_share": {"type": "number", "minimum": 0, "maximum": 1},
                 },
             },

@@ -108,8 +108,12 @@ def alerts(events: list[dict], findings: list[dict]) -> dict:
 
 
 def report(base: dict, workdays: int = 10) -> dict:
+    if workdays < 1:
+        raise ValueError("workdays must be at least 1")
     sc = normal_weeks_scenario(base, workdays)
     run = run_scenario(sc, run_id="normal-weeks")
+    if run.stop_reason != "last_workday":  # a spend, time or manual stop leaves a partial week whose alert counts are not a full evaluation
+        raise RuntimeError(f"run stopped early ({run.stop_reason}) before workday {workdays}; the report would cover a partial week")
     events, findings = run.events(), run.findings.all()
     return {"scenario": sc["name"], "workdays": workdays, "variation": variation(events), "deviations": deviations(events),
             "surges": surge_volume(events, sc), "records_a_defender_sees": records_view(sc), "alerts": alerts(events, findings)}

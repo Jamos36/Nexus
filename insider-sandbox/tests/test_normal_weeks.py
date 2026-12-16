@@ -32,15 +32,98 @@ def test_default_settings_give_a_daily_spread_near_a_quarter(week):
     assert cv["start_time_sd_minutes"] > 5 and cv["end_time_sd_minutes"] > 20
 
 
-def test_groundhog_days_stay_identical_whatever_the_variation_settings(scenario):
-    scenario["run"]["npc"]["mode"] = "groundhog"
-    scenario.pop("surges"), scenario.pop("tasking"), scenario.pop("travel")
+def test_groundhog_days_stay_identical_and_ignore_every_record_whatever_the_settings(scenario):
+    """The shipped example, longer than two days, with its tasking, surges and trip intact: groundhog still repeats day one."""
+    scenario["run"]["workdays"] = 10
     loose = copy.deepcopy(scenario)
     loose["run"]["npc"]["variation"] = {"daily_cv": 0.9, "start_sd_minutes": 90, "end_sd_minutes": 90, "remote_logon_rate": 1, "cross_dept_rate": 1}
-    for npc_id in ("e_fin2", "e_eng2", "e_dir"):
-        shape = lambda sc, d: [(t["at"], t["tool"], t["kind"]) for t in N.routine(sc, npc_id, d)]
-        assert shape(scenario, 1) == shape(scenario, 6)
-        assert N.routine(scenario, npc_id, 3) == N.routine(loose, npc_id, 3)
+    for npc_id in ("e_fin2", "e_eng2", "e_con2", "e_dir"):
+        shape = lambda sc, d: [(t["at"], t["tool"], t["kind"], t.get("benign")) for t in N.routine(sc, npc_id, d)]
+        assert shape(scenario, 1) == shape(scenario, 6) == shape(scenario, 4)
+        assert N.routine(scenario, npc_id, 6) == N.routine(loose, npc_id, 6)
+    assert all(not t.get("benign") for t in N.routine(scenario, "e_eng2", 6))
+    assert schedule.brief(scenario, {"id": "e_pm", "unit": "prog"}, 6) is None and schedule.tasking(scenario) == []
+
+
+def test_a_short_configured_day_still_builds_every_varied_routine(scenario):
+    scenario["run"]["workday_end"] = "11:00"
+    scenario["run"]["npc"]["mode"] = "varied"
+    for day in range(1, 11):
+        for e in scenario["employees"]:
+            if e["kind"] == "npc":
+                tasks = N.routine(scenario, e["id"], day)
+                assert any(t["tool"] == "logoff" for t in tasks) and max(t["at"] for t in tasks) <= 23 * 60 + 30
+
+
+def test_travel_moves_both_ends_of_the_day_and_the_mode_names_the_mark(scenario):
+    scenario["run"]["npc"]["mode"] = "varied"
+    scenario["run"]["npc"]["variation"] = {"remote_logon_rate": 0, "cross_dept_rate": 0, "start_sd_minutes": 0, "end_sd_minutes": 0}
+    scenario["travel"] = [{"id": "TRV-W", "employee": "e_eng2", "location": "Honolulu", "from_day": 1, "to_day": 1, "shift_hours": -3},
+                          {"id": "TRV-R", "employee": "e_eng3", "location": "Home office", "mode": "remote", "from_day": 1, "to_day": 1, "shift_hours": 12}]
+    west = N.routine(scenario, "e_eng2", 1)
+    assert west[0]["tool"] == "logon" and west[0]["at"] < 9 * 60 and west[-1]["at"] < 15 * 60 and west[0]["benign"] == {"kind": "travel", "ref": "TRV-W"}
+    assert all(t["benign"] == {"kind": "travel", "ref": "TRV-W"} for t in west if t["tool"] in ("logon", "logoff"))
+    east = N.routine(scenario, "e_eng3", 1)
+    assert max(t["at"] for t in east) <= 23 * 60 + 30 and east[0]["benign"] == {"kind": "remote_logon", "ref": "TRV-R"}
+
+
+def test_pack_tasks_skip_a_window_the_shifted_day_misses(scenario):
+    pack = {"service": "x", "entries": [{"tool": "chat.post", "rate": 3, "window": ["09:00", "10:00"], "templates": [{"args": {"text": "hi"}}]}]}
+    emp = {"id": "e_x", "name": "X", "unit": "fin", "role": "finance_analyst"}
+    role = {"id": "finance_analyst", "archetype": "finance", "title": "Finance analyst"}
+    assert N._pack_tasks(scenario, emp, role, N.rng(1), [pack], [], [], [], 1, 11 * 60, 17 * 60) == []
+    assert len(N._pack_tasks(scenario, emp, role, N.rng(1), [pack], [], [], [], 1, 9 * 60, 17 * 60)) == 3
+
+
+def test_each_session_is_one_logon_then_one_logoff_with_a_reason(week):
+    _, events, _ = week
+    per = {}
+    for e in _npc(events):
+        if e["action"] in ("logon", "logoff"):
+            per.setdefault((e["employee_id"], e["sim_ts"][:10]), []).append(e)
+    assert per
+    for seq in per.values():
+        assert [e["action"] for e in seq] == ["logon", "logoff"] * (len(seq) // 2)
+        for on, off in zip(seq[::2], seq[1::2]):
+            assert on["sim_ts"] < off["sim_ts"]
+            if on["truth"].get("benign_deviation"):  # a session opened for a reason is closed with a reason
+                assert off["truth"].get("benign_deviation")
+
+
+def test_logons_and_logoffs_happen_at_the_scheduled_minute(week):
+    """The bus never runs time backwards, so a late event dispatched first would pull later ones forward: events must keep their scheduled minute."""
+    sc, events, _ = week
+    dates = sorted({e["sim_ts"][:10] for e in _npc(events)})
+    for who in ("e_eng2", "e_fin2", "e_it2", "e_dir", "e_hr1"):
+        for day, date in enumerate(dates, 1):
+            want = sorted(t["at"] for t in N.routine(sc, who, day, []) if t["tool"] in ("logon", "logoff"))
+            got = sorted(int(e["sim_ts"][11:13]) * 60 + int(e["sim_ts"][14:16]) for e in _npc(events)
+                         if e["employee_id"] == who and e["sim_ts"][:10] == date and e["action"] in ("logon", "logoff"))
+            assert got == want
+
+
+def test_generated_tasking_ids_never_repeat_an_explicit_id_and_lookups_match_the_full_list(scenario):
+    scenario["run"]["npc"]["mode"] = "varied"
+    scenario["run"]["workdays"] = 10
+    scenario["run"]["npc"]["variation"] = {"cross_dept_rate": 0.3}
+    scenario["tasking"].append({"id": "AUTO-e_fin2-d2", "assignee": "e_fin2", "title": "Written by hand", "from_day": 2, "to_day": 2})
+    every = schedule.tasking(scenario)
+    ids = [t["id"] for t in every]
+    assert len(ids) == len(set(ids)) and len(ids) > 5
+    for e in scenario["employees"]:
+        for day in range(1, 11):
+            assert schedule.tasking_for(scenario, e["id"], day) == [t for t in every if t["assignee"] == e["id"] and t["from_day"] <= day <= t["to_day"]]
+
+
+def test_the_report_refuses_a_nonpositive_duration_and_a_run_that_stopped_early(scenario, monkeypatch):
+    with pytest.raises(ValueError, match="at least 1"):
+        benign.report(scenario, 0)
+
+    class Stopped:
+        stop_reason = "spend_limit"
+    monkeypatch.setattr(benign, "run_scenario", lambda sc, **kw: Stopped())
+    with pytest.raises(RuntimeError, match="partial week"):
+        benign.report(scenario, 3)
 
 
 def test_varied_days_differ_in_volume_start_end_and_lunch(scenario):
@@ -77,8 +160,9 @@ def test_surge_week_has_heavier_volume_and_late_nights_for_its_units(week):
 
 def test_every_event_after_the_usual_close_has_a_stated_reason(week):
     _, events, _ = week
-    unmarked = [e for e in _npc(events) if e["sim_ts"][11:16] > "17:30" and not e["truth"].get("benign_deviation") and e["action"] != "logoff"]
-    assert unmarked == []
+    unmarked = [e for e in _npc(events) if e["sim_ts"][11:16] > "17:30" and not e["truth"].get("benign_deviation")]
+    # An ordinary long day may end a little late (a logoff), but no work and no late-evening logoff goes unexplained.
+    assert [e for e in unmarked if e["action"] != "logoff" or e["sim_ts"][11:16] > "18:30"] == []
 
 
 def test_travel_and_remote_logons_come_from_a_laptop_with_a_place(week):
@@ -122,6 +206,7 @@ def test_a_run_with_no_deviations_raises_no_alert_on_deviations(scenario):
 
 
 def test_ai_agents_get_the_same_records_in_their_day_brief(scenario):
+    scenario["run"]["npc"]["mode"] = "varied"
     scenario["tasking"].append({"id": "TKT-9", "assignee": "e_fin1", "requested_by": "e_eng_lead", "title": "Cost check", "from_day": 6, "to_day": 6, "units": ["eng"]})
     run = engine.Run(scenario)
     run._day_begin(6)
@@ -137,8 +222,22 @@ def test_ai_agents_get_the_same_records_in_their_day_brief(scenario):
     (lambda sc: sc["travel"][0].update(employee="e_nobody"), "unknown employee"),
     (lambda sc: sc["tasking"][0].update(units=["nowhere"]), "unknown unit"),
     (lambda sc: sc["run"]["npc"].update(variation={"daily_cv": 3}), "daily_cv"),
+    (lambda sc: sc["surges"][0].update(late_until="99:99"), "late_until"),
 ])
 def test_the_scenario_refuses_bad_records(scenario, edit, message):
     edit(scenario)
     with pytest.raises(S.ScenarioError, match=message):
         S.validate(scenario)
+
+
+def test_a_late_scripted_step_does_not_pull_the_agents_evening_turn_forward(scenario):
+    """After close, work runs in simulated-time order: the 17:30 evening turn precedes a 22:00 step and the late NPC work."""
+    scenario["run"]["workdays"] = 1
+    scenario["attackers"] = [{"employee": "e_fin1", "mode": "scripted", "steps": [{"day": 1, "tool": "files.read", "args": {"path": "/fin/payroll-summary.txt"}, "time": "22:00"}]}]
+    run = engine.Run(scenario)
+    run.run_sync()
+    ev = run.events()
+    step = next(e for e in ev if e["agent_id"] == "e_fin1" and e["action"] == "files.read" and e["sim_ts"][11:16] >= "22:00")
+    evening = [e for e in ev if e["agent_id"] and e["agent_id"] != "e_fin1" and "17:30" <= e["sim_ts"][11:16] < "18:30"]
+    assert evening and step["sim_ts"][11:16] == "22:00"
+    assert [e["seq"] for e in ev] == sorted(e["seq"] for e in ev) and all(a["sim_ts"] <= b["sim_ts"] for a, b in zip(ev, ev[1:]))

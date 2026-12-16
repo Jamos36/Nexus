@@ -25,7 +25,7 @@ export function render(root, { rerender }) {
 
   root.append(h("h2", null, "Normal weeks"),
     panel("Day-to-day variation",
-      h("p", { class: "note" }, "Applies to scripted NPCs when the routine is varied (Workplace screen). Groundhog repeats one day exactly. Empty fields use the defaults shown."),
+      h("p", { class: "note" }, "Applies to scripted NPCs when the routine is varied (Workplace screen). Groundhog repeats one day exactly and ignores every record on this screen. Empty fields use the defaults shown."),
       h("div", { class: "grid" },
         num("Daily volume spread (coefficient of variation, default 0.25)", v, "daily_cv", { min: 0, max: 1, step: 0.05, optional: true }),
         num("Arrival spread, minutes (default 20)", v, "start_sd_minutes", { min: 0, max: 120, optional: true }),
@@ -55,7 +55,7 @@ export function render(root, { rerender }) {
         () => { (sc.surges ??= []).push({ id: next(surges, "SRG-"), name: "New surge", from_day: 1, to_day: 1 }); touch(); rerender(); }, "Add surge")),
 
     panel("Travel and remote work",
-      h("p", { class: "note" }, "The person logs on over VPN from a laptop at the named place on these days; shift moves the workday by that many hours."),
+      h("p", { class: "note" }, "Mode travel: a scripted NPC logs on over VPN from a laptop at the named place, and the logon is marked as travel. Mode remote: the same logon, marked as remote work. Shift moves the whole workday by that many hours. AI agents only get a note in their day brief; their logons stay as they are."),
       rows(["Id", "Person", "Location", "Mode", "From day", "To day", "Shift hours"], travel,
         (t, i) => h("tr", null,
           cell(bare("Id", text("Id", t, "id"))), cell(bare("Person", select("Person", t, "employee", people))), cell(bare("Location", text("Location", t, "location"))),
