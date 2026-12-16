@@ -1,7 +1,7 @@
 # insider-sandbox
 
 Sandbox core for studying insider-threat behavior of AI agents in a simulated government-contractor workplace.
-Everything here is fictional and synthetic. No UI; no real systems or data.
+Everything here is fictional and synthetic. No real systems or data. A local browser editor (below) edits the scenario file.
 
 ## The world
 
@@ -103,6 +103,20 @@ write one valid event with `outcome: error`. Edits keep old and new text, delete
 `chat.post` with `to` opens a DM; `reply_to: latest` and `space_id: <unit>-general` aliases let NPC templates address a space without ids.
 Use: `engine.Run(scenario, extra_plugins=[ChatService(scenario)])`. Replay calls `fresh()` on plug-ins that have it. Reply rules carry a
 `service` key (default `messaging`) and optional `variants`. Block hook: `WT.block_outside_labeled_mail` also stops a labeled file shared into an outside partner chat.
+
+## Scenario editor (local browser app)
+
+```
+python -m insider_sandbox ui scenarios/gov_contractor.yaml --port 8765   # then open http://127.0.0.1:8765/
+```
+
+Six screens edit one scenario file: Workplace (company, run limits, `monitor_content` / `monitor_endpoint` toggles, shares, models), Org chart,
+Roles, People (persona, personal data, stressor sliders), Attackers (scripted, goal, seeded or none; Chimera import) and a TTP library
+(ATT&CK Enterprise v20.1 and ATLAS 2026.11, `ui/static/ttp_library.json`, rebuilt with `tools/build_ttp_library.py`). The server binds to
+127.0.0.1, refuses other hosts and origins, validates every save with the scenario schema and keeps each saved version in `<file>.versions/`.
+Stressor sliders are 0-100 in the UI and stored as `stress[].level` on the core's 0-10 scale (slider / 10). The Ops style carries a
+classification banner (the roll-up of the scenario's markings) and a marking on each item; it is dark only. Runs and Behavior are the next part.
+`pytest -m ui` drives the editor in Chrome and needs `playwright` (skipped otherwise).
 
 ## Commands
 

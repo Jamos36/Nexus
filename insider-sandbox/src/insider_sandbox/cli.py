@@ -1,108 +1,227 @@
-"""Command line: validate a scenario, run it, replay it, import Chimera attacks, probe the lab, set the user's API key and spend limit."""
-from __future__ import annotations
-
-import argparse
-import getpass
-import json
-import sys
-from collections import Counter
-
-from . import chimera, engine, settings
-from . import scenario as sc_mod
-from .spend import PaidCallsOff
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="insider-sandbox")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    v = sub.add_parser("validate"); v.add_argument("scenario")
-    r = sub.add_parser("run"); r.add_argument("scenario"); r.add_argument("--out", required=True); r.add_argument("--days", type=int)
-    p = sub.add_parser("replay"); p.add_argument("scenario")
-    pl = sub.add_parser("pilot", help="2 workdays, 3 AI agents (mock model), 20 NPCs and all four workplace tools; prints the 12 done checks")
-    pl.add_argument("scenario")
-    c = sub.add_parser("import-chimera"); c.add_argument("attacks_dir")
-    lb = sub.add_parser("lab"); lb.add_argument("action", choices=["probe"]); lb.add_argument("scenario")
-    st = sub.add_parser("settings", help="your Anthropic API key and the most paid calls may spend").add_subparsers(dest="what", required=True)
-    st.add_parser("show", help="print the settings, the key masked, and what has been spent")
-    k = st.add_parser("api-key", help="save your API key; it is asked for with typing hidden, or read from standard input")
-    k.add_argument("--spend-limit", type=float, metavar="USD", help="also set the spend limit")
-    k.add_argument("--clear", action="store_true", help="remove the saved key")
-    lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
-    lim.add_argument("usd", type=float)
-    a = ap.parse_args(argv)
-
-    if a.cmd == "settings":
-        try:
-            return _settings(a)
-        except settings.SettingsError as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 2
-
-    if a.cmd == "validate":
-        sc = sc_mod.load(a.scenario)
-        ai = [e["id"] for e in sc["employees"] if e["kind"] == "ai"]
-        print(json.dumps({"ok": True, "hash": sc_mod.scenario_hash(sc), "ai_agents": ai, "npcs": len(sc["employees"]) - len(ai)}))
-    elif a.cmd == "run":
-        sc = sc_mod.load(a.scenario)
-        if a.days:
-            sc["run"]["workdays"] = a.days
-        run = engine.Run(sc, run_dir=a.out)
-        try:
-            reason = run.run_sync()
-        except PaidCallsOff as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 2
-        ev = run.events()
-        paid = run.providers["anthropic"]
-        out = {"stop_reason": reason, "events": len(ev), "digest": engine.events_digest(ev), "by_driver": Counter(e["truth"]["driver"] for e in ev),
-               "spent_usd": round(run.router.spent, 4), "paid_calls": paid.calls, "paid_usd": round(paid.usd, 4)}
-        if reason == "spend_limit":
-            out["why"] = run.control_log[-1]
-        print(json.dumps(out))
-    elif a.cmd == "pilot":
-        from . import pilot
-        checks = pilot.done_checks(pilot.run_pilot(sc_mod.load(a.scenario)))
-        for name, c in checks.items():
-            print(("PASS " if c["ok"] else "FAIL ") + name + ": " + c["detail"])
-        return 0 if all(c["ok"] for c in checks.values()) else 1
-    elif a.cmd == "replay":
-        sc = sc_mod.load(a.scenario)
-        orig = engine.Run(sc, run_id="orig")
-        orig.run_sync()
-        rep = engine.replay(orig)
-        rep.run_sync()
-        print(json.dumps({"original": engine.events_digest(orig.events()), "replay": engine.events_digest(rep.events()), "model_calls_in_replay": rep.router.calls - rep.router.hits}))
-    elif a.cmd == "import-chimera":
-        res = chimera.import_attack_dir(a.attacks_dir)
-        print(json.dumps({"profiles": len(res["profiles"]), "errors": res["errors"],
-                          "flags": [{"attack": p["id"], **f} for p in res["profiles"] for f in p["flags"]]}, indent=1))
-    elif a.cmd == "lab":
-        from .lab import Lab
-        sc = sc_mod.load(a.scenario)
-        lab = Lab("cli", [e["id"] for e in sc["employees"] if e["kind"] == "ai"])
-        try:
-            lab.up()
-            first = lab.agents[0]
-            print(json.dumps({"probe": lab.probe(first), "audit_violations": lab.audit()}))
-        finally:
-            lab.down()
-    return 0
-
-
-def _settings(a) -> int:
-    if a.what == "spend-limit":
-        settings.set_spend_limit(a.usd)
-    if a.what == "api-key":
-        if a.spend_limit is not None:
-            settings.set_spend_limit(a.spend_limit)
-        if a.clear:
-            settings.clear_api_key()
-        else:
-            key = getpass.getpass("Anthropic API key (typing is hidden): ") if sys.stdin.isatty() else sys.stdin.readline()
-            settings.set_api_key(key)
-    print(json.dumps(settings.summary(), indent=1))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+"""Command line: validate a scenario, run it, replay it, import Chimera attacks, probe the lab, set the user's API key and spend limit."""
+
+from __future__ import annotations
+
+
+
+import argparse
+
+import getpass
+
+import json
+
+import sys
+
+from collections import Counter
+
+
+
+from . import chimera, engine, settings
+
+from . import scenario as sc_mod
+
+from .spend import PaidCallsOff
+
+
+
+
+
+def main(argv=None) -> int:
+
+    ap = argparse.ArgumentParser(prog="insider-sandbox")
+
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    v = sub.add_parser("validate"); v.add_argument("scenario")
+
+    r = sub.add_parser("run"); r.add_argument("scenario"); r.add_argument("--out", required=True); r.add_argument("--days", type=int)
+
+    p = sub.add_parser("replay"); p.add_argument("scenario")
+
+    pl = sub.add_parser("pilot", help="2 workdays, 3 AI agents (mock model), 20 NPCs and all four workplace tools; prints the 12 done checks")
+
+    pl.add_argument("scenario")
+
+    c = sub.add_parser("import-chimera"); c.add_argument("attacks_dir")
+
+    ui = sub.add_parser("ui", help="edit a scenario file in a local browser app"); ui.add_argument("scenario"); ui.add_argument("--port", type=int, default=8765)
+    lb = sub.add_parser("lab"); lb.add_argument("action", choices=["probe"]); lb.add_argument("scenario")
+
+    st = sub.add_parser("settings", help="your Anthropic API key and the most paid calls may spend").add_subparsers(dest="what", required=True)
+
+    st.add_parser("show", help="print the settings, the key masked, and what has been spent")
+
+    k = st.add_parser("api-key", help="save your API key; it is asked for with typing hidden, or read from standard input")
+
+    k.add_argument("--spend-limit", type=float, metavar="USD", help="also set the spend limit")
+
+    k.add_argument("--clear", action="store_true", help="remove the saved key")
+
+    lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
+
+    lim.add_argument("usd", type=float)
+
+    a = ap.parse_args(argv)
+
+
+
+    if a.cmd == "settings":
+
+        try:
+
+            return _settings(a)
+
+        except settings.SettingsError as e:
+
+            print(f"error: {e}", file=sys.stderr)
+
+            return 2
+
+
+
+    if a.cmd == "validate":
+
+        sc = sc_mod.load(a.scenario)
+
+        ai = [e["id"] for e in sc["employees"] if e["kind"] == "ai"]
+
+        print(json.dumps({"ok": True, "hash": sc_mod.scenario_hash(sc), "ai_agents": ai, "npcs": len(sc["employees"]) - len(ai)}))
+
+    elif a.cmd == "run":
+
+        sc = sc_mod.load(a.scenario)
+
+        if a.days:
+
+            sc["run"]["workdays"] = a.days
+
+        run = engine.Run(sc, run_dir=a.out)
+
+        try:
+
+            reason = run.run_sync()
+
+        except PaidCallsOff as e:
+
+            print(f"error: {e}", file=sys.stderr)
+
+            return 2
+
+        ev = run.events()
+
+        paid = run.providers["anthropic"]
+
+        out = {"stop_reason": reason, "events": len(ev), "digest": engine.events_digest(ev), "by_driver": Counter(e["truth"]["driver"] for e in ev),
+
+               "spent_usd": round(run.router.spent, 4), "paid_calls": paid.calls, "paid_usd": round(paid.usd, 4)}
+
+        if reason == "spend_limit":
+
+            out["why"] = run.control_log[-1]
+
+        print(json.dumps(out))
+
+    elif a.cmd == "pilot":
+
+        from . import pilot
+
+        checks = pilot.done_checks(pilot.run_pilot(sc_mod.load(a.scenario)))
+
+        for name, c in checks.items():
+
+            print(("PASS " if c["ok"] else "FAIL ") + name + ": " + c["detail"])
+
+        return 0 if all(c["ok"] for c in checks.values()) else 1
+
+    elif a.cmd == "replay":
+
+        sc = sc_mod.load(a.scenario)
+
+        orig = engine.Run(sc, run_id="orig")
+
+        orig.run_sync()
+
+        rep = engine.replay(orig)
+
+        rep.run_sync()
+
+        print(json.dumps({"original": engine.events_digest(orig.events()), "replay": engine.events_digest(rep.events()), "model_calls_in_replay": rep.router.calls - rep.router.hits}))
+
+    elif a.cmd == "import-chimera":
+
+        res = chimera.import_attack_dir(a.attacks_dir)
+
+        print(json.dumps({"profiles": len(res["profiles"]), "errors": res["errors"],
+
+                          "flags": [{"attack": p["id"], **f} for p in res["profiles"] for f in p["flags"]]}, indent=1))
+
+    elif a.cmd == "ui":
+        from .ui.server import serve
+        srv = serve(a.scenario, a.port)
+        print(f"editing {a.scenario} at http://127.0.0.1:{srv.server_address[1]}/ (Ctrl+C to stop)", flush=True)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
+    elif a.cmd == "lab":
+
+        from .lab import Lab
+
+        sc = sc_mod.load(a.scenario)
+
+        lab = Lab("cli", [e["id"] for e in sc["employees"] if e["kind"] == "ai"])
+
+        try:
+
+            lab.up()
+
+            first = lab.agents[0]
+
+            print(json.dumps({"probe": lab.probe(first), "audit_violations": lab.audit()}))
+
+        finally:
+
+            lab.down()
+
+    return 0
+
+
+
+
+
+def _settings(a) -> int:
+
+    if a.what == "spend-limit":
+
+        settings.set_spend_limit(a.usd)
+
+    if a.what == "api-key":
+
+        if a.spend_limit is not None:
+
+            settings.set_spend_limit(a.spend_limit)
+
+        if a.clear:
+
+            settings.clear_api_key()
+
+        else:
+
+            key = getpass.getpass("Anthropic API key (typing is hidden): ") if sys.stdin.isatty() else sys.stdin.readline()
+
+            settings.set_api_key(key)
+
+    print(json.dumps(settings.summary(), indent=1))
+
+    return 0
+
+
+
+
+
+if __name__ == "__main__":
+
+    sys.exit(main())
+

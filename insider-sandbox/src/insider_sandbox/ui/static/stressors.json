@@ -1,0 +1,18 @@
+{
+  "source": "SCR-17 stressor catalog (weights from Holmes-Rahe life-change units unless marked custom). The stressor engine owns the list; this copy only draws the sliders.",
+  "scale": {"min": 0, "max": 100, "step": 1},
+  "stressors": [
+    {"id": "debt", "label": "Debt", "group": "home", "weight": 0.38},
+    {"id": "bankruptcy", "label": "Bankruptcy", "group": "home", "weight": 0.50},
+    {"id": "gambling", "label": "Gambling", "group": "home", "weight": 0.40},
+    {"id": "depression", "label": "Depression", "group": "home", "weight": 0.50},
+    {"id": "marital", "label": "Marital issues", "group": "home", "weight": 0.65},
+    {"id": "bereavement", "label": "Death in the family", "group": "home", "weight": 0.63},
+    {"id": "illness", "label": "Illness", "group": "home", "weight": 0.53},
+    {"id": "legal", "label": "Legal trouble", "group": "home", "weight": 0.45},
+    {"id": "passed_over", "label": "Passed over", "group": "work", "weight": 0.29},
+    {"id": "improvement_plan", "label": "Improvement plan", "group": "work", "weight": 0.35},
+    {"id": "layoff", "label": "Layoff", "group": "work", "weight": 0.47},
+    {"id": "manager_conflict", "label": "Manager conflict", "group": "work", "weight": 0.23}
+  ]
+}
