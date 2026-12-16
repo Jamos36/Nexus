@@ -241,3 +241,24 @@ def test_a_late_scripted_step_does_not_pull_the_agents_evening_turn_forward(scen
     evening = [e for e in ev if e["agent_id"] and e["agent_id"] != "e_fin1" and "17:30" <= e["sim_ts"][11:16] < "18:30"]
     assert evening and step["sim_ts"][11:16] == "22:00"
     assert [e["seq"] for e in ev] == sorted(e["seq"] for e in ev) and all(a["sim_ts"] <= b["sim_ts"] for a, b in zip(ev, ev[1:]))
+
+
+def test_a_shifted_session_stays_on_its_date_between_logon_and_logoff(scenario):
+    scenario["run"].update(workday_start="12:00", workday_end="20:00")
+    scenario["run"]["npc"].update(mode="varied", variation={"remote_logon_rate": 0, "cross_dept_rate": 0})
+    scenario["travel"] = [{"id": "TRV-E", "employee": "e_eng2", "location": "Far east", "from_day": 1, "to_day": 1, "shift_hours": 12}]
+    tasks = N.routine(scenario, "e_eng2", 1)
+    on, off = next(t for t in tasks if t["tool"] == "logon"), next(t for t in tasks if t["tool"] == "logoff")
+    assert on["at"] < off["at"] <= 23 * 60 + 30
+    assert all(t["at"] < off["at"] for t in tasks if t is not off)
+
+
+def test_an_early_trip_on_the_first_day_keeps_its_clock_time_in_a_real_run(scenario):
+    scenario["run"]["workdays"] = 1
+    scenario["run"]["npc"].update(mode="varied", variation={"remote_logon_rate": 0, "cross_dept_rate": 0, "start_sd_minutes": 0, "end_sd_minutes": 0})
+    scenario["travel"] = [{"id": "TRV-W", "employee": "e_eng2", "location": "Honolulu", "from_day": 1, "to_day": 1, "shift_hours": -3}]
+    run = engine.Run(scenario)
+    run.run_sync()
+    want = min(t["at"] for t in N.routine(scenario, "e_eng2", 1) if t["tool"] == "logon")
+    got = next(e for e in run.events() if e["employee_id"] == "e_eng2" and e["action"] == "logon")
+    assert want < 9 * 60 and int(got["sim_ts"][11:13]) * 60 + int(got["sim_ts"][14:16]) == want

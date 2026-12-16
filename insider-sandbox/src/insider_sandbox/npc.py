@@ -112,8 +112,9 @@ def _shape(sc, cfg, emp, day):
         shift = round(tr.get("shift_hours", 0) * 60)
         sh["start"] += shift  # the whole day moves, so a negative shift opens before workday_start and the engine dispatches it
         sh["end"] += shift
-    sh["start"] = max(sh["start"], -ws)
-    sh["end"] = min(max(sh["end"], ws + sh["start"] + min(150, we - ws)), LAST_MINUTE)  # a day never runs into the next date
+    floor = min(150, we - ws)
+    sh["start"] = min(max(sh["start"], -ws), LAST_MINUTE - floor - ws)  # the whole session, not just its end, stays on this date
+    sh["end"] = min(max(sh["end"], ws + sh["start"] + floor), LAST_MINUTE)
     return sh
 
 
@@ -188,6 +189,8 @@ def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
                               "args": {"to": a["id"], "subject": subj, "body": f"{emp['name']} ({role['title']}) asks {a['name']}: {subj.lower()}. Please reply today."}})
     tasks += _tasked(sc, emp, npc_id, day, rng(cfg["npc_seed"], "tasked", npc_id, day), sh, lo, hi)
     off = {"at": end - r.randint(0, 20), "tool": "logoff", "args": {}, "kind": "logoff"}
+    for t in tasks:  # requests and follow-ups drawn from fixed offsets can land past a short or shifted session's end
+        t["at"] = min(t["at"], off["at"] - 1)
     tasks.append(off)
     for t in tasks:  # a session's own logon and logoff carry its reason; work outside the usual hours carries the surge or trip behind it
         outside = t["at"] >= we or t["at"] < ws

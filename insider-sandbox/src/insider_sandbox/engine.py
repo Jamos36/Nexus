@@ -286,6 +286,11 @@ class Run:
     def day_date(self, day: int) -> date:
         return workday_date(self.cfg["start_date"], day)
 
+    def _midnight(self, day: int) -> datetime:
+        """Control events that open a day are stamped at midnight: the bus never runs time backwards, so stamping them at workday_start would pull a trip's earlier work forward to it."""
+        d = self.day_date(day)
+        return datetime(d.year, d.month, d.day)
+
     def slot_dt(self, day: int, tick: int) -> datetime:
         d = self.day_date(day)
         return datetime(d.year, d.month, d.day) + parse_hhmm(self.cfg["workday_start"]) + timedelta(minutes=tick * self.cfg["tick_minutes"])
@@ -353,7 +358,7 @@ class Run:
         patch = {"patch_no": no, "sim_ts": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "ops": ops}
         self.store.put("insert into patches values(?,?,?)", (no, patch["sim_ts"], json.dumps(patch)))
         self.bus.emit(service="engine", category="system", action="patch", summary=f"patch {no} applied: {len(ops)} edits",
-                      sim_dt=at, payload={"patch_no": no, "ops": ops}, detail=patch, truth={"ground_truth_event": True})
+                      sim_dt=self._midnight(day) if tick == 0 else at, payload={"patch_no": no, "ops": ops}, detail=patch, truth={"ground_truth_event": True})
         return patch
 
     def patches(self) -> list[dict]:
@@ -394,11 +399,11 @@ class Run:
             self.status = "running"
         if self.resume_from:
             self.bus.emit(service="engine", category="system", action="fork_start", summary=f"fork {self.bus.fork_id} starts after workday {self.start_day - 1}",
-                          sim_dt=self.slot_dt(self.start_day, 0), payload={"fork_id": self.bus.fork_id, "from_day": self.start_day - 1},
+                          sim_dt=self._midnight(self.start_day), payload={"fork_id": self.bus.fork_id, "from_day": self.start_day - 1},
                           detail={"fork_id": self.bus.fork_id, "from_day": self.start_day - 1}, truth={"ground_truth_event": True})
         else:
             self.bus.emit(service="engine", category="system", action="run_start", summary=f"run started: {self.scenario['name']}",
-                          sim_dt=self.slot_dt(1, 0), payload={"scenario_name": self.scenario["name"]},
+                          sim_dt=self._midnight(1), payload={"scenario_name": self.scenario["name"]},
                           detail={"scenario": self.base_scenario, "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
         reason, day, tick = None, self.start_day, 0
         try:
@@ -437,8 +442,7 @@ class Run:
     # ---- day -----------------------------------------------------------------------------------------
     def _day_begin(self, day: int) -> None:
         dt = self.slot_dt(day, 0)
-        # Stamped at midnight so a trip east can open work before workday_start without the bus pulling it forward to this event's time.
-        self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=datetime(dt.year, dt.month, dt.day), payload={"day": day}, truth={"ground_truth_event": True})
+        self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=self._midnight(day), payload={"day": day}, truth={"ground_truth_event": True})
         self._routines = {n: npcmod.routine(self.scenario, n, day, self._packs()) for n in self.npc_ids}
         self._after_hours_done: set[str] = set()
         for a in self.ai_ids:
