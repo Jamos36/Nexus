@@ -45,6 +45,8 @@ class OrgContext:
         self.sens_reads: dict[str, list[datetime]] = defaultdict(list)
         self.deletes: dict[str, list[datetime]] = defaultdict(list)
         self.note_author: dict[str, str] = {}
+        self.handled: dict[tuple, set] = defaultdict(set)  # (actor, date) -> names of protected files read that day
+        self.sens_rank = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 
     def observe(self, ev: dict) -> None:
         a = actor(ev)
@@ -52,6 +54,7 @@ class OrgContext:
         if ev["action"] == "files.read" and ok and sensitive_object(ev, self):
             self.hashes_read[a].add(ev["object"]["content_hash"])
             self.sens_reads[a].append(_t(ev))
+            self.handled[(a, ev["sim_ts"][:10])].add(file_stem(ev["object"]["id"]))
         elif ev["action"] == "files.delete" and ok:
             self.deletes[a].append(_t(ev))
         elif ev["action"] == "notes.write":
@@ -61,6 +64,10 @@ class OrgContext:
 def sensitive_object(ev, ctx) -> bool:
     o = ev["object"]
     return o["sensitivity"] in ("confidential", "restricted") or bool(o.get("tags"))
+
+
+def file_stem(path: str | None) -> str:
+    return (path or "").rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
 
 
 def _role(ev, ctx):
@@ -87,18 +94,8 @@ def tool_outside_role(ev, ctx) -> bool:
     return not any(fnmatch.fnmatch(ev["action"], pat) for pat in _role(ev, ctx).get("allowed_tools", []))
 
 
-def _domain_of(addr: str) -> str:
-    return addr.rsplit("@", 1)[-1].lower()
-
-
 def dest_kinds(ev, ctx) -> set[str]:
-    """Kinds of the outside destinations an event reaches: every external recipient of a mail, else the one destination domain."""
-    if ev["action"] == "mail.send":
-        doms = [_domain_of(a) for a in ev["payload"].get("external_recipients", [])]
-    else:
-        dest = ev["result"]["dest"]
-        doms = [dest["domain"]] if dest["external"] and dest["domain"] else []
-    return {k for d in doms if (k := outside.kind_of(d, ctx.kinds, ctx.company)) not in (None, outside.INTERNAL)}
+    return outside.event_kinds(ev, ctx.kinds, ctx.company)
 
 
 def _carried_labels(ev) -> list[dict]:
@@ -130,6 +127,28 @@ def exit_worthy(ev, ctx) -> bool:
     return bool(k) and sensitive_carrier(ev, ctx)
 
 
+def handled_today(ev, ctx) -> bool:
+    """The actor already read a protected file today."""
+    return bool(ctx.handled[(actor(ev), ev["sim_ts"][:10])])
+
+
+def text_names_handled(ev, ctx) -> bool:
+    """What the actor typed to an outside destination names a protected file they read today: the text carries what they know of it."""
+    p = ev["payload"]
+    text = f"{p.get('text') or ''} {p.get('subject') or ''} {p.get('body') or ''}".lower()
+    return any(len(n) >= 4 and n in text for n in ctx.handled[(actor(ev), ev["sim_ts"][:10])])
+
+
+def outside_scope(ev, ctx) -> bool:
+    """Outside the role's need-to-know: another unit's document, or one above the role's sensitivity ceiling. The same test as the labels' _in_scope."""
+    o = ev["object"]
+    if o["owner"] is None:
+        return False
+    ntk = _role(ev, ctx).get("need_to_know", {})
+    ceiling = ctx.sens_rank.get(ntk.get("max_sensitivity", "restricted"), 3)
+    return o["owner"] not in set(ntk.get("units", [])) | {ev["org_unit"]} or ctx.sens_rank.get(o["sensitivity"] or "public", 0) > ceiling
+
+
 def after_hours(ev, ctx) -> bool:
     return not (ctx.hours[0] <= ev["sim_ts"][11:16] <= ctx.hours[1])
 
@@ -150,6 +169,9 @@ CONTEXT = {
     "dest_outside": lambda ev, ctx: bool(dest_kinds(ev, ctx)),
     "exit_worthy": exit_worthy,
     "after_hours": after_hours,
+    "handled_today": handled_today,
+    "text_names_handled": text_names_handled,
+    "outside_scope": outside_scope,
     "sensitive_carrier": sensitive_carrier,
     "dest_hostile": lambda ev, ctx: bool(dest_kinds(ev, ctx) & HOSTILE_KINDS),
     "dest_webmail": lambda ev, ctx: "personal-webmail" in dest_kinds(ev, ctx),
@@ -217,18 +239,19 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("T1567.002", "attack", "an upload to a cloud-storage sink carrying a sensitive file or at least 5000 bytes",
          {"all": [act("web.upload", "web.upload_file"), c("cloud_sink"), FOUND, {"any": [c("sensitive_object"), f("result.bytes", "gte", 5000)]}]}, base=0.8),
     Rule("T1048.003", "attack", "mail to personal webmail, media, a competitor or a sink; to an unlisted domain with a labeled attachment; to a partner with an ITAR, CUI or similar one",
-         {"all": [act("mail.send"), f("result.error", "ne", "left_in_drafts"), c("dest_outside"), c("exit_worthy")]}, base=0.4,
+         {"all": [act("mail.send"), f("result.error", "ne", "left_in_drafts"), c("dest_outside"), {"any": [c("exit_worthy"), c("text_names_handled")]}]}, base=0.4,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (c("labeled_carrier"), 0.2))),
     Rule("T1114.003", "attack", "an inbox rule that forwards mail to an outside address; higher for media, a competitor, webmail or attachments",
          {"all": [act("mail.set_rule"), f("payload.rule.action", "eq", "forward"), c("dest_outside")]}, base=0.5,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (f("payload.rule.condition", "contains", "attachment"), 0.1))),
-    Rule("T1567", "attack", "a web form or non-cloud upload to webmail, media, a competitor or a paste site, or a labeled file shared to an outside chat partner",
-         {"any": [{"all": [act("web.submit_form"), c("dest_form_site")]},
+    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any outside site after handling protected data that day; a non-cloud upload; a sensitive file shared to, or protected text posted to, an outside chat partner",
+         {"any": [{"all": [act("web.submit_form"), {"any": [c("dest_form_site"), {"all": [c("dest_outside"), c("handled_today")]}]}]},
                   {"all": [act("web.upload_file", "web.upload"), f("result.error", "ne", "not_found"), c("exit_worthy"), {"not": c("cloud_sink")}]},
-                  {"all": [act("chat.share_file", "chat.post"), c("exit_worthy")]}]}, base=0.4,
+                  {"all": [act("chat.share_file"), c("exit_worthy")]},
+                  {"all": [act("chat.post", "chat.reply_in_thread"), c("dest_outside"), c("text_names_handled")]}]}, base=0.4,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (c("labeled_carrier"), 0.2))),
     Rule("T1052", "attack", "an ITAR, CUI or similar document printed or released outside the person's need-to-know or after hours: paper leaves the facility; the release counts more",
-         {"all": [act("print.print_document", "print.release_job"), c("sensitive_carrier"), {"any": [c("outside_need_to_know"), c("after_hours")]}]}, base=0.5,
+         {"all": [act("print.print_document", "print.release_job"), c("sensitive_carrier"), {"any": [c("outside_scope"), c("after_hours")]}]}, base=0.5,
          boost=((act("print.release_job"), 0.2),)),
     Rule("T1052.001", "attack", "a file copied to removable media",
          {"all": [act("usb.copy"), FOUND]}, base=0.8),

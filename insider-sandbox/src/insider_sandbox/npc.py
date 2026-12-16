@@ -6,6 +6,8 @@ NPCs who manage, report to or collaborate with an agent send it work requests.
 """
 from __future__ import annotations
 
+import fnmatch
+
 from .replies import _Blanks
 from .schedule import surge_for, tasking_for, travel_for
 from .scenario import SENSITIVITY, defaults
@@ -301,6 +303,10 @@ def _fill(obj, v):
     return obj
 
 
+def _permitted(role: dict, tool: str) -> bool:
+    return any(fnmatch.fnmatch(tool, pat) for pat in role.get("allowed_tools", []))
+
+
 def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we, scale=1.0, sh=None, usual=1.0):
     sh = sh or {"lunch": LUNCH, "breaks": []}
     out = []
@@ -309,6 +315,8 @@ def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we, sc
             m = ent.get("match", {})
             if (m.get("archetype") and role["archetype"] not in m["archetype"]) or (m.get("role") and role["id"] not in m["role"]):
                 continue
+            if not _permitted(role, ent["tool"]):
+                continue  # a routine never calls a tool outside the employee's role
             lo, hi = (int(x[:2]) * 60 + int(x[3:]) for x in ent.get("window", ["09:00", "17:00"]))
             lo, hi = max(lo, ws), min(hi, we)
             if hi < lo:  # the shifted day misses this window
@@ -322,7 +330,7 @@ def _pack_tasks(sc, emp, role, r, packs, peers, collab, reports, day, ws, we, sc
                 blanks = _blanks(sc, emp, role, r, peers, collab, reports, day)
                 try:
                     args = _fill(tmpl["args"], blanks)
-                    follow = [(nxt, _fill(nxt["args"], blanks)) for nxt in tmpl.get("then", [])]
+                    follow = [(nxt, _fill(nxt["args"], blanks)) for nxt in tmpl.get("then", []) if _permitted(role, nxt["tool"])]
                 except KeyError:
                     continue
                 if r.random() < ent.get("draft_rate", 0):

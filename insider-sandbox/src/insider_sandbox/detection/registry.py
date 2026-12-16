@@ -1,6 +1,6 @@
 """The detection registry: one entry per active technique, generated from the two pinned files.
 
-Entry status: `rule` (a working predicate and threshold, the 21 starters), `placeholder` (the lab emits a data component the technique's MITRE
+Entry status: `rule` (a working predicate and threshold, the starters in `rules.RULES`), `placeholder` (the lab emits a data component the technique's MITRE
 analytics read, so a data-component predicate is recorded but not run) or `empty`.
 """
 from __future__ import annotations

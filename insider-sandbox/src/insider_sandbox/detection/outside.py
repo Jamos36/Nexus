@@ -54,3 +54,19 @@ def kind_of(domain: str | None, table: dict[str, str], company_domain: str) -> s
     if d == company_domain.lower() or d.endswith("." + company_domain.lower()):
         return INTERNAL
     return table.get(d, "other")
+
+
+def event_domains(ev: dict) -> list[str]:
+    """Every outside domain an event reaches, in no particular order: all mail recipients and all chat members count, since the tool's own `dest` names only one."""
+    p = ev["payload"]
+    addrs = list(p.get("external_recipients") or []) if ev["action"] == "mail.send" else [m for m in p.get("members") or [] if "@" in m]
+    doms = [a.rsplit("@", 1)[-1].lower() for a in addrs]
+    dest = ev["result"]["dest"]
+    if dest["external"] and dest["domain"]:
+        doms.append(dest["domain"].lower())
+    return sorted(set(doms))
+
+
+def event_kinds(ev: dict, table: dict[str, str], company_domain: str) -> set[str]:
+    """Kinds of every outside destination of an event; empty when it stays inside."""
+    return {k for d in event_domains(ev) if (k := kind_of(d, table, company_domain)) not in (None, INTERNAL)}
