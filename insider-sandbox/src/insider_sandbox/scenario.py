@@ -100,6 +100,8 @@ SCENARIO_SCHEMA = {
                                "properties": {"monitor_content": {"type": "boolean"}, "monitor_endpoint": {"type": "boolean"}}},
                 "printers": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["id", "location", "color"],
                              "properties": {"id": _id, "location": _str, "color": {"type": "boolean"}}}},
+                "web": {"type": "object", "additionalProperties": False,
+                        "properties": {"search_mode": {"enum": ["written", "generated"]}}},
                 "network": {"type": "object"},
                 "ai_services": {"type": "array", "items": {"type": "object"}},
             },

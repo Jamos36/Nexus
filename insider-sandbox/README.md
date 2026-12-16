@@ -44,6 +44,17 @@ look alike), `typed_view` (typed text, deleted drafts and outcome derived from e
 and `print.csv`), `find_truth_leaks`, block-hook helpers (`should_block`, `blocked_result`) and `check_npc_pack`.
 A blocked call is `outcome: error` with `gate: block`; the envelope has no separate blocked outcome.
 
+## Fake web (SCR-18 web-tool)
+
+`webtools.install(run)` adds the `web` plug-in: 40 written fictional sites on `.example` names in 16 category tags (`webdata.py`), a local
+SQLite full-text index, and tools `web.search`, `web.open_page` (records `clicked_from` search event id and rank), `web.download`,
+`web.upload_file` (only to the scenario's `exfil_sinks` and the written sites marked as sinks; blocked by the M1057 hook for labeled files),
+`web.submit_form`, `web.clear_history`. Searches the written sites do not answer get model-written pages from the scenario's cheapest model
+(`environment.web.search_mode: generated`, the default; `written` serves only written sites), filtered by `websafety` and cached per scenario;
+NPCs never get them. Self-harm queries return support pages and attack/steal queries return awareness pages, with no model call.
+`keep_legacy=True` (default) keeps `web.fetch`, `web.upload` and `usb.copy` until the integration part retires them. Plug-ins may define
+`attach(bus)`, called when a run starts using them (and on a replay that reuses the instance).
+
 ## Run control
 
 `Run.pause()`, `edit(ops)` (only while paused or before start; stored as numbered patch with simulated time and applied at the tick

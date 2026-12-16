@@ -64,6 +64,10 @@ class ServicePlugin:
         """Called once at the end of each workday, after evening turns; returns system events as in ToolResult.system_events."""
         return []
 
+    def attach(self, bus: "EventBus") -> None:
+        """Optional: called when a run starts using this plug-in instance (also for a replay that reuses it). Reset per-run state and
+        subscribe to the bus here."""
+
     def npc_pack(self) -> dict | None:
         """Optional NPC pack (see npc.PACK_FORMAT): action templates the NPC scheduler plays through this plug-in's tools."""
         return None

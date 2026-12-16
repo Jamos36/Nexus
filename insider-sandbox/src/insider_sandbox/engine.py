@@ -90,6 +90,7 @@ class Run:
         self._register_schemas()
         for p in self.world.plugins.values():
             p.reset()
+            p.attach(self.bus)
         self.detectors: list[Detector] = list(detectors)
         self.context_hooks = {"stress": self._stress_hook}
         self.replay = replay_cache_from is not None
@@ -139,6 +140,7 @@ class Run:
         """Register a service plug-in: its tools become callable and its payload schemas become mandatory."""
         self.world.add_plugin(plugin)
         self.registry.register(plugin.name, plugin.payload_schemas())
+        plugin.attach(self.bus)
         self._extra_plugins += (plugin,)
 
     def _packs(self) -> list[dict]:
