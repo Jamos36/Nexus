@@ -53,9 +53,11 @@ export function prune(node, key) {
 }
 
 export async function save() {
-  prune(S.sc);
+  // Prune a copy: screens keep writing into the containers they created, so the live scenario must keep them.
+  const out = JSON.parse(JSON.stringify(S.sc));
+  prune(out);
   try {
-    const r = await api("/api/scenario", { method: "PUT", headers: JSON_HDR, body: JSON.stringify({ scenario: S.sc, base_hash: S.hash }) });
+    const r = await api("/api/scenario", { method: "PUT", headers: JSON_HDR, body: JSON.stringify({ scenario: out, base_hash: S.hash }) });
     S.hash = r.hash; S.saved = JSON.stringify(S.sc); S.dirty = false; S.status = `Saved version ${r.version} (${r.hash})`;
     await validate();
     return null;

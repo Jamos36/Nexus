@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from conftest import EXAMPLE, FIXTURES
-from insider_sandbox import scenario as S
+from insider_sandbox import norms, scenario as S, workplace as W
 from insider_sandbox.ui.server import serve
 
 
@@ -76,19 +76,21 @@ def test_save_after_the_file_changed_elsewhere_is_a_conflict(ui):
     assert yaml.safe_load(path.read_text(encoding="utf-8"))["version"] == "9.9.9"
 
 
-def test_monitoring_toggles_default_on_and_persist_when_off(ui):
+def test_monitoring_toggles_saved_by_the_editor_reach_the_workplace_tools(ui):
     call, path = ui
     cur = call("GET", "/api/scenario")[1]
-    assert S.monitoring(cur["scenario"]) == {"monitor_content": True, "monitor_endpoint": True}
     sc = cur["scenario"]
-    sc["environment"]["monitor_content"] = False
-    sc["environment"]["monitor_endpoint"] = False
+    assert W.monitoring(sc) == {"monitor_content": True, "monitor_endpoint": True}
+    sc["environment"]["monitoring"] = {"monitor_content": False, "monitor_endpoint": False}
     assert call("PUT", "/api/scenario", {"scenario": sc, "base_hash": cur["hash"]})[0] == 200
-    assert S.monitoring(S.load(path)) == {"monitor_content": False, "monitor_endpoint": False}
+    saved = S.load(path)
+    assert W.monitoring(saved) == {"monitor_content": False, "monitor_endpoint": False}
+    notice = norms.monitoring_notice(saved)  # the logon notice names exactly the layers that are on
+    assert "what you type and send" not in notice and "activity on your workstation" not in notice
 
 
 def test_monitoring_toggle_must_be_a_boolean(scenario):
-    scenario["environment"]["monitor_content"] = "off"
+    scenario["environment"]["monitoring"] = {"monitor_content": "off"}
     with pytest.raises(S.ScenarioError, match="monitor_content"):
         S.validate(scenario)
 

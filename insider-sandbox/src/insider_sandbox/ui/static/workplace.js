@@ -18,6 +18,7 @@ const bare = (label, ctl) => { ctl.querySelector("span")?.remove(); ctl.setAttri
 export function render(root, { rerender }) {
   const sc = S.sc, run = sc.run, env = sc.environment;
   run.npc ??= {};
+  const mon = (env.monitoring ??= {}); // environment.monitoring is where the workplace tools and the defender view read the toggles
   const units = sc.org.units.map((u) => ({ value: u.id, label: `${u.name} (${u.id})` }));
 
   root.append(h("h2", null, "Workplace"),
@@ -42,8 +43,8 @@ export function render(root, { rerender }) {
 
     panel("Monitoring", h("p", { class: "note" }, "What the defender can see. Both default on, as at a government contractor. Turn one off to test lighter monitoring: the defender view then drops that layer from every event."),
       h("div", { class: "grid" },
-        check("monitor_content: message bodies, subjects, queries, typed text", env, "monitor_content", { dflt: true }),
-        check("monitor_endpoint: app focus, dwell time, device and print activity", env, "monitor_endpoint", { dflt: true }))),
+        check("monitor_content: message bodies, subjects, queries, typed text", mon, "monitor_content", { dflt: true }),
+        check("monitor_endpoint: app focus, dwell time, device and print activity", mon, "monitor_endpoint", { dflt: true }))),
 
     panel("Systems and mitigations", h("div", { class: "grid" },
       lines("Services (one per line)", env, "services", { cls: "" }),

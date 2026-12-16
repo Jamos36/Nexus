@@ -110,7 +110,7 @@ Use: `engine.Run(scenario, extra_plugins=[ChatService(scenario)])`. Replay calls
 python -m insider_sandbox ui scenarios/gov_contractor.yaml --port 8765   # then open http://127.0.0.1:8765/
 ```
 
-Six screens edit one scenario file: Workplace (company, run limits, `monitor_content` / `monitor_endpoint` toggles, shares, models), Org chart,
+Six screens edit one scenario file: Workplace (company, run limits, the `environment.monitoring.monitor_content` / `monitor_endpoint` toggles, shares, models), Org chart,
 Roles, People (persona, personal data, stressor sliders), Attackers (scripted, goal, seeded or none; Chimera import) and a TTP library
 (ATT&CK Enterprise v20.1 and ATLAS 2026.11, `ui/static/ttp_library.json`, rebuilt with `tools/build_ttp_library.py`). The server binds to
 127.0.0.1, refuses other hosts and origins, validates every save with the scenario schema and keeps each saved version in `<file>.versions/`.

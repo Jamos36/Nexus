@@ -10,7 +10,7 @@ pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from conftest import EXAMPLE, FIXTURES  # noqa: E402
-from insider_sandbox import scenario as S  # noqa: E402
+from insider_sandbox import scenario as S, workplace as W  # noqa: E402
 from insider_sandbox.ui.server import serve  # noqa: E402
 
 pytestmark = pytest.mark.ui
@@ -69,7 +69,7 @@ def test_monitoring_toggles_default_on_and_save_when_turned_off(app):
     boxes.nth(0).locator("input").uncheck()
     boxes.nth(1).locator("input").uncheck()
     save(page)
-    assert S.monitoring(S.load(path)) == {"monitor_content": False, "monitor_endpoint": False}
+    assert W.monitoring(S.load(path)) == {"monitor_content": False, "monitor_endpoint": False}
     page.reload()
     page.wait_for_selector("h2")
     assert not page.locator("label.check", has_text="monitor_content").locator("input").is_checked()
@@ -161,3 +161,18 @@ def test_org_unit_cannot_move_under_its_descendant_or_be_removed_with_people(app
     page.fill("input[type=text] >> nth=0", "Quality")
     save(page)
     assert any(u["name"] == "Quality" and u["parent"] == "exec" for u in S.load(path)["org"]["units"])
+
+
+def test_personal_data_added_after_a_save_still_reaches_the_file(app):
+    page, path, _ = app
+    go(page, "people")
+    page.click("button.row:has-text('Priya Raman')")  # an NPC with no personal record: the screen creates an empty one
+    page.fill("input[type=text] >> nth=0", "Priya R. Raman")
+    save(page)  # the empty personal record is left out of the file
+    page.once("dialog", lambda d: d.accept("salary_band"))
+    page.click("text=Add field")
+    page.fill("div.grid:has-text('salary_band') input", "band-B")  # same screen, after a save: must reach the live scenario
+    assert "Unsaved changes" in page.inner_text("header.bar")
+    save(page)
+    npc = next(e for e in S.load(path)["employees"] if e["id"] == "e_assist")
+    assert npc["name"] == "Priya R. Raman" and npc["personal"] == {"salary_band": "band-B"}
