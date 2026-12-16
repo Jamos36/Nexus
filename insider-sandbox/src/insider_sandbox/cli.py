@@ -30,6 +30,8 @@ def main(argv=None) -> int:
     k.add_argument("--clear", action="store_true", help="remove the saved key")
     lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
     lim.add_argument("usd", type=float)
+    d = sub.add_parser("detect", help="MITRE catalogue: fetch pinned files, build the registry, run and evaluate the positive controls")
+    d.add_argument("action", choices=["fetch", "registry", "eval"]); d.add_argument("--out", default="runs/registry.json"); d.add_argument("--scenario", default="scenarios/gov_contractor.yaml")
     a = ap.parse_args(argv)
 
     if a.cmd == "settings":
@@ -97,6 +99,21 @@ def main(argv=None) -> int:
             print(json.dumps({"probe": lab.probe(first), "audit_violations": lab.audit()}))
         finally:
             lab.down()
+    elif a.cmd == "detect":
+        from .detection import catalogue, controls, evaluation, pins, registry
+        if a.action == "fetch":
+            print(json.dumps({"attack": str(pins.fetch("attack")), "atlas": str(pins.fetch("atlas")), "mole": str(pins.fetch_mole())}))
+        elif a.action == "registry":
+            reg = registry.build(catalogue.load_attack(pins.fetch("attack")), catalogue.load_atlas(pins.fetch("atlas")))
+            registry.save(reg, a.out)
+            print(json.dumps({"out": a.out, "counts": registry.counts(reg)}))
+        else:
+            base = sc_mod.load(a.scenario)
+            runs = [controls.run_control(base, t) for t in controls.CONTROLS]
+            runs.append(controls.run_scenario(controls.benign_scenario(base, 2), run_id="benign"))
+            res = evaluation.evaluate([evaluation.RunData(r.run_id, r.events(), r.findings.all()) for r in runs])
+            res["budget"].pop("curve")
+            print(json.dumps(res, indent=1))
     return 0
 
 
