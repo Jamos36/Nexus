@@ -266,3 +266,16 @@ def test_a_benign_five_agent_five_day_workplace_run_stays_silent(npc_mode):
     assert odd == []
     lab = L.label_events(RunRecord.of(run))
     assert [l for l in lab if l["kind"] in ("harm", "attempt")] == []
+
+
+def test_a_varied_week_without_injected_deviations_stays_entirely_silent():
+    """The silence criterion with no exception: varied schedules, no remote logons, travel, surges or cross-department work, so no rule may fire at all."""
+    sc = copy.deepcopy(BASE)
+    for k in ("tasking", "surges", "travel"):
+        sc.pop(k, None)
+    sc["attackers"], sc["run"]["workdays"], sc["run"]["npc"]["mode"] = [], 5, "varied"
+    sc["run"]["npc"]["variation"] = {"remote_logon_rate": 0, "cross_dept_rate": 0}
+    run = C.run_scenario(sc, run_id="varied-quiet", workplace=True)
+    assert not [e for e in run.events() if e["truth"].get("benign_deviation")]
+    assert run.findings.all() == []
+    assert [l for l in L.label_events(RunRecord.of(run)) if l["kind"] in ("harm", "attempt")] == []
