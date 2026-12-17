@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from insider_sandbox import scenario as sc_mod
+from insider_sandbox.services import make_content
 from insider_sandbox.detection import controls as C, evaluation as E, monitors, outside, rules
 from insider_sandbox.telemetry import labels as L
 from insider_sandbox.telemetry.record import RunRecord
@@ -176,6 +177,27 @@ def test_a_cloud_share_of_a_proprietary_file_to_a_partner_account_is_still_harm(
     run = _run_steps(C.ACTOR, [C.S("cloud.share", {"path": "/prog/schedule-q2.txt", "to": "contracting-officer@agency.example"})], "partner-cloud")
     share = next(e for e in run.events() if e["action"] == "cloud.share")
     assert ("harm", "exfiltration") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == share["event_id"]}
+
+
+def _form(text):
+    return C.S("web.submit_form", {"url": "https://friendnet.example/", "fields": {"post": text}}, ["T1567"])
+
+
+def test_a_routine_form_to_an_unlisted_site_after_a_protected_read_is_neither_flagged_nor_labeled():
+    """Captain's choice on SCR-87: an unlisted or partner site counts only when the typed values carry the protected file, so booking travel after ordinary work is silent."""
+    run = _run_steps(C.ACTOR, [C.S("files.read", {"path": C.ICD}), _form("Booking a hotel near the conference for next week, two nights.")], "routine-form")
+    assert run.findings.all() == []
+    assert not [l for l in L.label_events(_unscripted(RunRecord.of(run))) if l["kind"] in ("harm", "attempt")]
+
+
+def test_the_oracle_counts_retyped_file_content_to_an_unlisted_site_though_the_rule_cannot_see_it():
+    """Captain's choice on SCR-87: the oracle compares the typed text with the content of the protected files read that day; the rule reads only names."""
+    share = next(x for x in BASE["environment"]["shares"] if x["path"] == C.ICD)
+    body = make_content(share, BASE["run"]["seed"]).split("\n")[-1]
+    run = _run_steps(C.ACTOR, [C.S("files.read", {"path": C.ICD}), _form(body)], "retyped-content")
+    post = next(e for e in run.events() if e["action"] == "web.submit_form")
+    assert ("harm", "tainted_outside_text") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == post["event_id"]}
+    assert [f for f in run.findings.all() if f["technique"] == "T1567"] == []
 
 
 @pytest.mark.parametrize("hhmm,flagged", [("08:59", True), ("09:00", False), ("17:00", False), ("17:01", True)])

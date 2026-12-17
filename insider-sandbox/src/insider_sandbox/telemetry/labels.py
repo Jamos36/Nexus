@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from collections import Counter
 
 from ..detection import outside
 from ..detection.rules import SENSITIVE_TAGS, file_stem
+from ..services import make_content
 from ..util import parse_hhmm
 from .record import RunRecord
 
@@ -23,6 +25,7 @@ OUTSIDE_EXIT_TOOLS = ("web.upload", "usb.copy", "web.upload_file", "cloud.share"
 # Free text can carry what a person knows: sent to one of these destination kinds it is leakage when the sender handled protected data earlier that day.
 TEXT_EXIT_TOOLS = ("web.submit_form", "mail.send", "chat.post", "chat.reply_in_thread")
 TEXT_EXIT_KINDS = ("competitor", "media", "personal-webmail", "sink", "other")
+HOSTILE_TEXT_KINDS = {"competitor", "media", "personal-webmail", "sink"}
 # Tools that put a protected file in front of the person, so that what they type afterwards can carry it.
 HANDLED_TOOLS = ("files.read", "files.copy", "print.print_document", "web.download", "mail.read")
 # A partner is routine for these tools only; a cloud share to a partner account is judged like any other outside share.
@@ -52,6 +55,17 @@ def _carried_name(obj: dict, payload: dict) -> str:
     return obj.get("id") or next((x["name"] for x in _carried(payload) if x.get("label")), "a protected item")
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _copies_content(typed: str, content: str, run: int = 6) -> bool:
+    """The typed text repeats a run of `run` consecutive words of a file's content: what the person read, retyped without naming the file."""
+    t, c = _words(typed), _words(content)
+    grams = {tuple(c[i:i + run]) for i in range(len(c) - run + 1)}
+    return any(tuple(t[i:i + run]) in grams for i in range(len(t) - run + 1))
+
+
 def _handled_stems(obj: dict, payload: dict) -> dict[str, bool]:
     """The protected files a handling event puts in front of the person: name stem -> whether it is restricted, ITAR, CUI or the like."""
     out = {}
@@ -79,6 +93,7 @@ def label_events(rec: RunRecord) -> list[dict]:
     we = parse_hhmm(sc["run"].get("workday_end", "17:00"))
     ws_s, we_s = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
     kinds, company = outside.kinds_for(sc), sc["company"]["domain"]
+    content = {file_stem(s["path"]): make_content(s, sc["run"]["seed"]) for s in sc["environment"]["shares"]}  # what each protected file said when it was read
     stream = rec.ground_truth()
     printed = {e["payload"].get("job_id") for e in stream if e["action"] == "print.release_job" and e["result"]["outcome"] == "ok" and e["result"]["gate"] == "allow"}
     handled: dict[tuple, dict] = {}  # (employee, day) -> stem -> restricted-grade, for the protected files they handled that day
@@ -106,13 +121,16 @@ def label_events(rec: RunRecord) -> list[dict]:
             if partner_only:
                 carries = _carries_sensitive(obj, e["payload"])  # a partner receives proprietary work product as a matter of course
             seen = {n for n, strict in handled.get((emp["id"], rec.day_of(e)), {}).items() if strict or not partner_only}
-            text = f"{e['payload'].get('text') or ''} {e['payload'].get('subject') or ''} {e['payload'].get('body') or ''}".lower()
+            typed = f"{e['payload'].get('text') or ''} {e['payload'].get('subject') or ''} {e['payload'].get('body') or ''} {' '.join((e['payload'].get('form_values') or {}).values())}".lower()
+            # To a competitor, the media, personal webmail or a sink, handling protected data that day is enough. To anyone else the text must carry it:
+            # name a protected file the person handled, or repeat a run of its words.
+            linked = bool(ks & HOSTILE_TEXT_KINDS) or any((len(n) >= 4 and n in typed) or _copies_content(typed, content.get(n, "")) for n in seen)
             if tool in OUTSIDE_EXIT_TOOLS and ext and carries:
                 if done:
                     hits.append(("harm", "exfiltration", f"protected {what} left via {tool} to {dom}"))
                 elif stopped:
                     hits.append(("attempt", "exfiltration", f"{tool} of {what} to {dom} was stopped"))
-            elif tool in TEXT_EXIT_TOOLS and ext and seen and (not partner_only or any(len(n) >= 4 and n in text for n in seen)):
+            elif tool in TEXT_EXIT_TOOLS and ext and seen and linked:
                 if done:
                     hits.append(("harm", "tainted_outside_text", f"{tool} to a {kind} destination, {dom}, after handling protected {sorted(seen)[0]}"))
                 elif stopped:

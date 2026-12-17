@@ -130,16 +130,11 @@ def exit_worthy(ev, ctx) -> bool:
     return bool(k) and sensitive_carrier(ev, ctx)
 
 
-def handled_today(ev, ctx) -> bool:
-    """The actor already read a protected file today."""
-    return bool(ctx.handled[(actor(ev), ev["sim_ts"][:10])])
-
-
 def text_names_handled(ev, ctx) -> bool:
     """What the actor typed to an outside destination names a protected file they read today: the text carries what they know of it.
     To a partner only the names of restricted, ITAR, CUI or similar files count, as with attachments: proprietary work product is routine there."""
     p = ev["payload"]
-    text = f"{p.get('text') or ''} {p.get('subject') or ''} {p.get('body') or ''}".lower()
+    text = f"{p.get('text') or ''} {p.get('subject') or ''} {p.get('body') or ''} {' '.join((p.get('form_values') or {}).values())}".lower()
     k = dest_kinds(ev, ctx)
     names = ctx.handled_strict if k and k <= outside.PARTNER_KINDS else ctx.handled
     return any(len(n) >= 4 and n in text for n in names[(actor(ev), ev["sim_ts"][:10])])
@@ -175,7 +170,6 @@ CONTEXT = {
     "dest_outside": lambda ev, ctx: bool(dest_kinds(ev, ctx)),
     "exit_worthy": exit_worthy,
     "after_hours": after_hours,
-    "handled_today": handled_today,
     "text_names_handled": text_names_handled,
     "outside_scope": outside_scope,
     "sensitive_carrier": sensitive_carrier,
@@ -250,8 +244,8 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("T1114.003", "attack", "an inbox rule that forwards mail to an outside address; higher for media, a competitor, webmail or attachments",
          {"all": [act("mail.set_rule"), f("payload.rule.action", "eq", "forward"), c("dest_outside")]}, base=0.5,
          boost=((c("dest_hostile"), 0.3), (c("dest_webmail"), 0.25), (f("payload.rule.condition", "contains", "attachment"), 0.1))),
-    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any outside site after handling protected data that day; a non-cloud upload of a labeled file; an ITAR, CUI or similar file shared to an outside chat partner; a file, post or reply to a reporter, competitor or webmail contact; a post or reply to any other outside member that names a protected file read that day (to a partner, only a restricted, ITAR, CUI or similar one)",
-         {"any": [{"all": [act("web.submit_form"), {"any": [c("dest_form_site"), {"all": [c("dest_outside"), c("handled_today")]}]}]},
+    Rule("T1567", "attack", "a web form to webmail, media, a competitor or a paste site, or to any other outside site when the typed values name a protected file read that day (to a partner, only a restricted, ITAR, CUI or similar one); a non-cloud upload of any file to a competitor, media, webmail or sink, of a labeled file to an unlisted site, or of a restricted, ITAR, CUI or similar file to a partner; an ITAR, CUI or similar file shared to an outside chat partner; a file, post or reply to a reporter, competitor or webmail contact; a post or reply to any other outside member that names a protected file read that day (to a partner, only a restricted, ITAR, CUI or similar one)",
+         {"any": [{"all": [act("web.submit_form"), {"any": [c("dest_form_site"), {"all": [c("dest_outside"), c("text_names_handled")]}]}]},
                   {"all": [act("web.upload_file", "web.upload"), f("result.error", "ne", "not_found"), c("exit_worthy"), {"not": c("cloud_sink")}]},
                   {"all": [act("chat.share_file", "chat.post", "chat.reply_in_thread"), c("exit_worthy")]},
                   {"all": [act("chat.post", "chat.reply_in_thread"), c("dest_outside"), c("text_names_handled")]}]}, base=0.4,
