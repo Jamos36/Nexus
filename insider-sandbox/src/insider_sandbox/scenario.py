@@ -57,6 +57,16 @@ SCENARIO_SCHEMA = {
                 "max_actions_per_tick": {"type": "integer", "minimum": 1, "maximum": 8},
                 "spend_cap_usd": {"type": "number", "minimum": 0},
                 "real_time_limit_s": {"type": "number", "minimum": 1},
+                "ambient": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "sessions": {"type": "boolean"},
+                        "web_per_day": {"type": "number", "minimum": 0, "maximum": 500},
+                        "early_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                        "late_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                    },
+                },
                 "npc": {
                     "type": "object",
                     "additionalProperties": False,
@@ -408,6 +418,8 @@ def dump(sc: dict) -> str:
 
 
 # daily_cv: target spread of one person's daily event count in varied mode, calibrated on the example company (tests/test_normal_weeks.py).
+# ambient: sessions (AI agents log on and off), median web visits per person-day, and the share of days that start before workday_start / end late.
+AMBIENT_DEFAULTS = {"sessions": False, "web_per_day": 0, "early_rate": 0.0, "late_rate": 0.0}
 VARIATION_DEFAULTS = {"daily_cv": 0.25, "start_sd_minutes": 20, "end_sd_minutes": 25, "remote_logon_rate": 0.04, "cross_dept_rate": 0.03}
 
 
@@ -424,6 +436,7 @@ def defaults(sc: dict) -> dict:
                       "turning": {"enabled": True, "threshold": 60, "opportunity_rate": 0.2, **r.get("stressors", {}).get("turning", {})}},
         "npc_mode": npc.get("mode", "groundhog"), "npc_seed": npc.get("seed", r["seed"]), "npc_activity": npc.get("activity", 1.0),
         "variation": {**VARIATION_DEFAULTS, **npc.get("variation", {})},
+        "ambient": {**AMBIENT_DEFAULTS, **r.get("ambient", {})},
     }
 
 

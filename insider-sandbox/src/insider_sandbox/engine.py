@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from . import ambient
 from . import endpoint as endpoint_mod
 from . import norms
 from . import npc as npcmod
@@ -529,6 +530,13 @@ class Run:
         self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=self._midnight(day), payload={"day": day}, truth={"ground_truth_event": True})
         self._briefing_day = day
         self._routines = {n: self._shaped(n, day, npcmod.routine(self.scenario, n, day, self._packs())) for n in self.npc_ids}
+        # An AI agent's ambient session (logon, browsing, logoff) is dispatched with the NPC routines; a scripted attacker logs on through its own steps.
+        self._routines.update({a: ambient.agent_day(self.scenario, a, day) for a in self.ai_ids if self.attackers.get(a, {}).get("mode") != "scripted"})
+        if "web.fetch" not in self.world.tool_owner and "web.open_page" in self.world.tool_owner:
+            for tasks in self._routines.values():
+                for t in tasks:
+                    if t["kind"] == "ambient_web":
+                        t["tool"] = "web.open_page"
         self._after_hours_done: set[str] = set()
         for a in self.ai_ids:
             emp = self.emps[a]
@@ -541,6 +549,9 @@ class Run:
             self._record_load(a, dt, self._midnight(day))
             self._memory[a] = []
             self._brief[a] = first
+
+    def _routine_ids(self) -> list[str]:
+        return self.npc_ids + [a for a in self.ai_ids if a in self._routines]
 
     def _shaped(self, npc_id: str, day: int, tasks: list[dict]) -> list[dict]:
         """A plug-in may add tasks that hang on a day's sessions, such as door swipes around an on-site logon, through `shape_routine`."""
@@ -666,7 +677,7 @@ class Run:
 
     def _run_after(self, day: int, midnight: datetime, lo: int, hi: int | None) -> None:
         items = [(m, 0, eid, i, "scripted", s) for m, eid, s, i in self._scripted_due(day, lo, hi)]
-        items += [(t["at"], 1, n, i, "npc", t) for n in self.npc_ids for i, t in enumerate(self._routines.get(n, []))
+        items += [(t["at"], 1, n, i, "npc", t) for n in self._routine_ids() for i, t in enumerate(self._routines.get(n, []))
                   if t["at"] >= lo and (hi is None or t["at"] < hi)]
         for m, _, who, i, kind, t in sorted(items, key=lambda x: x[:4]):
             dt = midnight + timedelta(minutes=m)
@@ -702,7 +713,7 @@ class Run:
         hi = lo + self.cfg["tick_minutes"]
         we = int(parse_hhmm(self.cfg["workday_end"]).total_seconds() // 60)
         heap = []
-        for n in self.npc_ids:
+        for n in self._routine_ids():
             for i, t in enumerate(self._routines.get(n, [])):
                 if lo <= t["at"] < hi or (tick == 0 and t["at"] < lo):
                     heap.append((t["at"], n, i, t))

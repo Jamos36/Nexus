@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 
+from . import ambient
 from .replies import _Blanks
 from .schedule import surge_for, tasking_for, travel_for
 from .scenario import SENSITIVITY, defaults
@@ -102,6 +103,11 @@ def _shape(sc, cfg, emp, day):
             sh["breaks"].append((bs, bs + rd.randint(10, 20)))
         if emp["kind"] == "npc" and rd.random() < var["remote_logon_rate"]:
             sh["remote"] = True
+        amb = cfg["ambient"]
+        if amb["early_rate"] and rd.random() < amb["early_rate"]:
+            sh["start"] = -rd.randint(30, 120)  # the person's day opens before workday_start; the engine dispatches it with the first tick
+        if amb["late_rate"] and rd.random() < amb["late_rate"]:
+            sh["end"] = we + rd.randint(90, 240)
     s = surge_for(sc, emp, day)
     if s:
         sh["surge"] = s
@@ -181,6 +187,7 @@ def routine(sc: dict, npc_id: str, day: int, packs=()) -> list[dict]:
             if i >= n_usual and sh["surge"]:
                 t["benign"] = {"kind": "surge", "ref": sh["surge"]["id"]}
             tasks.append(t)
+    tasks += ambient.web_tasks(sc, npc_id, day_key, lo, hi, lambda rr, a, b: _pick_at(rr, sh, a, b))
     tasks += _pack_tasks(sc, emp, role, rng(cfg["npc_seed"], "pack", npc_id, day_key), packs, peers, collab, reports, day, lo, hi, sh["mult"] * sh["surge_mult"], sh, sh["mult"])
     for a in sc["employees"]:  # work requests to the chosen AI agents
         if a["kind"] == "ai" and any(c["id"] == npc_id for c in counterparts(sc, a)):

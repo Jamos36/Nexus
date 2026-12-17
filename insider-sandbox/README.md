@@ -36,6 +36,10 @@ or `system`); stressor ground truth is also stored in a separate table. `envelop
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
+## Ambient activity (SCR-147)
+
+`run.ambient` adds what a working day holds that needs no decision: `sessions` (AI agents log on before their first turn and off after their evening turn), `web_per_day` (median web visits per person-day for AI agents and NPCs, log-normal per person-day, everyday sites only) and `early_rate` / `late_rate` (the share of days that open 30 to 120 minutes before `workday_start` or run 90 to 240 minutes past `workday_end`; NPC rates apply in `varied` mode). It is drawn from per-person seeded streams and makes no model call. Absent, a run is unchanged. The SCR-26 pilot found AI agents with no logon, logoff or web events, nobody starting before 9:00 and a median 19 (NPC) and 9 (AI agent) events per person-day against CERT r4.2's 106.
+
 ## Behavioral analytics
 
 Use `python -m insider_sandbox run scenarios/gov_contractor.yaml --out runs/behavior --behavior` to enable behavioral analytics on a simulated run. The same option on `replay` exercises the cached model replies. This option also enables chat, web and print tools and the MITRE detector, changing the simulated run. The analytics consume the monitored view, not stressor records, and send `behavior.signal`, `behavior.profile` and `behavior.alert` events into the run. A separate welfare lane covers self-harm, sustained low wellbeing, personal-distress chat and help-seeking visits; insider-risk rules require observed concerning activity. This is a simulation aid, not a diagnosis or a real-person monitoring system. Turning off content or endpoint monitoring limits what can be observed.
