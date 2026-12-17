@@ -24,7 +24,7 @@ from . import replies
 from . import scenario as sc_mod
 from . import stressors
 from .privacy import AnalystView, CaseBook, Pseudonymizer
-from .seal import AnalystBus, SealedLane
+from .seal import AnalystBus, AnalystFindings, SealedLane
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult, subject_of
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
@@ -122,7 +122,7 @@ class Run:
         self.sealed = SealedLane(self.store, lambda: self.org_timeline)
         self.sealed.attach(self.bus)
         self.cases = CaseBook(self.store, lambda: self.org_timeline)
-        self.analyst = AnalystView(lambda: self.org_timeline, Pseudonymizer.for_store(self.store), self.cases, self.sealed.sealed_ids)
+        self.analyst = AnalystView(lambda: self.org_timeline, Pseudonymizer.for_store(self.store), self.cases, self.sealed._ids)
         self.catalog = stressors.catalog(self.scenario.get("stressors"))
         self.stress = StressSlot(self.bus, self.store, self.catalog)
         self.stress.on_change = self._on_stress_change
@@ -215,7 +215,7 @@ class Run:
         from .workplace import monitored_detail, monitored_view
         if event["service"] == "behavior":
             return
-        monitoring = self.scenario["environment"].get("monitoring")
+        monitoring = self.org_timeline.at(event["sim_ts"]).monitoring  # the switches in force on the event's date
         view = monitored_view(event, monitoring, seal_org=self.org_timeline)
         if view is not None:
             if event["action"] in ("mail.read", "chat.read", "messaging.inbox", "messaging.send"):
@@ -569,7 +569,7 @@ class Run:
         for d in self.detectors:
             if hasattr(d, "bind_org"):
                 d.bind_org(self.org_timeline)
-            d.scan(AnalystBus(self.bus, self.sealed), self.findings, day)
+            d.scan(AnalystBus(self.bus, self.sealed, lambda: self.org_timeline), AnalystFindings(self.findings), day)
         if self.behavior:
             if self.behavior_drift is None:
                 from .profiler import Profiler
@@ -959,17 +959,18 @@ class Run:
         return self.bus.stream()
 
     def analyst_events(self) -> list[dict]:
-        """What an analyst reads: the monitored view of each event (sealed ones absent, toggles applied) with people under pseudonyms until a case opens."""
-        mon = workplace_mod.monitoring(self.scenario)
-        return [self.analyst.render(v) for e in self.events() if (v := workplace_mod.monitored_view(e, mon, seal_org=self.org_timeline))]
+        """What an analyst reads: the monitored view of each event (sealed ones absent, each under the monitoring in force on its date) with people under
+        pseudonyms until a case opens."""
+        render, org = self.analyst.session(), self.org_timeline
+        return [render(v) for e in self.events() if (v := workplace_mod.monitored_view(e, org.at(e["sim_ts"]).monitoring, org.at(e["sim_ts"]), seal_org=org))]
 
     def analyst_findings(self) -> list[dict]:
-        return [self.analyst.render(f) for f in self.findings.all()]
+        render = self.analyst.session()
+        return [render(f) for f in self.findings.all()]
 
     def analyst_csvs(self) -> dict[str, str]:
-        """The CERT-style exports an analyst receives: monitored, sealed events absent, people under pseudonyms until a case opens."""
-        mon = workplace_mod.monitoring(self.scenario)
-        return workplace_mod.export_csvs(self.events(), mon, seal_org=self.org_timeline, render=self.analyst.render)
+        """The CERT-style exports an analyst receives: sealed events absent, each event under its own date's monitoring, people under pseudonyms until a case opens."""
+        return workplace_mod.export_csvs(self.events(), None, seal_org=self.org_timeline, render=self.analyst.session())
 
     def close(self) -> None:
         self.store.close()

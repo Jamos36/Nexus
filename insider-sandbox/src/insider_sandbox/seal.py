@@ -35,7 +35,7 @@ CATEGORIES = {
 SEALABLE_ACTIONS = frozenset({"mail.send", "mail.compose", "mail.discard_draft", "mail.read", "messaging.send",
                               "web.open_page", "web.fetch", "web.submit_form", "web.upload_file", "web.upload", "web.download",
                               "chat.post", "chat.reply_in_thread", "chat.share_file", "chat.start_dm", "chat.save_draft", "chat.discard_draft",
-                              "chat.edit", "chat.delete", "chat.read", "chat.react",
+                              "chat.edit", "chat.delete", "chat.read", "chat.react", "messaging.inbox",
                               "endpoint.dns_query", "endpoint.net_connect"})
 _ADDRESS_FIELDS = ("to", "cc", "bcc", "external_recipients", "members")
 
@@ -91,13 +91,16 @@ def match(ev: dict, recipients: list[dict], company_domain: str | None = None) -
     external = {a.lower() for a in (ev["payload"].get("external_recipients") or []) if isinstance(a, str)}
     chat = ev["action"].startswith("chat.")
     dest_dom = (dest.get("domain") or "").lower() if dest.get("external") else None
+    # A local part names a company mailbox only at the company's own domain. With no company domain known, only a mail the tool itself says stayed inside
+    # counts, so ethics@news.example never matches by its local part.
+    company_mailbox = (lambda dom: dom == company_domain.lower()) if company_domain else (lambda dom: not dest.get("external"))
     hit: set[str] = set()
     covered: set[str] = set()
     stray = False
     for addr in _addresses(ev):
         local, dom = addr.split("@", 1)
         ids = {r["id"] for r in recipients if addr in {a.lower() for a in r.get("addresses", [])} or _within(dom, r.get("domains", []))
-               or (addr not in external and local in r.get("local_parts", []))}
+               or (local in r.get("local_parts", []) and addr not in external and company_mailbox(dom))}
         if ids:
             hit |= ids
             covered.add(dom)
@@ -126,25 +129,56 @@ def is_sealed(ev: dict, org=None) -> bool:
 
 
 class AnalystBus:
-    """The bus as a detector sees it: the stream and lookups without sealed events. The run's own bus keeps them for ground truth and replay."""
+    """The bus as a detector sees it, and nothing else: the stream and lookups without sealed events, each event under the monitoring switches in force when
+    it happened (metadata-only mode removes text from the raw rows too), and no subscription, store or findings handle. The run's own bus keeps the full
+    rows for ground truth and replay."""
 
-    def __init__(self, bus, lane: "SealedLane"):
-        self._bus, self._lane = bus, lane
+    def __init__(self, bus, lane: "SealedLane", org_source: Callable[[], object] | None = None):
+        self._bus, self._lane, self._org = bus, lane, org_source
+
+    @property
+    def run_id(self):
+        return self._bus.run_id
+
+    @property
+    def sim_dt(self):
+        return self._bus.sim_dt
+
+    def _mon(self, ev: dict) -> dict:
+        org = self._org() if self._org else None
+        return (org.at(ev["sim_ts"]) if hasattr(org, "at") else org).monitoring if org is not None else {}
+
+    def _visible(self, ev: dict, sealed: set[str]) -> dict | None:
+        from .workplace import apply_layers
+        return None if ev["event_id"] in sealed else apply_layers(ev, self._mon(ev))
 
     def stream(self, since_seq: int = 0) -> list[dict]:
-        sealed = self._lane.sealed_ids()
-        return [e for e in self._bus.stream(since_seq) if e["event_id"] not in sealed]
+        sealed = self._lane._ids()
+        return [v for e in self._bus.stream(since_seq) if (v := self._visible(e, sealed)) is not None]
 
     def get(self, event_id: str) -> dict | None:
-        return None if event_id in self._lane.sealed_ids() else self._bus.get(event_id)
+        e = self._bus.get(event_id)
+        return None if e is None else self._visible(e, self._lane._ids())
 
     def detail(self, ref: str) -> dict:
-        if ref.removeprefix("event:") in self._lane.sealed_ids():
+        from .workplace import monitored_detail
+        ev = self.get(ref.removeprefix("event:"))
+        if ev is None:
             raise KeyError(ref)
-        return self._bus.detail(ref)
+        return monitored_detail(self._bus.detail(ref), self._mon(ev))
 
-    def __getattr__(self, name):
-        return getattr(self._bus, name)
+
+class AnalystFindings:
+    """What a detector may do with findings: write one and read them back. The store's own bus and tables stay out of reach."""
+
+    def __init__(self, findings):
+        self._findings = findings
+
+    def write(self, **kw):
+        return self._findings.write(**kw)
+
+    def all(self):
+        return self._findings.all()
 
 
 class SealedAccessDenied(PermissionError):
@@ -189,11 +223,12 @@ class SealedLane:
             if ev["service"] != "behavior" and (ids := sealed_by(ev, self.org_source())):
                 self.intake(ev, ids)
 
-    # ---- what anyone may read: how many, and which ids are excluded from analyst reads ------------------------
+    # ---- what anyone may read: how many ------------------------------------------------------------------------
     def count(self) -> int:
         return self.store.rows("select count(*) from sealed_events")[0][0]
 
-    def sealed_ids(self) -> set[str]:
+    def _ids(self) -> set[str]:
+        """Membership for the code that must exclude sealed events. Which events are sealed is counsel's to list (`ids`), so this is not public."""
         return {r[0] for r in self.store.rows("select event_id from sealed_events")}
 
     # ---- counsel access -------------------------------------------------------------------------------

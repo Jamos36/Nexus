@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from conftest import company_with_counsel
+from conftest import company_with_counsel, sealed_ids
 from insider_sandbox import templates as T
 from insider_sandbox.bus import Store
 from insider_sandbox.orgsnapshot import OrgSnapshot
@@ -105,7 +105,7 @@ def test_the_view_refuses_a_raw_event_and_a_sealed_one(run):
     raw = org_hotline.events()[0]
     with pytest.raises(ValueError):
         org_hotline.analyst.render(raw)
-    sealed = next(e for e in org_hotline.events() if e["event_id"] in org_hotline.sealed.sealed_ids())
+    sealed = next(e for e in org_hotline.events() if e["event_id"] in sealed_ids(org_hotline))
     with pytest.raises(ValueError):  # a raw sealed event carries truth, so the first refusal fires; a view of one would be the second
         org_hotline.analyst.render(sealed)
     from insider_sandbox.envelope import defender_view
@@ -117,3 +117,12 @@ def test_the_key_is_kept_in_the_store_so_one_store_gives_one_alias():
     store = Store()
     assert Pseudonymizer.for_store(store).alias(INSIDER) == Pseudonymizer.for_store(store).alias(INSIDER)
     assert Pseudonymizer.for_store(store).alias(INSIDER) != Pseudonymizer.for_store(Store()).alias(INSIDER)
+
+
+def test_a_batch_of_analyst_reads_asks_the_store_for_sealed_ids_and_cases_once_not_once_per_row(run, monkeypatch):
+    real, asked = run.store.rows, []
+    monkeypatch.setattr(run.store, "rows", lambda sql, args=(): (asked.append(sql), real(sql, args))[1])
+    events = run.analyst_events()
+    findings = run.analyst_findings()
+    assert len(events) > 200 and findings
+    assert sum("sealed_events" in q for q in asked) == 2 and sum("from cases" in q for q in asked) == 2  # one snapshot per batch: the events, then the findings

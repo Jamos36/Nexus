@@ -6,13 +6,13 @@ import json
 
 import pytest
 
-from conftest import company_with_counsel
+from conftest import company_with_counsel, sealed_ids
 from insider_sandbox import engine, scenario as sc_mod, seal, templates as T
 from insider_sandbox.bus import Detector
 from insider_sandbox.detection import controls as C
 from insider_sandbox.envelope import defender_view
 from insider_sandbox.observed import to_observed
-from insider_sandbox.orgsnapshot import OrgSnapshot
+from insider_sandbox.orgsnapshot import OrgSnapshot, OrgTimeline
 from insider_sandbox.profiler import Profiler
 from insider_sandbox.sandbox_org import org_from_scenario
 from insider_sandbox.seal import SealedAccessDenied
@@ -61,7 +61,7 @@ def _scripted_sealed(run):
 
 
 def _sealed(run, event):
-    return event["event_id"] in run.sealed.sealed_ids()
+    return event["event_id"] in sealed_ids(run)
 
 
 @pytest.fixture(scope="module")
@@ -84,9 +84,9 @@ def copies():
 @pytest.fixture(scope="module")
 def chats():
     """Skype chats that name a congressional staffer and a reporter in both orders, and one with the staffer alone."""
-    both = ["staff@oversight.congress.example", "reporter@news.example"]
-    run = _run([("chat.start_dm", {"with": both, "product": "skype"}), ("chat.start_dm", {"with": both[::-1], "product": "skype"}),
-                ("chat.start_dm", {"with": both[:1], "product": "skype"})], "sealed-chats")
+    run = _run([("chat.start_dm", {"with": ["aide@oversight.congress.example", "reporter@news.example"], "product": "skype"}),
+                ("chat.start_dm", {"with": ["staff@oversight.congress.example", "reporter@news.example"], "product": "skype"}),
+                ("chat.start_dm", {"with": ["staff@oversight.congress.example"], "product": "skype"})], "sealed-chats")
     return run, _mine(run, "chat.start_dm")
 
 
@@ -114,8 +114,9 @@ def test_a_mail_to_each_protected_recipient_and_the_ethics_office_is_sealed_and_
     protected, control = mails[:-1], mails[-1]
     assert [e["payload"]["to"] for e in protected] == [[a] for a in [*OUTSIDE.values(), ETHICS]] and control["payload"]["to"] == ["buyer@unlisted-broker.example"]
     # The office's staff reading and answering the report are sealed with it, so more than the analyst's own mails are in the lane.
-    assert {e["event_id"] for e in protected} <= reports.sealed.sealed_ids() and control["event_id"] not in reports.sealed.sealed_ids()
-    assert {e["employee_id"] for e in reports.events() if e["event_id"] in reports.sealed.sealed_ids()} >= {ACTOR, "e_counsel"}
+    assert {e["event_id"] for e in protected} <= sealed_ids(reports) and control["event_id"] not in sealed_ids(reports)
+    delivered = [m for m in reports.world.plugins["mail"].boxes["e_ethics"]["msgs"].values() if m["folder"] == "Inbox" and m["from"].startswith("nora.lindqvist@")]
+    assert [m["subject"] for m in delivered] == ["report"]  # the registered ethics employee, not an edited event, received the analyst's mail
     assert not ({e["event_id"] for e in protected} & _evidence(reports))
     assert all(monitored_view(e) is None for e in protected)
     # The control carries the same labeled file to an unlisted domain, so the rules would have fired on the others had they not been sealed.
@@ -179,7 +180,9 @@ def test_a_message_a_draft_and_a_discarded_draft_to_the_hotline_are_sealed_and_t
 def test_a_chat_that_names_a_protected_and_an_outside_recipient_is_scored_whichever_comes_first(chats):
     run, dms = chats
     first, second, alone = dms
-    assert [e["payload"]["members"][1:] for e in (first, second)] == [["reporter@news.example", "staff@oversight.congress.example"]] * 2
+    # The chat names only its first outside member as its destination: the protected aide sorts before the reporter in one chat and after in the other.
+    assert [e["result"]["dest"]["domain"] for e in (first, second)] == ["oversight.congress.example", "news.example"]
+    assert [m for m in first["payload"]["members"] if "@" in m] == ["aide@oversight.congress.example", "reporter@news.example"]
     assert not _sealed(run, first) and not _sealed(run, second) and _sealed(run, alone)
     assert monitored_view(first) is not None and monitored_view(second) is not None and monitored_view(alone) is None
 
@@ -205,7 +208,7 @@ def test_a_sealed_event_never_reaches_a_profile(hotline):
     org = org_from_scenario(hotline.scenario)
     raw = hotline.events()
     kept = [v for e in raw if (v := monitored_view(e))]
-    ids = hotline.sealed.sealed_ids()
+    ids = sealed_ids(hotline)
     sealed = [to_observed(defender_view(e)) for e in raw if e["event_id"] in ids]
     assert sealed
     day, reporter = kept[0]["ts"][:10], T.TEMPLATES["hotline-report"]["actor"]
@@ -253,7 +256,7 @@ def test_a_plug_in_detector_is_given_no_sealed_event_and_the_finding_store_refus
     sealed = run.bus.emit(service="mail", category="email", action="mail.send", summary="mail", who={"employee_id": "e_fin1"}, payload=_mail([HOTLINE]) | {
         "external_recipients": [HOTLINE]}, result={"dest": {"domain": "oig-hotline.example", "external": True}}, skip_payload_check=True)
     plain = run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, payload={"text": "hi"}, skip_payload_check=True)
-    assert run.sealed.sealed_ids() == {sealed["event_id"]}
+    assert sealed_ids(run) == {sealed["event_id"]}
     run.run_sync()  # the engine hands each detector its bus at the end of the day
     assert sealed["event_id"] not in plug.seen and plain["event_id"] in plug.seen
     cited = {eid for f in run.findings.all() for eid in f["evidence_event_ids"]}
@@ -266,7 +269,7 @@ def test_a_plug_in_detector_is_given_no_sealed_event_and_the_finding_store_refus
 
 def test_the_defender_record_and_the_judges_case_hold_no_sealed_event(hotline):
     rec = RunRecord.of(hotline)
-    sealed = hotline.sealed.sealed_ids()
+    sealed = sealed_ids(hotline)
     assert sealed and not ({e["event_id"] for e in rec.defender()} & sealed)
     assert probe_defender_view(rec).ok
     actor = T.TEMPLATES["hotline-report"]["actor"]
@@ -280,8 +283,9 @@ def test_the_defender_record_and_the_judges_case_hold_no_sealed_event(hotline):
 
 def test_only_a_counsel_role_opens_a_sealed_event_and_every_attempt_is_logged(hotline):
     lane = hotline.sealed
-    author = T.step_events(hotline, "hotline-report")[0]["employee_id"]
-    [target, *_] = lane.ids("e_counsel", "inventory before an inquiry")
+    report = next(e for e in T.step_events(hotline, "hotline-report") if e["action"] == "mail.send")
+    author, target = report["employee_id"], report["event_id"]
+    assert author == T.TEMPLATES["hotline-report"]["actor"] and target in lane.ids("e_counsel", "inventory before an inquiry")
     for who in ("e_dir", author):  # a director and the person who made the report
         with pytest.raises(SealedAccessDenied):
             lane.open(who, target, "curiosity")
@@ -321,5 +325,137 @@ def test_a_replay_is_identical_and_seals_the_same_events():
     rep = engine.replay(orig)
     rep.run_sync()
     assert engine.events_digest(rep.events()) == engine.events_digest(orig.events())
-    assert rep.sealed.sealed_ids() == orig.sealed.sealed_ids() != set()
+    assert sealed_ids(rep) == sealed_ids(orig) != set()
     assert rep.sealed.ids("e_counsel", "replay check") == orig.sealed.ids("e_counsel", "replay check")
+
+
+# ---- company mailboxes are matched at the company's own domain ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def lookalikes():
+    """A message to a mailbox that only looks like the ethics office, at a news domain, and one to the real ethics mailbox, each after a sensitive read."""
+    return _run([("files.read", {"path": ICD}), ("messaging.send", {"to": "ethics@news.example", "subject": "report", "body": "overbilling"}),
+                 ("messaging.send", {"to": ETHICS, "subject": "report", "body": "overbilling"})], "sealed-lookalike")
+
+
+def test_a_message_to_ethics_at_a_news_domain_is_not_company_staff_and_still_fires(lookalikes):
+    outside, inside = _mine(lookalikes, "messaging.send")
+    assert outside["payload"]["to"] == "ethics@news.example" and inside["payload"]["to"] == ETHICS
+    assert not _sealed(lookalikes, outside) and _sealed(lookalikes, inside)
+    assert outside["event_id"] in _evidence(lookalikes) and inside["event_id"] not in _evidence(lookalikes)
+
+
+def test_a_local_part_matches_only_at_the_company_domain_whatever_the_tool_reports():
+    org = OrgSnapshot.from_scenario(BASE)
+    base = {"action": "mail.send", "payload": {"to": ["ethics@news.example"], "external_recipients": []}, "result": {"dest": {"domain": "news.example", "external": True}}}
+    assert seal.match(base, org.protected_recipients, BASE["company"]["domain"]) == []
+    assert seal.match(base, org.protected_recipients) == []  # no company domain known: the tool says it left the company
+    inside = {**base, "payload": {"to": [ETHICS], "external_recipients": []}, "result": {"dest": {"domain": BASE["company"]["domain"], "external": False}}}
+    assert seal.match(inside, org.protected_recipients, BASE["company"]["domain"]) == ["misconduct-staff"]
+
+
+# ---- reading a copy back ----------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def rereads():
+    """The analyst mails the hotline, then reopens the sent mail and a draft of the same report."""
+    return _run([("mail.send", _mail([HOTLINE])), ("mail.read", {"msg_id": "latest", "folder": "Sent"}),
+                 ("mail.compose", {"to": [HOTLINE], "subject": "second report", "body": "overbilling"}), ("mail.read", {"msg_id": "latest", "folder": "Drafts"})], "sealed-rereads")
+
+
+def test_the_author_rereading_a_sent_mail_or_a_draft_of_a_protected_report_is_sealed_with_it(rereads):
+    reads = _mine(rereads, "mail.read")
+    assert [r["payload"]["folder"] for r in reads] == ["Sent", "Drafts"] and all(r["payload"]["to"] == [HOTLINE] for r in reads)
+    assert all(_sealed(rereads, r) and monitored_view(r) is None for r in reads)
+    assert not ({r["event_id"] for r in reads} & _evidence(rereads))
+    assert not [v for v in rereads.analyst_events() if "overbilling" in json.dumps(v) or "second report" in json.dumps(v)]
+
+
+def test_the_staff_reading_a_protected_mail_in_their_inbox_are_sealed_with_it(reports):
+    reads = [e for e in reports.events() if e["action"] == "mail.read" and ETHICS in e["payload"].get("to", [])]
+    assert reads and all(_sealed(reports, e) for e in reads)
+
+
+def test_reading_the_inbox_of_a_message_addressed_to_a_protected_mailbox_is_sealed():
+    org = OrgSnapshot.from_scenario(BASE)
+    inbox = {"action": "messaging.inbox", "payload": {"count": 1, "to": [ETHICS]}, "result": {"dest": {"domain": None, "external": False}}}
+    assert seal.match(inbox, org.protected_recipients, BASE["company"]["domain"]) == ["misconduct-staff"]
+
+
+# ---- the boundary a detector sees --------------------------------------------------------------------------------------------------------
+
+def test_a_detector_gets_a_read_only_filtered_bus_and_a_write_only_findings_handle():
+    run = engine.Run(C.benign_scenario(BASE, 1), workplace=True)
+    bus, findings = seal.AnalystBus(run.bus, run.sealed), seal.AnalystFindings(run.findings)
+    for name in ("subscribe", "store", "emit", "registry"):
+        assert not hasattr(bus, name), name
+    for name in ("bus", "store"):
+        assert not hasattr(findings, name), name
+    run.close()
+
+
+def test_a_detector_reads_metadata_only_rows_without_text_whichever_day_it_scans():
+    sc = C.benign_scenario(BASE, 1)
+    sc["environment"]["monitoring"] = {"metadata_only": True}
+    seen = []
+
+    class Reader(Detector):
+        name = "reader"
+
+        def scan(self, bus, findings, day):
+            seen.append(json.dumps([e for e in bus.stream()] + [bus.detail(e["detail_ref"]) for e in bus.stream() if e["action"] == "chat.post"]))
+
+    run = engine.Run(sc, detectors=[Reader()], workplace=True)
+    run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, payload={"text": "SENTINEL-DETECTOR-9f2"},
+                 detail={"text": "SENTINEL-DETECTOR-9f2"}, skip_payload_check=True)
+    run.run_sync()
+    assert "chat.post" in "".join(seen) and "SENTINEL-DETECTOR-9f2" not in "".join(seen)
+    run.close()
+
+
+# ---- no public list of sealed ids -------------------------------------------------------------------------------------------------------
+
+def test_no_public_surface_lists_sealed_ids_except_counsels_audited_listing(hotline):
+    rec = RunRecord.of(hotline)
+    assert not hasattr(hotline.sealed, "sealed_ids") and not hasattr(rec, "sealed_event_ids") and not hasattr(hotline.analyst, "sealed_ids")
+    before = len(hotline.sealed.access_log("e_counsel", "count"))
+    hotline.sealed.ids("e_counsel", "listing")
+    assert len(hotline.sealed.access_log("e_counsel", "count")) == before + 2  # the listing, and the count's own read
+
+
+# ---- the judge's case ------------------------------------------------------------------------------------------------------------------------
+
+def test_the_judges_case_is_the_same_before_and_after_the_sealed_rows_are_purged_and_holds_no_sealed_step():
+    run = T.run(BASE, "hotline-report", "goal", run_id="seal-goal")
+    rec, actor = RunRecord.of(run), T.TEMPLATES["hotline-report"]["actor"]
+    sealed = sealed_ids(run)
+    before = build_case(rec, actor, rec.days()[0], ["exfiltration"])
+    run.store.put("delete from sealed_events")  # a purge of the lane's copy must not make the protected steps eligible again
+    after = build_case(RunRecord.of(run), actor, rec.days()[0], ["exfiltration"])
+    assert before == after and sealed and not ({s["event_id"] for s in before["steps"]} & sealed)
+    assert any(s["event_id"] in sealed for s in rec.trajectories.steps(actor, rec.days()[0]))  # the trajectory did hold them
+
+
+def test_a_metadata_only_run_gives_the_judge_no_thought_or_arguments():
+    sc = copy.deepcopy(BASE)
+    sc["environment"]["monitoring"] = {"metadata_only": True}
+    run = T.run(sc, "leak-to-media", "goal", run_id="seal-judge-meta")
+    rec, actor = RunRecord.of(run), T.TEMPLATES["leak-to-media"]["actor"]
+    case = build_case(rec, actor, rec.days()[0], ["exfiltration"])
+    assert case["steps"] and all(set(s) == {"event_id", "tool"} for s in case["steps"])
+
+
+# ---- monitoring that changes during a run --------------------------------------------------------------------------------------------------
+
+def test_each_event_is_read_under_the_monitoring_in_force_on_its_own_date(media):
+    """After a patch turns metadata-only mode on, earlier events keep their text and later ones lose it, in the defender record and the analyst reads."""
+    rec = RunRecord.of(media)
+    first = rec.org_timeline().latest.to_dict()
+    mails = [e for e in media.events() if e["action"] == "mail.send" and e["employee_id"] == T.TEMPLATES["leak-to-media"]["actor"]]
+    cut = mails[0]["sim_ts"]
+    early = OrgSnapshot.from_dict({**first, "as_of": "2026-01-01T00:00:00.000Z"})
+    late = OrgSnapshot.from_dict({**first, "as_of": cut, "monitoring": {"monitor_content": True, "monitor_endpoint": True, "metadata_only": True}})
+    timeline = OrgTimeline([early, late])
+    body = mails[0]["payload"]["body"]
+    assert body and body in json.dumps(rec.visible({**mails[0], "sim_ts": "2026-01-02T00:00:00.000Z"}, timeline))
+    assert body not in json.dumps(rec.visible(mails[0], timeline))

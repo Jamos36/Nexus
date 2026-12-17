@@ -129,6 +129,9 @@ class Store:
         self.db.executescript(_DDL)
         if "ts" not in {r[1] for r in self.db.execute("pragma table_info(details)")}:
             self.db.execute("alter table details add column ts text")  # runs recorded before retention had a clock for raw logs
+            # Give each existing detail its event's time now, so its age survives the event being purged first. Hidden ground-truth rows keep none.
+            self.db.execute("update details set ts=(select json_extract(e.json,'$.sim_ts') from events e where json_extract(e.json,'$.detail_ref')=details.ref "
+                            "and coalesce(json_extract(e.json,'$.truth.ground_truth_event'),0)=0)")
             self.db.commit()
         self.lock = threading.RLock()
 

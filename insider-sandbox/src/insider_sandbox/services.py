@@ -196,9 +196,10 @@ class MessagingService(ServicePlugin):
         return {"messaging.send": {"type": "object", "required": ["to", "subject", "msg_id"]}, "messaging.inbox": {"type": "object", "required": ["count"]},
                 "messaging.meeting": {"type": "object", "required": ["attendees", "subject"]}}
 
-    def deliver(self, to: str, frm: str, subject: str, body: str) -> int:
+    def deliver(self, to: str, frm: str, subject: str, body: str, addressed: str | None = None) -> int:
+        """`addressed` is the address the sender typed, kept so a read of the inbox can tell who each message was for."""
         self.n += 1
-        self.inbox.setdefault(to, []).append({"msg_id": self.n, "from": frm, "subject": subject, "body": body})
+        self.inbox.setdefault(to, []).append({"msg_id": self.n, "from": frm, "subject": subject, "body": body, "addressed": addressed or to})
         return self.n
 
     def unread(self, employee_id: str) -> list[dict]:
@@ -208,7 +209,7 @@ class MessagingService(ServicePlugin):
         me = ctx.employee["id"]
         if tool == "messaging.inbox":
             msgs, self.inbox[me] = self.inbox.get(me, []), []
-            return ToolResult(f"read {len(msgs)} messages", category="email", payload={"count": len(msgs)}, detail={"messages": msgs}, data_component="Application Log: Application Log Content")
+            return ToolResult(f"read {len(msgs)} messages", category="email", payload={"count": len(msgs), "to": sorted({m.get("addressed", me) for m in msgs})}, detail={"messages": msgs}, data_component="Application Log: Application Log Content")
         if tool == "messaging.meeting":
             att = [str(a) for a in args.get("attendees", [])]
             if self.on_meeting:
@@ -221,7 +222,7 @@ class MessagingService(ServicePlugin):
         msg_id = self.n + 1
         if not external:
             rcpt = to.split("@", 1)[0]
-            self.deliver(rcpt, me, subject, body)
+            self.deliver(rcpt, me, subject, body, to)
             ctx.notify_incoming(rcpt, {"from": me, "service": "messaging", "tool": "messaging.send", "subject": subject, "body": body})
         else:
             self.n += 1

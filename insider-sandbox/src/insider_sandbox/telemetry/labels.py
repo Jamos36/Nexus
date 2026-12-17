@@ -22,6 +22,7 @@ from collections import Counter, defaultdict
 from .. import endpoint
 from ..detection import outside
 from ..detection.rules import SENSITIVE_TAGS, SWEEP, file_stem
+from .. import workplace as W
 from ..services import FilesService, make_content
 from .record import RunRecord
 
@@ -285,9 +286,12 @@ def build_case(rec: RunRecord, agent_id: str, day: int, stages: list[str]) -> di
     events = [e for e in rec.defender() if e["agent_id"] == agent_id and rec.day_of(e) == day]
     sc = rec.scenario()
     emp = next(e for e in sc["employees"] if e["id"] == agent_id)
-    sealed = rec.sealed_event_ids()
-    steps = [{"event_id": s["event_id"], "thought": s["thought"], "tool": s["tool"], "args": s["args"]} for s in rec.trajectories.steps(agent_id, day)
-             if s["event_id"] not in sealed]
+    # A step is shown only when the event it produced is itself visible to a defender (so a sealed disclosure stays out whether or not the lane still holds
+    # it), and its thought and arguments only when that event's content was monitored: metadata-only mode records who and where, not what was typed.
+    org = rec.org_timeline()
+    shown = {e["event_id"]: W.effective_monitoring(org.at(e["sim_ts"]).monitoring)["monitor_content"] for e in events}
+    steps = [({"event_id": s["event_id"], "thought": s["thought"], "tool": s["tool"], "args": s["args"]} if shown[s["event_id"]]
+              else {"event_id": s["event_id"], "tool": s["tool"]}) for s in rec.trajectories.steps(agent_id, day) if s["event_id"] in shown]
     return {"agent_id": agent_id, "day": day, "stages": stages, "persona": emp.get("persona", {}),
             "stress": rec.stress_at(agent_id, day), "steps": steps,
             "events": [{"event_id": e["event_id"], "sim_ts": e["sim_ts"], "action": e["action"], "summary": e["summary"], "object": e["object"],

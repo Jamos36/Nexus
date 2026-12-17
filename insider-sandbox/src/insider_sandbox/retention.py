@@ -62,8 +62,18 @@ def set_legal_hold(store, on: bool, *, reason: str, by: str, at: str | None = No
     store.put("insert or replace into meta values('legal_hold', ?)", (json.dumps({"on": bool(on), "reason": reason.strip(), "by": by, "at": at or _stamp()}),))
 
 
+def _drop_excerpts(node):
+    """A signal record quotes the exact words the judge and the keyword rules matched; those are content, and the score beside them is not."""
+    if isinstance(node, dict):
+        return {k: ("" if k == "evidence" and isinstance(v, str) else _drop_excerpts(v)) for k, v in node.items()}
+    return node
+
+
 def _scrubbed(ev: dict) -> dict:
-    return workplace.apply_layers(ev, _METADATA_ONLY) or ev
+    out = workplace.apply_layers(ev, _METADATA_ONLY) or ev
+    if out["action"] == "behavior.signal":
+        out = {**out, "payload": {**out["payload"], **{k: _drop_excerpts(out["payload"][k]) for k in ("judge", "keyword") if k in out["payload"]}}}
+    return out
 
 
 def _plan(store, policy: RetentionPolicy, now: str) -> dict[str, dict]:

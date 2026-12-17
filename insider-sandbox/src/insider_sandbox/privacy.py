@@ -98,7 +98,7 @@ class AnalystView:
     truth) and a sealed event are refused: an analyst reads events through `monitored_view`, and sealed ones only through counsel's lane."""
 
     def __init__(self, org_source: Callable[[], object], pseudonyms: Pseudonymizer, cases: CaseBook | None = None, sealed_ids: Callable[[], set] | None = None):
-        self.org_source, self.pseud, self.cases, self.sealed_ids = org_source, pseudonyms, cases, sealed_ids
+        self.org_source, self.pseud, self.cases, self._sealed = org_source, pseudonyms, cases, sealed_ids
 
     def _people(self) -> dict[str, list[str]]:
         org = self.org_source()
@@ -110,11 +110,20 @@ class AnalystView:
                                                      f"{_local(p['name'])}@" if p.get("name") else ""})
         return {pid: sorted((t for t in toks if t), key=len, reverse=True) for pid, toks in names.items()}
 
+    def session(self) -> Callable:
+        """A `render` that reads the hidden people, open cases and sealed ids once, for one batch of events, findings or export rows, instead of once per
+        node."""
+        shown = self.cases.open_persons() if self.cases else set()
+        pattern, sealed = self._pattern(shown), (self._sealed() if self._sealed else set())
+
+        def render(obj):
+            self._refuse(obj, sealed)
+            return self._walk(obj, pattern)
+        return render
+
     def render(self, obj):
         """A deep copy of a finding, profile, deviation or event with each hidden person replaced."""
-        shown = self.cases.open_persons() if self.cases else set()
-        self._refuse(obj)
-        return self._walk(obj, self._pattern(shown))
+        return self.session()(obj)
 
     def _pattern(self, shown: set[str]):
         """One pattern for every hidden person's tokens, longest first so a full name wins over its parts, and the alias each token stands for."""
@@ -133,17 +142,17 @@ class AnalystView:
         parts += [re.escape(t) for t in locals_]
         return re.compile("|".join(parts), re.I), alias
 
-    def _refuse(self, node) -> None:
+    def _refuse(self, node, sealed: set) -> None:
         if isinstance(node, dict):
             if "truth" in node and "event_id" in node:
                 raise ValueError("a raw event carries ground truth; read it through monitored_view")
-            if self.sealed_ids and node.get("event_id") in self.sealed_ids():
+            if node.get("event_id") in sealed:
                 raise PermissionError("a sealed event is only read through counsel's lane")
             for v in node.values():
-                self._refuse(v)
+                self._refuse(v, sealed)
         elif isinstance(node, list):
             for v in node:
-                self._refuse(v)
+                self._refuse(v, sealed)
 
     @staticmethod
     def _text(text: str, pattern) -> str:

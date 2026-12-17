@@ -69,3 +69,8 @@ def unscripted(rec):
 def strip_dates(events):
     """NPC and agent behavior without calendar dates, for comparing two days or two seeds."""
     return [(e["service"], e["action"], e["employee_id"], e["sim_ts"][11:19], json.dumps(e["payload"], sort_keys=True)) for e in events]
+
+
+def sealed_ids(run) -> set:
+    """The run's sealed event ids as counsel reads them, through the audited listing."""
+    return set(run.sealed.ids("e_counsel", "test inventory"))

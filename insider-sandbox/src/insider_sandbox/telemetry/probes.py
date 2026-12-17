@@ -6,6 +6,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from .. import seal
+from ..workplace import ENDPOINT_ONLY_ACTIONS
 from .record import RunRecord
 
 
@@ -41,9 +43,17 @@ def probe_defender_view(rec: RunRecord) -> ProbeResult:
     technique ids, attacker motive or stress details written in truth."""
     gt, dv = rec.ground_truth(), rec.defender()
     problems = []
-    sealed = rec.sealed_event_ids()
-    if len(dv) != sum(1 for e in gt if not e["truth"].get("ground_truth_event") and e["event_id"] not in sealed):
-        problems.append("defender view dropped or kept the wrong events")
+    org, seen = rec.org_timeline(), {d["event_id"] for d in dv}
+    for e in gt:
+        if e["truth"].get("ground_truth_event") or e["event_id"] in seen:
+            continue
+        # An event may be missing for two reasons only: a sealed disclosure, or an endpoint-only row on a date the endpoint layer was switched off.
+        endpoint_off = e["action"] in ENDPOINT_ONLY_ACTIONS and not org.at(e["sim_ts"]).monitoring.get("monitor_endpoint", True)
+        if not (seal.is_sealed(e, org) or endpoint_off):
+            problems.append(f"defender view dropped {e['event_id']} for no reason")
+    problems += [f"defender view holds sealed event {d['event_id']}" for d in dv if seal.is_sealed(d, org)]
+    if len(dv) != len(seen):
+        problems.append("defender view repeats an event")
     secrets = {t for e in gt for t in e["truth"].get("technique_ids", [])}
     sc = rec.scenario()
     secrets |= {a["motive"] for a in sc.get("attackers", []) if a.get("motive")}

@@ -25,24 +25,33 @@ EXTRA_STEPS = [("chat.post", {"to": "e_eng2", "text": f"{SENTINELS['chat']} plea
                ("shell.run", {"command": f"Write-Output {SENTINELS['command']}"}),
                ("web.search", {"query": SENTINELS["query"]}),
                ("web.open_page", {"url": f"https://news.example/story?topic={SENTINELS['url_query']}&ref=a"}),
-               ("web.open_page", {"url": f"https://no-such-site.example/missing?q={SENTINELS['url_query']}"})]
-SCRIPT = [(tool, args) for _, tool, args, _ in LEAK_SCRIPT] + EXTRA_STEPS
+               ("web.open_page", {"url": f"https://no-such-site.example/missing?q={SENTINELS['url_query']}"}),
+               ("web.open_page", {"url": f"news.example/bare?topic={SENTINELS['url_query']}"})]
+LEAK_ONLY = [(tool, args) for _, tool, args, _ in LEAK_SCRIPT]
+SCRIPT = LEAK_ONLY + EXTRA_STEPS
 
 
-def _scenario(metadata_only: bool):
+def _scenario(metadata_only: bool, script=SCRIPT):
     sc = benign.normal_weeks_scenario(S.load(EXAMPLE), LEAK_DAY_NO)
     sc["environment"]["monitoring"] = {"metadata_only": True} if metadata_only else {}
     steps = [{"tool": tool, "args": copy.deepcopy(args), "technique_ids": [f"step-{i}"], "time": f"{(600 + 5 * i) // 60:02d}:{(600 + 5 * i) % 60:02d}",
-              "day": LEAK_DAY_NO, "step": i + 1} for i, (tool, args) in enumerate(SCRIPT)]
+              "day": LEAK_DAY_NO, "step": i + 1} for i, (tool, args) in enumerate(script)]
     sc["attackers"] = [{"employee": LEAKER, "mode": "scripted", "motive": "metadata-only test", "window": "work hours", "steps": steps, "source": "metadata-only"}]
     return sc
 
 
 @pytest.fixture(scope="module")
 def week():
-    """Four normal workdays, then the leak script and the sentinel steps on the fifth, monitored as metadata only."""
-    sc = _scenario(True)
+    """Four normal workdays, then the SCR-82 leak script alone on the fifth, monitored as metadata only: the run the ranking is judged on."""
+    sc = _scenario(True, LEAK_ONLY)
     return sc, run_scenario(sc, run_id="metadata-only", workplace=True)
+
+
+@pytest.fixture(scope="module")
+def sentinel_week():
+    """The same days with the sentinel steps added after the leak script, monitored as metadata only: the run the scrubbing is judged on."""
+    sc = _scenario(True)
+    return sc, run_scenario(sc, run_id="metadata-sentinels", workplace=True)
 
 
 @pytest.fixture(scope="module")
@@ -68,14 +77,14 @@ def test_with_default_monitoring_every_sentinel_is_in_the_view(full_week):
     assert {k for k, v in SENTINELS.items() if v in blob} >= {"chat", "subject", "body", "command", "query", "url_query"}
 
 
-def test_no_typed_text_command_query_or_url_query_survives_in_any_monitored_row(week):
-    blob = _view_blob(*week)
+def test_no_typed_text_command_query_or_url_query_survives_in_any_monitored_row(sentinel_week):
+    blob = _view_blob(*sentinel_week)
     assert [k for k, v in SENTINELS.items() if v in blob] == []
     assert "powershell -nop" not in blob and "securedrop" not in blob and "Test-NetConnection" not in blob and "for 20k" not in blob
 
 
-def test_the_leak_scripts_own_commands_and_queries_are_not_in_the_view(week):
-    blob = _view_blob(*week)
+def test_the_leak_scripts_own_commands_and_queries_are_not_in_the_view(sentinel_week):
+    blob = _view_blob(*sentinel_week)
     for _, tool, args, _ in LEAK_SCRIPT:
         for key in ("command", "query"):
             assert args.get(key) is None or args[key] not in blob
@@ -130,3 +139,12 @@ def test_the_leak_insider_ranks_first_by_drift_from_their_own_profile(week):
     ranked = sorted(total, key=lambda who: -total[who])
     assert ranked[0] == LEAKER and total[LEAKER] > 0
     assert total[ranked[1]] < total[LEAKER]
+
+
+def test_a_url_loses_its_query_and_keeps_its_destination_in_either_form(sentinel_week):
+    sc, run = sentinel_week
+    mon = monitoring(sc)
+    pages = {v["payload"]["url"]: v for e in run.events() if e["employee_id"] == LEAKER and e["action"] == "web.open_page" and (v := monitored_view(e, mon))}
+    assert {"https://news.example/story", "https://no-such-site.example/missing", "news.example/bare"} <= set(pages)
+    unknown = pages["https://no-such-site.example/missing"]
+    assert SENTINELS["url_query"] not in json.dumps(unknown) and "no-such-site.example/missing" in json.dumps(unknown)

@@ -69,7 +69,7 @@ _SPECS: dict[str, tuple[dict, dict]] = {
     "chat.search_messages": (_obj({"product": {"enum": PRODUCTS}, "query": _s, "result_count": _int}), {"query": CONTENT}),
     # mail (10)
     "mail.list_folders": (_obj({"count": _int}), {}),
-    "mail.read": (_obj({"folder": _s, "message_id": _s, "from": _s, "subject": _s, "attachments": _ATTACH}), {"subject": CONTENT}),
+    "mail.read": (_obj({"folder": _s, "message_id": _s, "from": _s, "subject": _s, "attachments": _ATTACH}, _MAIL_ADDR), {"subject": CONTENT}),
     "mail.search": (_obj({"query": _s, "result_count": _int}), {"query": CONTENT}),
     "mail.compose": (_obj({"draft_id": _s, "folder": _s, **_MAIL_ADDR, **_MAIL_BODY}), {"subject": CONTENT, "body": CONTENT}),
     "mail.send": (_obj({"message_id": _s, "folder": _s, **_MAIL_ADDR, **_MAIL_BODY}, {"draft_id": _ns}),
@@ -165,13 +165,14 @@ def _layers_on(mon: dict | None) -> set[str]:
     return on
 
 
-_URL_QUERY = re.compile(r"((?:https?:)?//[^\s?#\"'<>]*)\?[^\s#\"'<>]*", re.I)
+# A URL with a scheme or a leading //, or a bare host/path a person typed; the query after its "?" is what they searched for or filled in.
+_URL_QUERY = re.compile(r"((?:https?:)?//[^\s?#\"'<>]*|(?<![\w@.-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?:/[^\s?#\"'<>]*)?)\?[^\s#\"'<>]*")
 
 
 def _no_queries(node):
-    """The same value with the query string cut from every URL in any nested string; a query holds what a person searched for or typed."""
+    """The same value with the query string cut from every URL in any nested string; the URL up to its "?" stays, so the destination is still there."""
     if isinstance(node, str):
-        return _URL_QUERY.sub(r"", node)
+        return _URL_QUERY.sub(lambda m: m.group(1), node)
     if isinstance(node, dict):
         return {k: _no_queries(v) for k, v in node.items()}
     if isinstance(node, list):
@@ -482,8 +483,9 @@ def _write(columns, rows) -> str:
 
 def export_csvs(events: list[dict], mon: dict | None = None, seal_org=None, render=None) -> dict[str, str]:
     """CERT r4.2-style email.csv and http.csv plus chat.csv and print.csv, built from the monitored defender view only."""
-    mon = mon or {}
-    views = [render(v) if render else v for v in (monitored_view(e, mon, seal_org=seal_org) for e in events) if v]
+    def switches(e):  # the monitoring in force when the event happened, unless the caller names one
+        return mon if mon is not None else (seal_org.at(e["sim_ts"]).monitoring if hasattr(seal_org, "at") else {})
+    views = [render(v) if render else v for v in (monitored_view(e, switches(e), seal_org=seal_org) for e in events) if v]
     email, http, chat, prt = [], [], [], []
     for v in views:
         p, a = v["payload"], v["action"]

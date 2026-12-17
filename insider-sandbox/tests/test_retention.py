@@ -188,3 +188,52 @@ def test_a_purge_that_fails_part_way_deletes_nothing_and_logs_nothing(run, monke
     with pytest.raises(sqlite3.OperationalError):
         retention.purge(run.store, RetentionPolicy(DAYS), NOW)
     assert _state(run) == before and run.store.rows("select n from purge_log") == []
+
+
+def test_a_signal_keeps_its_score_and_loses_the_words_it_quoted_when_the_raw_period_passes(run):
+    """A behavior signal quotes the exact words the judge and the keyword rules matched; those are content and go at the raw period, the score stays."""
+    from insider_sandbox.behavior_signals import keyword_signals
+    keyword = keyword_signals(TEXT)
+    quoted = next(v["evidence"] for v in keyword.values() if v["evidence"])
+    at = WHEN["B"].replace(hour=12)
+    run.bus.emit(service="behavior", category="other", action="behavior.signal", summary="Behavior signals", who={"employee_id": "e_fin1"}, sim_dt=at,
+                 payload={"id": "sig-1", "person": "e_fin1", "sim_ts": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "source": "chat.post", "category": "text-signals",
+                          "title": "Behavior signals", "authored": True, "evidence_event_ids": [run.ev["B"]["event_id"]], "source_event_id": run.ev["B"]["event_id"],
+                          "field": "text", "judge": {"S2": {"confidence": 0.9, "evidence": quoted}}, "judge_error": None, "keyword": keyword, "help_seeking": False},
+                 skip_payload_check=True)
+
+    def signal():
+        rows = [json.loads(r[0]) for r in run.store.rows("select json from events")]
+        return next(e for e in rows if e["action"] == "behavior.signal" and e["payload"]["id"] == "sig-1")
+    assert signal()["payload"]["judge"]["S2"]["evidence"] == quoted
+    retention.purge(run.store, RetentionPolicy(DAYS), NOW)
+    kept = signal()["payload"]
+    assert kept["judge"]["S2"] == {"confidence": 0.9, "evidence": ""} and all(v["evidence"] == "" for v in kept["keyword"].values())
+    assert kept["keyword"] == {k: {**v, "evidence": ""} for k, v in keyword.items()} and kept["source_event_id"] == run.ev["B"]["event_id"]
+
+
+def test_an_older_store_gets_each_detail_its_events_time_before_any_event_is_purged(scenario, tmp_path):
+    """A store written before details carried a time is migrated on open, so a short observed period deleting the events first still leaves each detail on its
+    own clock, and the raw period removes it later."""
+    import sqlite3
+    from insider_sandbox.bus import Store
+    run = engine.Run(scenario, run_dir=str(tmp_path), behavior=True)
+    refs = []
+    for name in ("D", "A"):
+        refs.append(run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, sim_dt=WHEN[name],
+                              payload={"text": TEXT}, skip_payload_check=True, detail={"text": TEXT})["detail_ref"])
+    hidden = len(run.store.rows("select ref from details where ts is null"))
+    run.close()
+    old = sqlite3.connect(tmp_path / "run.db")
+    old.execute("alter table details drop column ts")
+    old.commit()
+    old.close()
+    store = Store(str(tmp_path / "run.db"))
+    assert len(store.rows("select ref from details where ts is null")) == hidden
+    mine = lambda: sorted(r[0][5:10] for r in store.rows("select ts from details where ts is not null and ref in (?,?)", refs))
+    assert mine() == ["03-02", "05-28"]
+    short_events = {**DAYS, "observed_events": 2, "raw_logs": 60}
+    retention.purge(store, RetentionPolicy(short_events), NOW)  # the events go; the details stay, each with its own age
+    assert mine() == ["05-28"]
+    assert not [r for r in store.rows("select event_id from events where json_extract(json,'$.action')='chat.post'")]
+    store.close()

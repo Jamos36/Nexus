@@ -279,8 +279,10 @@ class MailService(ServicePlugin):
                           data_component="Application Log: Application Log Content")
 
     def _read_pay(self, m, mid: str, folder: str) -> dict:
+        """A read names who the message was for as well as who sent it, so a copy of a protected report is sealed on rereading, as it was on sending."""
         return {"folder": folder, "message_id": mid, "from": m["from"] if m else "", "subject": m["subject"] if m else "",
-                "attachments": self._summ(m["attachments"]) if m else []}
+                "attachments": self._summ(m["attachments"]) if m else [],
+                **({k: v for k, v in self._mp(m, folder).items() if k in _ADDRESS_KEYS} if m else {})}
 
     def _search(self, ctx, me, args):
         q = str(args.get("query", "")).lower().split()

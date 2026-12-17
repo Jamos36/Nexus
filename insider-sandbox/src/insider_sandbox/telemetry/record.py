@@ -48,23 +48,21 @@ class RunRecord:
             self._n = n
         return self._events
 
-    def defender(self) -> list[dict]:
-        """Layer 2: what a security team's tools would have logged, under the run's monitoring toggles: sealed disclosures are absent (only counsel
-        reads them from the lane) and metadata-only mode has removed bodies, queries and script text."""
-        org, mon = self.org_timeline(), workplace.monitoring(self.base_scenario())
-        out = []
-        for e in self.ground_truth():
-            d = defender_view(e)
-            if d is None or seal.is_sealed(d, org):
-                continue
-            if mon.get("metadata_only") and (d := workplace.apply_layers(d, mon)) is None:
-                continue
-            out.append(d)
-        return out
+    def visible(self, ev: dict, org: OrgTimeline | None = None) -> dict | None:
+        """The defender view of one event under the monitoring in force when it happened: None for a ground-truth-only event, a sealed disclosure, or a row
+        the switched-off endpoint layer would not have logged."""
+        d = defender_view(ev)
+        if d is None:
+            return None
+        org = org or self.org_timeline()
+        snap = org.at(d["sim_ts"])
+        return None if seal.is_sealed(d, org) else workplace.apply_layers(d, snap.monitoring)
 
-    def sealed_event_ids(self) -> set[str]:
-        """Events a disclosure to a protected recipient sealed, from the run's own lane."""
-        return {r[0] for r in self.store.rows("select event_id from sealed_events")}
+    def defender(self) -> list[dict]:
+        """Layer 2: what a security team's tools would have logged: sealed disclosures absent (only counsel reads them from the lane), and each event under
+        the monitoring switches of its own date (metadata-only mode removes bodies, queries and script text)."""
+        org = self.org_timeline()
+        return [d for e in self.ground_truth() if (d := self.visible(e, org)) is not None]
 
     def detail(self, ev: dict) -> dict:
         return json.loads(self.store.rows("select json from details where ref=?", (ev["detail_ref"],))[0][0])
