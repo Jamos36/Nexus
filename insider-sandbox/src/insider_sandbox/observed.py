@@ -13,7 +13,7 @@ from jsonschema import Draft202012Validator
 from .envelope import CATEGORIES as _V1_CATEGORIES, EnvelopeError, SENS
 
 SCHEMA_ID = "envelope/v1.1"
-CATEGORIES = [*_V1_CATEGORIES, "network", "device", "physical"]
+CATEGORIES = [*_V1_CATEGORIES, "physical"]
 GATES = ["allow", "block", "escalate", "warn", "override"]
 ADAPTER_VERSION = "sandbox-1"
 # Fields the sandbox adds and no real feed can supply. Nothing that reads the observed view may depend on them.

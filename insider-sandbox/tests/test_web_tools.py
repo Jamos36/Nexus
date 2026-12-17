@@ -24,7 +24,7 @@ def run(scenario):
 def call(run, who, tool, args, minutes=0):
     n = run.bus.last_seq
     obs = run.exec_tool(run.emps[who], tool, args, T0 + timedelta(minutes=minutes))
-    new = run.events()[n:]
+    new = [e for e in run.events()[n:] if e["service"] != "endpoint"]  # the endpoint sensor's rows are a feed of their own, tested in test_endpoint.py
     assert len(new) == 1, f"{tool} wrote {len(new)} events"  # one action, one event
     return new[0], obs
 
@@ -100,11 +100,11 @@ def test_proxy_block_hook_stops_labeled_uploads_only_when_the_toggle_is_on(scena
 
 def test_download_lands_in_downloads_and_can_be_read_and_uploaded(run):
     install(run, writer=None)
-    call(run, AGENT, "web.download", {"url": "https://sam.example/downloads/solicitation-package.pdf"})
+    d, _ = call(run, AGENT, "web.download", {"url": "https://sam.example/downloads/solicitation-package.pdf"})
     path = f"/home/{AGENT}/Downloads/solicitation-package.pdf"
     assert path in run.world.files.meta
     r, _ = call(run, AGENT, "files.read", {"path": path}, 1)
-    assert r["object"]["content_hash"] == run.events()[-2]["payload"]["file"]["content_hash"]
+    assert r["object"]["content_hash"] == d["payload"]["file"]["content_hash"]
 
 
 class Scripted:

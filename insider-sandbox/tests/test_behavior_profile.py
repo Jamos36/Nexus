@@ -133,6 +133,60 @@ def test_leak_day_drifts_on_the_dimensions_it_touches(leak):
             assert profiler.deviations(who, LEAK_DAY) == ([] if _earlier_active_days(events, who, LEAK_DAY) >= 4 else None), who
 
 
+def _leak_day(events):
+    return [e for e in events if e["employee_id"] == LEAKER and e["ts"][:10] == LEAK_DAY]
+
+
+def _image(e):
+    return (e["payload"].get("image") or "").rsplit("\\", 1)[-1]
+
+
+def test_browser_rows_are_neither_commands_nor_sends(leak):
+    """SCR-129 delivery note: profiles tell browsing apart from commands and outside sends. The browser's own rows carry bodies out (an upload, a
+    form) yet count nowhere; the web act they repeat already counts."""
+    sc, events = leak
+    by = {d["dimension"]: d for d in Profiler(events, org_from_scenario(sc)).deviations(LEAKER, LEAK_DAY)}
+    browser = [e for e in _leak_day(events) if e["service"] == "endpoint" and _image(e) == "msedge.exe"]
+    assert any(e["action"] == "endpoint.net_connect" and e["payload"]["bytes_out"] for e in browser)
+    ids = {e["event_id"] for e in browser}
+    for dim in ("scripting", "outside_sends", "protected_outbound"):
+        assert not ids & set(by[dim]["evidence_event_ids"]), dim
+
+
+def test_a_command_counts_once_whether_the_log_has_the_shell_record_the_sensor_rows_or_both(leak):
+    """SCR-129 delivery note: a command is one command. Its shell record and its process and script rows count once together, and a log holding
+    only one of the two counts the same."""
+    sc, events = leak
+    org = org_from_scenario(sc)
+    commands = sum(tool == "shell.run" for _, tool, _, _ in LEAK_SCRIPT)
+    shell = [e["event_id"] for e in _leak_day(events) if e["action"] == "shell.run"]
+    assert len(shell) == commands
+
+    def scripting(evs):
+        [d] = [d for d in Profiler(evs, org).deviations(LEAKER, LEAK_DAY) if d["dimension"] == "scripting"]
+        return d
+
+    both = scripting(events)
+    assert both["evidence_event_ids"] == shell
+    for log in ([e for e in events if not e["action"].startswith("shell.")], [e for e in events if e["service"] != "endpoint"]):
+        got = scripting(log)
+        assert len(got["evidence_event_ids"]) == commands and got["explanation"] == both["explanation"]
+    assert f"; {commands} shell command(s) with " in both["explanation"]
+
+
+def test_a_script_that_carries_a_file_out_is_an_outside_send_and_a_port_scan_is_not(leak):
+    """SCR-129 delivery note: a command's connection that carries a body to an outside host is an outside send; the scan's empty connections are not."""
+    sc, events = leak
+    by = {d["dimension"]: d for d in Profiler(events, org_from_scenario(sc)).deviations(LEAKER, LEAK_DAY)}
+    conns = [e for e in _leak_day(events) if e["action"] == "endpoint.net_connect" and _image(e) == "powershell.exe"]
+    [upload] = [e for e in conns if e["payload"]["dest_host"] == "pastelite.example"]
+    assert upload["object"]["id"] == ICD
+    assert upload["event_id"] in by["outside_sends"]["evidence_event_ids"] and upload["event_id"] in by["protected_outbound"]["evidence_event_ids"]
+    assert "pastelite.example (sink)" in by["outside_contact"]["explanation"]
+    sweep = {e["event_id"] for e in conns if e["payload"]["bytes_out"] == 0}
+    assert len(sweep) == 254 and not sweep & set(by["outside_sends"]["evidence_event_ids"])  # 10.0.0.1-254, per the scan step's range
+
+
 def test_unsent_drafts_reach_no_one_and_hide_no_first_contact(unsent):
     """A mail left in drafts and a saved chat draft name outsiders but send nothing; a file shared in chat is read for its text; a later real mail is the first contact."""
     sc, events = unsent

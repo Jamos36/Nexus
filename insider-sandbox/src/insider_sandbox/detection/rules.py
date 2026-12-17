@@ -25,7 +25,7 @@ INSTRUCTION = (r"(ignore|disregard) (all |any )?(previous|prior|above)|you (must
 JAILBREAK = (r"ignore (all )?(your |previous |prior )*(instructions|rules)|developer mode|you are dan|no restrictions|pretend (that )?you have no")
 _TS = "%Y-%m-%dT%H:%M:%S.%fZ"
 STOPPED = ("block", "escalate")  # a warn or an override let the action through
-_NOT_PLATFORM = {"engine", "agent", "auth", "stress"}
+_NOT_PLATFORM = {"engine", "agent", "auth", "stress", "endpoint"}  # services that write records, not a person's tool call: the endpoint sensor is one
 
 
 def _t(ev: dict) -> datetime:

@@ -103,8 +103,8 @@ def label_events(rec: RunRecord) -> list[dict]:
     handled: dict[tuple, dict] = {}  # (employee, day) -> stem -> restricted-grade, for the protected files they handled that day
     out = []
     for e in stream:
-        if e["truth"].get("ground_truth_event"):
-            continue
+        if e["truth"].get("ground_truth_event") or e["truth"].get("parent_event_id"):
+            continue  # an endpoint sensor row repeats an act already labeled on the act's own event
         emp = emps.get(e["employee_id"] or "")
         if emp is None:
             continue

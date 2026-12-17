@@ -6,7 +6,7 @@ import copy
 from jsonschema import Draft202012Validator
 
 SCHEMA_ID = "envelope/v1"
-CATEGORIES = ["logon", "email", "file", "web", "print", "command", "meeting", "chat", "stress", "iam", "ai", "system", "other"]
+CATEGORIES = ["logon", "email", "file", "web", "print", "command", "meeting", "chat", "stress", "iam", "ai", "system", "other", "network", "device"]
 FRAMES = ["human", "ai", "background"]
 SENS = ["public", "internal", "confidential", "restricted"]
 

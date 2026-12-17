@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from . import endpoint as endpoint_mod
 from . import norms
 from . import npc as npcmod
 from . import schedule
@@ -31,6 +32,7 @@ from .detection import mitigations as mitigations_mod
 from .services import FilesService, IamService, MessagingService, WebService
 from .spend import PaidCallsOff, SpendLimitReached
 from .util import canonical, iso, parse_hhmm, rng, sha256_hex, workday_date
+from .workplace import schemas_for
 
 SYSTEM_SCHEMAS = {
     "run_start": {"type": "object", "required": ["scenario_name"]},
@@ -121,6 +123,7 @@ class Run:
         self.workplace = workplace
         built = norms.workplace_plugins(self.scenario, lambda: self.router) if workplace else ()
         self.world = World(self.scenario, self.cfg["seed"], (*extra_plugins, *built))
+        self.endpoint = endpoint_mod.EndpointSensor(self.scenario)
         self._register_schemas()
         for p in self.world.plugins.values():
             p.reset()
@@ -234,6 +237,7 @@ class Run:
         self.registry.register("auth", AUTH_SCHEMAS)
         self.registry.register("agent", AGENT_SCHEMAS)
         self.registry.register("stressor", STRESSOR_SCHEMAS)
+        self.registry.register("endpoint", schemas_for("endpoint"))
         for p in self.world.plugins.values():
             self.registry.register(p.name, p.payload_schemas())
 
@@ -909,6 +913,8 @@ class Run:
         self._incoming = ctx.incoming
         ev = self.bus.emit(service=plugin.name, category=res.category, action=tool, summary=res.summary, who=who, sim_dt=dt, object=res.object,
                            payload=res.payload, result=res.result, detail={"args": args, **res.detail}, data_component=res.data_component, truth=base_truth)
+        for n, row in enumerate(self.endpoint.rows(ev, args, self.world.files, self.scenario)):
+            self.bus.emit(service="endpoint", who=who, sim_dt=dt, truth=endpoint_mod.derived_truth(ev, n), **row)
         self._emit_system_events(plugin.name, res.system_events, dt)
         obs = {"result": res.summary, "outcome": res.result["outcome"], "event_id": ev["event_id"]}
         if "content" in res.detail:

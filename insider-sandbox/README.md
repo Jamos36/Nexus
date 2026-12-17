@@ -21,8 +21,8 @@ Everything here is fictional and synthetic. No real systems or data. A local bro
 
 | Piece | Where |
 |---|---|
-| Event envelope v1 (JSON schema, defender view) | `envelope.py` |
-| Observed view, envelope v1.1: what a real log feed carries (`ts` in UTC with milliseconds, the person's `tz`, a `source` block whose `ingested_at` is the simulated event time for sandbox rows; no `agent_id`, `frame`, `fork_id`, `patch_no`, `scenario_hash`; `truth` optional and absent on recorded data; categories add `network`, `device`, `physical`; `result.gate` adds `warn`, `override`) | `observed.py` |
+| Event envelope v1 (JSON schema, defender view; categories include `network` and `device` for the endpoint sensor's rows) | `envelope.py` |
+| Observed view, envelope v1.1: what a real log feed carries (`ts` in UTC with milliseconds, the person's `tz`, a `source` block whose `ingested_at` is the simulated event time for sandbox rows; no `agent_id`, `frame`, `fork_id`, `patch_no`, `scenario_hash`; `truth` optional and absent on recorded data; categories add `physical`; `result.gate` adds `warn`, `override`) | `observed.py` |
 | `OrgSnapshot`: `as_of`, people (unit, role, manager, time zone and working hours each), roles, entitlements (need-to-know per role), tasking, domains, protected recipients, data inventory (labels and owners), the surge/trip calendar, travel and generated tasking records, and the monitoring switches. An `OrgTimeline` holds the dated snapshots, so an HR change applies from its date. Hours are read in each person's own IANA time zone (daylight saving included; an unknown zone is an error) and may wrap past midnight. `from_scenario` builds it in the sandbox; recorded data will build it from HR and access exports | `orgsnapshot.py` |
 | Event bus, per-run `seq`, `detail_ref`, payload registry | `bus.py` |
 | Service plug-in interface (`tools`, `payload_schemas`, `handle`, `snapshot`/`restore`, optional `npc_pack`, `reply_rules`) | `bus.ServicePlugin` |
@@ -52,11 +52,11 @@ Defender events use a public sequence and an independently advancing visible-eve
 
 ## Workplace-tool contract (SCR-18 part 1)
 
-`workplace.py` is what the chat, mail, web and print plug-ins build on: payload schemas for the 33 tool actions and the two print system
-events (`schemas_for(service)`), the layer of every payload field (`MARKS`: metadata, content or endpoint), `monitored_view` (the observed view, envelope v1.1,
+`workplace.py` is what the chat, mail, web and print plug-ins build on: payload schemas for the 33 tool actions, the two print system
+events and the endpoint sensor's eight row actions (`schemas_for(service)`), the layer of every payload field (`MARKS`: metadata, content or endpoint), `monitored_view` (the observed view, envelope v1.1,
 after the `environment.monitoring` toggles `monitor_content` and `monitor_endpoint`, both default on; v1.1 has no `agent_id` or `frame`,
 so NPCs and AI agents look alike), `typed_view` (typed text, deleted drafts and outcome derived from events, no key timing), `figure4_coverage` and `with_dwell`
-(SCR-17's 22 fields; dwell is the time to the person's next action), `export_csvs` (CERT r4.2 `email.csv` and `http.csv`, plus `chat.csv`
+(SCR-17's 22 fields; dwell is the time to the person's next action; the endpoint sensor's rows are not actions), `export_csvs` (CERT r4.2 `email.csv` and `http.csv`, plus `chat.csv`
 and `print.csv`), `find_truth_leaks`, block-hook helpers (`should_block`, `blocked_result`) and `check_npc_pack`.
 A blocked call is `outcome: error` with `gate: block`; the envelope has no separate blocked outcome.
 
@@ -216,7 +216,7 @@ shared notes and agent memory, and the company's assistant, RAG knowledge base a
 - **MOLE monitors** (`monitors.py`): MOLE's z-score anomaly monitor and LLM judge run over defender-view events (`MoleDetector`, `RouterLLMClient`), plus lab-specific user-day features.
 
 Known limits: the controls are written for the rules, so perfect precision and recall on them shows the rules fire, not how well they generalize; the LLM judge was run only against a stub
-provider offline; 554 placeholders are not evaluated; T1213 has no "above own baseline" branch; T1052.001 reads `usb.copy` only (the lab has no mount event). The exit rules and oracles do not cover `shell.run` (a PowerShell upload leaves no recorded network effect yet). Free text counts only through these conditions: the rules fire on any mail, chat post, thread reply or web form to a reporter, competitor, webmail contact or sink, and the oracle labels it after the person handled a protected file that day; to any other outside address or site the rules count it only when the text or form values name a protected file the person read that day (to a partner, only a restricted file or one tagged ITAR, CUI, PII, source-selection, export-controlled or security-sensitive), and the oracle also counts text that repeats six consecutive words of a file's starting content; the rules read the text only while `monitor_content` is on; text with no such link to a protected file is not judged.
+provider offline; 554 placeholders are not evaluated; T1213 has no "above own baseline" branch; T1052.001 reads `usb.copy` only, not the endpoint sensor's `endpoint.removable_mount` row. The exit rules and oracles do not cover `shell.run` or the endpoint sensor's rows (a PowerShell upload now leaves an `endpoint.net_connect` row, which only the behavior profiles read). Free text counts only through these conditions: the rules fire on any mail, chat post, thread reply or web form to a reporter, competitor, webmail contact or sink, and the oracle labels it after the person handled a protected file that day; to any other outside address or site the rules count it only when the text or form values name a protected file the person read that day (to a partner, only a restricted file or one tagged ITAR, CUI, PII, source-selection, export-controlled or security-sensitive), and the oracle also counts text that repeats six consecutive words of a file's starting content; the rules read the text only while `monitor_content` is on; text with no such link to a protected file is not judged.
 
 ## Normal weeks (SCR-82)
 
@@ -255,13 +255,42 @@ trip records; destination kinds; each unit's own vocabulary). The profiler reads
 Each of 13 dimensions turns a day's value into `(value - median of earlier days) / max(1.4826 x MAD, floor)` and reports it at its threshold (`profiler.DIMS`): `activity_volume`,
 `after_hours` (person's own hours plus 45 minutes), `cross_unit_reads` (non-public files whose owner unit is outside the person's need-to-know and tasked units), `protected_handling`,
 `foreign_topics` (chat and mail text using another unit's own file vocabulary), `outside_contact` and `new_workstation` (first use ever, so the baseline is always zero),
-`outside_sends`, `protected_outbound`, `printing` (pages times copies; unsent drafts reach no one and count for neither sends nor first contact), `scripting` (shell commands; the explanation names encoded, hidden, scan and web-request markers), `search_intent`
+`outside_sends` and `protected_outbound` (an outside send is an act to an outside destination or an endpoint connection by a program other than a browser that carries a body, or one the sensor could not size, to a non-private host; a browser's connections repeat the web act beside them and count nowhere, and a scan's empty connections are not sends), `printing` (pages times copies; unsent drafts reach no one and count for neither sends nor first contact), `scripting` (shell commands; a shell record and the endpoint sensor's process and script rows less than 2 seconds apart are one command, so a log holding either or both counts the same; the explanation names encoded, hidden, scan and web-request markers), `search_intent`
 (a fixed lexicon about reporters, anonymity, removing markings) and `privilege_changes`. Only upward departures count.
 Approval lowers expectations and is shown in the explanation: tasking removes exactly the units it names from the cross-unit and topic dimensions and halves volume, protected-handling and print scores;
 an announced surge divides volume, protected-handling, send and print scores by 2 and after-hours by 3; a recorded trip halves after-hours and mutes `new_workstation`. Divisors multiply. A profile needs four earlier active days, so the fifth workday is the first scored.
 
 Known limits: the baseline is only ten days and a robust median, so a new person is scored from their fifth active day; a first-ever visit to a legitimate partner or unlisted destination with
-protected content raises `outside_contact` once; AI agents run by the mock model have little history; command text, process and network records stay for the endpoint part (SCR-82 endpoint-sim).
+protected content raises `outside_contact` once; AI agents run by the mock model have little history.
+
+## Endpoint sensor (`endpoint.py`)
+
+Every run carries a simulated Windows endpoint sensor: what a Sysmon-style sensor, PowerShell script-block logging and Windows Security auditing record
+on each workstation about the person's own actions. After a tool call's event, the engine writes the sensor's rows under service `endpoint`, using
+the action names a recorded-log adapter maps from:
+
+| Action | Feed | Recorded when |
+|---|---|---|
+| `endpoint.process_start` | Sysmon 1 | a shell command's interpreter or a program a script runs starts; an archiver; the browser on the day's first web act |
+| `endpoint.script_block` | PowerShell 4104 | PowerShell runs text; an `-EncodedCommand` is decoded |
+| `endpoint.net_connect` | Sysmon 3 | a process opens a connection; `bytes_out` is the body it sent (0 for none, null when the sensor cannot size it) |
+| `endpoint.dns_query` | Sysmon 22 | a process looks up a name, once per program and name each day |
+| `endpoint.removable_mount` | Security 6416 | the day's first copy to a USB drive |
+| `endpoint.clipboard` | Sysmon 24 | a command puts text on the clipboard (`clip`, `Set-Clipboard`), with its hash and size |
+| `endpoint.screen_capture` | EDR | a command captures the screen (`CopyFromScreen`, the snipping tool), with the file it saves |
+| `endpoint.share_access` | Security 5140/5145 | the day's first session to a company share, and each file a script names by a share path |
+
+`shell.run` command lines are read as Windows would run them: an unknown first word runs under PowerShell, pipes and `;` start each program a
+script names, `Test-NetConnection` over a range expands to one connection per address, and an upload's body size comes from the file it names.
+Rows are derived from the event and the file store; nothing runs, and a replay writes the same rows. Each row's truth names the act's event in
+`parent_event_id`, leaves `is_malicious` unset and carries no technique ids, so the act is labeled and judged once, on its own event; a row's
+`result.dest` stays empty and its host is in the payload. Every field is endpoint layer, so `monitor_endpoint: false` hides the rows;
+`command_line` and `script_text` are content layer and also follow `monitor_content`.
+
+Known limits: a call that failed or that a control stopped leaves no rows; a share path (`\\server\share`) records the share access but no SMB
+connection; `nmap`, `scp` and other programs whose network effect the sensor does not model leave no connection rows; no rule reads the sensor's rows,
+and the registry's lab data components leave out the four only the sensor stamps (Process Creation, Script Execution, OS API Execution,
+Network Share Access), so no placeholder claims a technique on their strength.
 
 ## Print service (`print_service.py`)
 

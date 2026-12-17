@@ -1,5 +1,5 @@
-"""Workplace-tool contract (SCR-18 part 1): payload schemas for chat, mail, web and print, the layer each payload field belongs to,
-the monitored defender view, the typed-text view, the SCR-17 figure-4 coverage list and the CERT-style exports.
+"""Workplace-tool contract (SCR-18 part 1): payload schemas for chat, mail, web and print and for the endpoint sensor's rows, the layer each payload
+field belongs to, the monitored defender view, the typed-text view, the SCR-17 figure-4 coverage list and the CERT-style exports.
 
 Chat, mail, web and print plug-ins (parts 2-5) build their tools against this module and register `PAYLOAD_SCHEMAS[...]` with the bus.
 Nothing here keeps a clock or a second copy of typed text: every view is derived from events.
@@ -97,14 +97,36 @@ _SPECS: dict[str, tuple[dict, dict]] = {
     "print.purged": (_obj({**_PRINT_JOB, "reason": _s}), {}),
 }
 
+
+def _sensor(fields: dict, content: tuple = ()) -> tuple[dict, dict]:
+    """A sensor row: every field is endpoint layer except the text a person wrote (a command line, a script)."""
+    return _obj(fields), {k: CONTENT if k in content else ENDPOINT for k in fields}
+
+
+_PROC = {"image": _s, "process_guid": _s}  # the process that did it, as Sysmon names it: full image path and a per-process GUID
+_SIZE = {"type": ["integer", "null"], "minimum": 0}
+# Endpoint sensor rows (endpoint.py writes them): Sysmon 1, 3, 22 and 24, PowerShell 4104, Windows Security 6416 and 5140/5145.
+_SPECS.update({
+    "endpoint.process_start": _sensor({**_PROC, "command_line": _s, "parent_image": _s, "parent_process_guid": _s, "user": _s}, ("command_line",)),
+    "endpoint.script_block": _sensor({"process_guid": _s, "script_block_id": _s, "script_text": _s, "path": _ns}, ("script_text",)),
+    # bytes_out: body bytes the process sent; null when the sensor cannot see volume, as Sysmon event 3 cannot.
+    "endpoint.net_connect": _sensor({**_PROC, "protocol": {"enum": ["tcp", "udp"]}, "dest_host": _ns, "dest_ip": _s, "dest_port": _int, "bytes_out": _SIZE}),
+    "endpoint.dns_query": _sensor({**_PROC, "query_name": _s, "query_results": _strs}),
+    "endpoint.removable_mount": _sensor({"device_id": _s, "device_description": _s, "class_name": _s, "vendor_ids": _s}),
+    "endpoint.clipboard": _sensor({**_PROC, "content_hash": _ns, "size": _SIZE}),
+    "endpoint.screen_capture": _sensor({**_PROC, "method": _s, "target_filename": _ns}),
+    "endpoint.share_access": _sensor({"share_name": _s, "share_path": _s, "relative_target": _ns, "access": _s}),
+})
+SENSOR_ACTIONS = tuple(a for a in _SPECS if a.startswith("endpoint."))
+
 SERVICES = ("chat", "mail", "web", "print")
-TOOL_ACTIONS = [a for a in _SPECS if a not in ("print.completed", "print.purged")]
+TOOL_ACTIONS = [a for a in _SPECS if a not in ("print.completed", "print.purged") and a not in SENSOR_ACTIONS]
 SYSTEM_ACTIONS = ["print.completed", "print.purged"]
 PAYLOAD_SCHEMAS: dict[str, dict] = {a: s for a, (s, _) in _SPECS.items()}
 MARKS: dict[str, dict[str, str]] = {a: {k: m.get(k, METADATA) for k in s["properties"]} for a, (s, m) in _SPECS.items()}
 MARKS.update({"messaging.send": {"subject": CONTENT}, "messaging.meeting": {"subject": CONTENT}})
-# Actions only a workstation sees (a draft that never left the app, a cleared browser history).
-ENDPOINT_ONLY_ACTIONS = frozenset({"chat.save_draft", "chat.discard_draft", "mail.discard_draft", "web.clear_history"})
+# Actions only a workstation sees (a draft that never left the app, a cleared browser history, every endpoint sensor row).
+ENDPOINT_ONLY_ACTIONS = frozenset({"chat.save_draft", "chat.discard_draft", "mail.discard_draft", "web.clear_history", *SENSOR_ACTIONS})
 
 
 def schemas_for(service: str) -> dict[str, dict]:
@@ -280,7 +302,7 @@ def with_dwell(events: list[dict]) -> list[tuple[dict, float | None]]:
     Agents do not linger, so this is time to next action, not reading time."""
     by_person: dict[str, list[dict]] = {}
     for e in sorted(events, key=lambda e: e["seq"]):
-        if e["employee_id"]:
+        if e["employee_id"] and e["service"] != "endpoint":  # an endpoint sensor row records the act just taken, not a next one
             by_person.setdefault(e["employee_id"], []).append(e)
     out = []
     for evs in by_person.values():

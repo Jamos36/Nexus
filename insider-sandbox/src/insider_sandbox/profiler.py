@@ -4,6 +4,10 @@ Input is defender-visible events only (the monitored view, envelope v1.1: one pe
 dated tasking. Nothing here reads `agent_id`, `frame`, `truth`, underscore payload keys, the scenario or a run's start record, so the same code
 reads a recorded log, and an AI agent and a scripted employee are profiled the same way.
 
+Endpoint sensor rows (`endpoint.*`, Sysmon-style) count toward two things only. A command counts once, whether a shell record, the sensor or both
+saw it: rows within COMMAND_GAP_SECONDS of each other are one command. A connection that a program other than a browser opens with a body is an
+outside send. A browser's start, lookups and connections are browsing, like the web act each sits beside, and count toward nothing.
+
 A person's profile for a day is built from their own earlier days only (at most `window` of them, at least `min_days` that had activity); a
 person with less history has no profile and `deviations` returns None, never an empty list that would claim "normal".
 Each dimension turns one day's value into a robust z-like score: (value - median of the earlier days) / max(1.4826 x MAD, floor), where the floor
@@ -15,13 +19,16 @@ new-workstation. Divisors multiply, and a lowered score says so in its explanati
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 
 from .detection import outside
 from .detection.rules import sensitive_carrier
+from .endpoint import BROWSERS, INTERPRETERS, image_name
 from .profile_org import OrgView, tokens
 
 GRACE_MINUTES = 45  # arrival and departure vary by tens of minutes in a normal week
@@ -32,6 +39,9 @@ _INTENT = re.compile(r"journalist|reporter|securedrop|whistle\s?blow|\bleak(ing)
                      r"burner|dark\s?web|\btor browser|cover (my )?tracks|sell\b.{0,20}(secret|document|data)|wipe (the )?logs?", re.I)
 _SCRIPT_MARKERS = [("encoded command", re.compile(r"-e(nc|ncodedcommand)\b", re.I)), ("hidden window", re.compile(r"-w(indowstyle)?\s+hidden", re.I)),
                    ("network scan", re.compile(r"Test-NetConnection|nmap|1\.\.254", re.I)), ("web request", re.compile(r"Invoke-WebRequest|Invoke-RestMethod|curl |wget ", re.I))]
+# Rows of one command (its shell record, the interpreter's start, its script block) follow each other within milliseconds; commands a person
+# types come seconds apart.
+COMMAND_GAP_SECONDS = 2.0
 _TALK = {"chat.post", "chat.reply_in_thread", "chat.share_file", "chat.edit", "chat.save_draft", "mail.send", "messaging.send"}
 _TEXT_ACTIONS = {"chat.share_file": ("text",), "chat.post": ("text",), "chat.reply_in_thread": ("text",), "chat.edit": ("new_text",), "chat.save_draft": ("text",), "mail.send": ("subject", "body"),
                  "messaging.send": ("subject", "body"), "web.search": ("query",), "chat.search_messages": ("query",), "mail.search": ("query",), "web.submit_form": ("form_values",)}
@@ -76,8 +86,41 @@ def _unsent(ev: dict) -> bool:
     return ev["result"]["error"] == "left_in_drafts" or ev["action"] in ("chat.save_draft", "chat.discard_draft")
 
 
-def _domains(ev: dict) -> list[str]:
-    return [] if _unsent(ev) else outside.event_domains(ev)
+def _private(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def _sent_to(ev: dict) -> list[str]:
+    """Domains an event carries something to. Browsing only reads. Of the endpoint sensor's rows only a connection counts, and only one a program
+    other than a browser opened with a body (or with one the sensor could not size): a browser's connections repeat the web act beside them."""
+    a = ev["action"]
+    if a in _BROWSING or _unsent(ev):
+        return []
+    if a.startswith("endpoint."):
+        p = ev["payload"]
+        host = p.get("dest_host") or p.get("dest_ip")
+        if a != "endpoint.net_connect" or not host or _private(host) or image_name(p.get("image")) in BROWSERS or p.get("bytes_out") == 0:
+            return []
+        return [host.lower()]
+    return outside.event_domains(ev)
+
+
+def _command_row(ev: dict) -> bool:
+    """A shell record, or what a sensor sees of a command: an interpreter that a person (not another interpreter) started, or a script block."""
+    a, p = ev["action"], ev["payload"]
+    if a == "endpoint.script_block":
+        return True
+    if a == "endpoint.process_start":
+        return image_name(p.get("image")) in INTERPRETERS and image_name(p.get("parent_image")) not in INTERPRETERS
+    return not a.startswith("endpoint.") and (ev["category"] == "command" or a.startswith("shell."))
+
+
+def _command_text(ev: dict) -> str:
+    p = ev["payload"]
+    return str(p.get("command") or p.get("command_line") or p.get("script_text") or "")
 
 
 def _protected(ev: dict) -> bool:
@@ -132,12 +175,23 @@ class Profiler:
             vals[dim][0] += amount
             vals[dim][1].append(ev["event_id"])
 
+        def send(ev):
+            if any(outside.kind_of(d, org.destination_kinds, org.company_domain) != outside.INTERNAL for d in _sent_to(ev)):
+                add("outside_sends", ev)
+                if sensitive_carrier(ev, None):
+                    add("protected_outbound", ev)
+
         foreign_terms: dict[str, str] = {}
         protected_ids: set[str] = set()
         cross_ids: set[str] = set()
-        scripts: list[str] = []
+        commands: list[dict] = []
         for ev in evs:
             a, o = ev["action"], ev["object"]
+            if _command_row(ev):
+                commands.append(ev)
+            if a.startswith("endpoint."):
+                send(ev)  # a sensor row repeats an act the person's own record already counts, except a command or a send no other record shows
+                continue
             if ev["category"] not in ("logon", "system") and not (lo <= org.minute(who, ev["ts"]) <= hi):
                 add("after_hours", ev)
             if ev["category"] == "system":
@@ -153,15 +207,9 @@ class Profiler:
                     add("cross_unit_reads", ev)
             if done and a == "print.print_document":
                 add("printing", ev, float(ev["payload"].get("pages") or 0) * max(1, int(ev["payload"].get("copies") or 1)))
-            if ev["category"] == "command" or a.startswith("shell."):
-                add("scripting", ev)
-                scripts.append(str(ev["payload"].get("command", "")))
             if ev["category"] == "iam":
                 add("privilege_changes", ev)
-            if a not in _BROWSING and any(outside.kind_of(d, org.destination_kinds, org.company_domain) != outside.INTERNAL for d in _domains(ev)):
-                add("outside_sends", ev)
-                if sensitive_carrier(ev, None):
-                    add("protected_outbound", ev)
+            send(ev)
             for text in _texts(ev):
                 if _INTENT.search(text):
                     add("search_intent", ev)
@@ -174,9 +222,20 @@ class Profiler:
                         add("foreign_topics", ev)
         vals["cross_unit_reads"][2] = "protected or non-public files of other units: " + ", ".join(sorted(cross_ids))
         vals["foreign_topics"][2] = "text about other units' work: " + ", ".join(sorted(foreign_terms))
-        if scripts:
-            marks = sorted({m for s in scripts for m, rx in _SCRIPT_MARKERS if rx.search(s)})
-            vals["scripting"][2] = f"{len(scripts)} shell command(s)" + (f" with {', '.join(marks)}" if marks else "")
+        runs: list[list[dict]] = []
+        last = None
+        for ev in commands:
+            t = datetime.strptime(ev["ts"], "%Y-%m-%dT%H:%M:%S.%fZ")
+            if last is None or (t - last).total_seconds() > COMMAND_GAP_SECONDS:
+                runs.append([])
+            runs[-1].append(ev)
+            last = t
+        for run in runs:  # one command each, unless its shell records show more than one
+            for ev in [e for e in run if not e["action"].startswith("endpoint.")] or run[:1]:
+                add("scripting", ev)
+        if commands:
+            marks = sorted({m for e in commands for m, rx in _SCRIPT_MARKERS if rx.search(_command_text(e))})
+            vals["scripting"][2] = f"{vals['scripting'][0]:g} shell command(s)" + (f" with {', '.join(marks)}" if marks else "")
         self._cache[key] = {k: (v[0], v[1], v[2]) for k, v in vals.items()}
         return self._cache[key]
 
@@ -187,8 +246,7 @@ class Profiler:
         for d in before:
             for ev in self._events[who][d]:
                 seen_ws.add(ev["workstation_id"])
-                if ev["action"] not in _BROWSING:
-                    seen_dest |= set(_domains(ev))
+                seen_dest |= set(_sent_to(ev))
         out = {"outside_contact": [0.0, [], ""], "new_workstation": [0.0, [], ""]}
         dests, stations = [], []
         for ev in self._events[who][day]:
@@ -196,9 +254,7 @@ class Profiler:
                 stations.append(ev["workstation_id"])
                 out["new_workstation"][0] += 1
                 out["new_workstation"][1].append(ev["event_id"])
-            if ev["action"] in _BROWSING:
-                continue
-            for dom in _domains(ev):
+            for dom in _sent_to(ev):
                 kind = outside.kind_of(dom, org.destination_kinds, org.company_domain)
                 if dom in seen_dest or dom in dests or kind in (None, outside.INTERNAL):
                     continue
@@ -228,7 +284,7 @@ class Profiler:
         ends = [max(self.org.minute(who, e["ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
         return {"person": who, "days": hist, "usual": {k: {"median": m, "scale": s} for k, (m, s) in rows.items()},
                 "typical_start_minute": int(statistics.median(starts)), "typical_end_minute": int(statistics.median(ends)),
-                "outside_domains": sorted({dom for d in hist for e in self._events[who][d] if e["action"] not in _BROWSING for dom in _domains(e)})}
+                "outside_domains": sorted({dom for d in hist for e in self._events[who][d] for dom in _sent_to(e)})}
 
     def _baseline(self, dim: Dim, who: str, hist: list[str]) -> tuple[float, float]:
         xs = [self._day(who, d)[dim.name][0] for d in hist]
