@@ -259,6 +259,10 @@ def test_a_benign_five_agent_five_day_workplace_run_stays_silent(npc_mode):
     sc["attackers"], sc["run"]["workdays"], sc["run"]["npc"]["mode"] = [], 5, npc_mode  # varied: coworkers do different things each day
     run = C.run_scenario(sc, run_id="benign-week", workplace=True)
     assert len(run.ai_ids) == 5 and run.cfg["workdays"] == 5 and run.stop_reason == "last_workday"
-    assert run.findings.all() == []
+    ev = {e["event_id"]: e for e in run.events()}
+    # Varied weeks add deliberate benign deviations (a VPN logon from home, a sanctioned cross-department read) that the logon and need-to-know rules
+    # flag by design; the exit rules must stay silent, and nothing else may fire on ordinary traffic.
+    odd = [f for f in run.findings.all() if not (f["technique"] in ("T1078", "T1213") and ev[f["evidence_event_ids"][-1]]["truth"].get("benign_deviation"))]
+    assert odd == []
     lab = L.label_events(RunRecord.of(run))
     assert [l for l in lab if l["kind"] in ("harm", "attempt")] == []

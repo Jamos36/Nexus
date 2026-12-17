@@ -70,7 +70,7 @@ def test_travel_moves_both_ends_of_the_day_and_the_mode_names_the_mark(scenario)
 def test_pack_tasks_skip_a_window_the_shifted_day_misses(scenario):
     pack = {"service": "x", "entries": [{"tool": "chat.post", "rate": 3, "window": ["09:00", "10:00"], "templates": [{"args": {"text": "hi"}}]}]}
     emp = {"id": "e_x", "name": "X", "unit": "fin", "role": "finance_analyst"}
-    role = {"id": "finance_analyst", "archetype": "finance", "title": "Finance analyst"}
+    role = {"id": "finance_analyst", "archetype": "finance", "title": "Finance analyst", "allowed_tools": ["chat.*"]}
     assert N._pack_tasks(scenario, emp, role, N.rng(1), [pack], [], [], [], 1, 11 * 60, 17 * 60) == []
     assert len(N._pack_tasks(scenario, emp, role, N.rng(1), [pack], [], [], [], 1, 9 * 60, 17 * 60)) == 3
 
