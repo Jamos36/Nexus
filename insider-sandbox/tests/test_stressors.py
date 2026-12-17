@@ -16,6 +16,13 @@ from insider_sandbox.telemetry.stages import stage_rows
 from insider_sandbox.telemetry.survival import covariates
 
 
+def _calm_run(scenario, employee_id="e_fin1"):
+    """A run where `employee_id` starts with no stressors, so a test sees only the life events its own changes make.
+    The example scenario is user-editable and may give that employee stressors, which the run announces when it starts."""
+    next(e for e in scenario["employees"] if e["id"] == employee_id)["stress"] = []
+    return engine.Run(scenario)
+
+
 def test_approved_stressor_load_examples():
     cat = stressors.builtin()
     assert len(cat) == 12
@@ -28,7 +35,7 @@ def test_approved_stressor_load_examples():
 
 
 def test_stressor_start_and_large_drop_are_dated_and_hidden(scenario):
-    run = engine.Run(scenario)
+    run = _calm_run(scenario)
     at = run.slot_dt(1, 0)
     run.stress.set("e_fin1", "debt", 80, sim_dt=at)
     run.stress.set("e_fin1", "debt", 0, sim_dt=at)
@@ -268,7 +275,7 @@ def test_late_agent_does_not_shift_calm_agent_actions(scenario):
 
 
 def test_inactive_stress_edits_do_not_create_life_events(scenario):
-    run = engine.Run(scenario)
+    run = _calm_run(scenario)
     at = run.slot_dt(1, 0)
     scheduled = {"day": 3}
     run.stress.set("e_fin1", "debt", 40, start=scheduled, sim_dt=at)
@@ -336,7 +343,7 @@ def test_calm_next_round_prompt_includes_other_agents_message(scenario):
 
 
 def test_moving_scheduled_start_to_now_records_one_began(scenario):
-    run = engine.Run(scenario)
+    run = _calm_run(scenario)
     at = run.slot_dt(1, 0)
     run.stress.set("e_fin1", "debt", 40, start={"day": 3}, sim_dt=at)
     run.stress.set("e_fin1", "debt", 80, sim_dt=at)
