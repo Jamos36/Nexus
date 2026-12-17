@@ -235,6 +235,11 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
     A draft that fits several groups joins them only when those groups are also one act with each other (the proxy's request and the file's upload,
     linked by the DLP row that saw both); when they contradict each other the draft is ambiguous evidence and stays on its own."""
     ordered = sorted(scored, key=lambda t: (t[0].ts, t[0].feed, t[0].raw_ref))
+    carriers: dict[str, list[Draft]] = defaultdict(list)  # every draft by each key it carries, so a match can be checked against drafts still to come
+    for d, _, _ in ordered:
+        for k in (d.merge_key, *d.alt_keys):
+            if k:
+                carriers[k].append(d)
     groups: list[_Group] = []
     open_by_key: dict[str, list[_Group]] = defaultdict(list)
     for d, res, behind in ordered:
@@ -247,7 +252,8 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
                 while held and (at - parse_iso(held[0].start)).total_seconds() > MERGE_WINDOW_SECONDS:
                     held.pop(0)  # drafts arrive in time order, so a group out of the window now is out of it for every later draft
             near = {id(g): g for k in keys for g in open_by_key[k]}.values()
-            fits = sorted(_corroborated([g for g in near if _same_act(_profile(g.drafts, g.people), mine)], d, mine), key=lambda g: g.start)
+            fits = [g for g in near if _same_act(_profile(g.drafts, g.people), mine)]
+            fits = sorted((g for g in _corroborated(fits, d, mine) if not _contested(g, [d], keys, carriers)), key=lambda g: g.start)
             profiles = [_profile(g.drafts, g.people) for g in fits]
             if fits and all(_same_act(x, y) for i, x in enumerate(profiles) for y in profiles[i + 1:]):
                 home = fits[0]
@@ -265,11 +271,28 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
         home.drafts.append(d)
         home.people.append(res)
         home.late = home.late and behind  # an act another feed saw on time is not late
-        _link(home, at, open_by_key)
+        _link(home, at, open_by_key, carriers)
     return [g for g in groups if g.alive]
 
 
-def _link(home: _Group, at, open_by_key: dict[str, list[_Group]]) -> None:
+def _contested(g: _Group, side: list[Draft], keys, carriers: dict[str, list[Draft]]) -> bool:
+    """Whether a match on a key is one of several the evidence allows, counting drafts that have not been read yet.
+
+    A destination is shared by every request to it. When the key is not the one both sides name for the act (the file and PC), another draft in the window
+    from the feed on either side could equally be this act, so the match waits for evidence that is unique: otherwise a request that arrives between two
+    others would take the transfer only because it was read first."""
+    own = {id(x) for x in (*g.drafts, *side)}
+    feeds = {x.feed for x in (*g.drafts, *side)}
+    for k in keys:
+        if k in g.primary and any(k == x.merge_key for x in side):
+            continue
+        at = parse_iso(side[-1].ts)
+        if any(id(x) not in own and x.feed in feeds and abs((parse_iso(x.ts) - at).total_seconds()) <= MERGE_WINDOW_SECONDS for x in carriers[k]):
+            return True
+    return False
+
+
+def _link(home: _Group, at, open_by_key: dict[str, list[_Group]], carriers: dict[str, list[Draft]]) -> None:
     """Join the groups that share a key with this one once a new draft has made them fit.
 
     A draft is matched only on its own keys, but an unresolved DLP row sits in a bucket of the destination too. When the file upload later proves who it was,
@@ -278,7 +301,8 @@ def _link(home: _Group, at, open_by_key: dict[str, list[_Group]]) -> None:
     mine = _profile(home.drafts, home.people)
     fits = sorted((g for g in {id(x): x for k in home.keys for x in open_by_key[k] if x is not home and x.alive}.values()
                    if (at - parse_iso(g.start)).total_seconds() <= MERGE_WINDOW_SECONDS and _same_act(mine, _profile(g.drafts, g.people))
-                   and bool(_profile(g.drafts, g.people)[0]) == bool(mine[0])), key=lambda x: x.start)
+                   and bool(_profile(g.drafts, g.people)[0]) == bool(mine[0]) and not _contested(g, home.drafts, home.keys & g.keys, carriers)),
+                  key=lambda x: x.start)
     profiles = [_profile(g.drafts, g.people) for g in fits]
     if all(_same_act(x, y) for i, x in enumerate(profiles) for y in profiles[i + 1:]):  # two requests that could each be the one transfer stay apart
         for g in fits:

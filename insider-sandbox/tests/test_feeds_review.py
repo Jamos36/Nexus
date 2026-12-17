@@ -472,12 +472,13 @@ def test_one_transfer_is_one_event_whichever_sensor_reports_first(org, tmp_path,
     assert sorted(s["feed"] for s in up["source"]["sources"]) == ["dlp.events", "proxy.access", "uam.json"] and up["employee_id"] == "e_eng1" and not res.unresolved
 
 
-def test_two_requests_that_could_each_be_the_transfer_stay_apart_until_unique_evidence_names_one(org, tmp_path):
+@pytest.mark.parametrize("dlp_time", ["2026-03-02T15:00:10Z", "2026-03-02T15:00:22Z", "2026-03-02T15:00:30Z"])  # before, between and after the two requests
+def test_two_requests_that_could_each_be_the_transfer_stay_apart_until_unique_evidence_names_one(org, tmp_path, dlp_time):
     proxy, _, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\sokafor")
     proxy[1].write_text(squid("2026-03-02T15:00:20Z", "https://file-drop.example/a", user="-", ip="10.10.7.40", method="POST") + "\n"
                         + squid("2026-03-02T15:00:25Z", "https://file-drop.example/b", user="-", ip="10.10.7.40", method="POST") + "\n")
     row = json.loads(dlp[1].read_text())
-    dlp[1].write_text(json.dumps({**row, "time": "2026-03-02T15:00:30Z"}) + chr(10))
+    dlp[1].write_text(json.dumps({**row, "time": dlp_time}) + chr(10))
     res = run([proxy, dlp], org)
     assert sorted(e["source"]["feed"] for e in res.all_events()) == ["dlp.events", "proxy.access", "proxy.access"] and not any("sources" in e["source"] for e in res.all_events())
 
