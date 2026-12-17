@@ -97,7 +97,8 @@ def test_captain_anthropic_judge_forces_schema_tool_without_paid_calls(tmp_path)
         router = ModelRouter({"anthropic": provider}, store)
         assert judge_signals(message, router, "anthropic:claude-sonnet-5-5")["S3"] == {
             "confidence": 0.9, "evidence": message}
-        assert requests[0]["tool_choice"] == {"type": "tool", "name": "classify_signals"}
+        assert requests[0]["tool_choice"] == {"type": "auto"}
+        assert "calling the classify_signals tool" in requests[0]["system"]
         schema = requests[0]["tools"][0]["input_schema"]
         assert schema["required"] == [f"S{i}" for i in range(1, 13)]
         assert json.dumps(schema).count("enum") == 0 and "minimum" not in json.dumps(schema) and "maximum" not in json.dumps(schema)
@@ -112,3 +113,63 @@ def test_captain_anthropic_judge_forces_schema_tool_without_paid_calls(tmp_path)
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def _anthropic_replies(tmp_path, replies):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            result = json.dumps(replies[min(len(requests), len(replies)) - 1]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    provider = AnthropicProvider(api_key="test-only", base=f"http://127.0.0.1:{server.server_port}",
+                                 ledger=Ledger(tmp_path / "ledger.db", 1.0))
+    return server, provider, requests
+
+
+USAGE = {"input_tokens": 100, "output_tokens": 50}
+
+
+def test_scr128_model_that_skips_the_tool_fails_cleanly_after_one_retry(tmp_path):
+    """SCR-128: with tool_choice auto a model may answer in prose; that must fail validation, not crash."""
+    prose = {"content": [{"type": "text", "text": "This looks like financial stress."}], "usage": USAGE}
+    server, provider, requests = _anthropic_replies(tmp_path, [prose])
+    store = Store()
+    try:
+        router = ModelRouter({"anthropic": provider}, store)
+        with pytest.raises(ValueError):
+            judge_signals("I need debt help.", router, "anthropic:claude-sonnet-5-5")
+        assert len(requests) == 2
+    finally:
+        store.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_scr128_model_that_repairs_on_retry_is_accepted(tmp_path):
+    message = "I need debt help."
+    good = {f"S{i}": {"confidence": 0, "evidence": ""} for i in range(1, 13)}
+    good["S3"] = {"confidence": 0.7, "evidence": message}
+    bad = {"content": [{"type": "tool_use", "name": "classify_signals", "input": {"S1": {}}}], "usage": USAGE}
+    ok = {"content": [{"type": "text", "text": "Calling it."},
+                      {"type": "tool_use", "name": "classify_signals", "input": good}], "usage": USAGE}
+    server, provider, requests = _anthropic_replies(tmp_path, [bad, ok])
+    store = Store()
+    try:
+        router = ModelRouter({"anthropic": provider}, store)
+        assert judge_signals(message, router, "anthropic:claude-sonnet-5-5")["S3"]["confidence"] == 0.7
+        assert len(requests) == 2 and all(r["tool_choice"] == {"type": "auto"} for r in requests)
+    finally:
+        store.close()
+        server.shutdown()
+        server.server_close()

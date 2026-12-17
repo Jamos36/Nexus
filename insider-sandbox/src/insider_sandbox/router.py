@@ -106,6 +106,9 @@ def api_schema(schema):
     return out
 
 
+TOOL_INSTRUCTION = "Respond by calling the classify_signals tool exactly once with your judgments, and write no other text."
+
+
 class AnthropicAPIError(RuntimeError):
     """An HTTP error reply from the Claude API, carrying its status and body (with the key removed)."""
 
@@ -136,10 +139,15 @@ class AnthropicProvider(Provider):
             raise spend.PaidCallsOff("no Anthropic API key is saved, so paid calls are off; run: insider-sandbox settings api-key")
         ledger = self.ledger or settings.ledger()
         payload = {"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}
+        if schema is not None:
+            # Some models (claude-sonnet-5-5) answer 400 to a forced tool_choice, so ask for the tool in words and let the caller
+            # validate; a reply without exactly one classify_signals call comes back as empty text and fails that validation.
+            system += " " + TOOL_INSTRUCTION
+            payload["system"] = system
         bound_system = system
         if schema is not None:
             tool = {"name": "classify_signals", "description": "Return the signal judgments.", "input_schema": api_schema(schema)}
-            payload.update(tools=[tool], tool_choice={"type": "tool", "name": tool["name"]})
+            payload.update(tools=[tool], tool_choice={"type": "auto"})
             bound_system += json.dumps({"tools": [tool], "tool_choice": payload["tool_choice"]}) + " " * spend.REQUEST_FRAME_TOKENS
         worst = spend.worst_case_usd(model, bound_system, messages, self.max_tokens)
         call = ledger.reserve(model, worst)
