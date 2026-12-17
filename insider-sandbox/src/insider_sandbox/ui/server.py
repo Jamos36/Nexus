@@ -13,16 +13,23 @@ import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
 from .. import chimera, engine
 from .. import scenario as sc_mod
+from .runs import RunError, RunManager
 
 STATIC = Path(__file__).parent / "static"
 class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = False  # on Windows SO_REUSEADDR lets a second editor bind the same port and answer some requests
+    runs = None
+
+    def server_close(self):
+        if self.runs:
+            self.runs.close()  # stopping this server process stops a live run so no model call outlives it; closing a browser page does not
+        super().server_close()
 
 
 MAX_BODY = 4_000_000
@@ -114,7 +121,7 @@ def import_chimera(raw: dict, lib: dict) -> dict:
     return prof
 
 
-def make_handler(store: Store, allowed_hosts: set[str]):
+def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
     class Handler(BaseHTTPRequestHandler):
         server_version = "insider-sandbox-ui"
 
@@ -147,7 +154,10 @@ def make_handler(store: Store, allowed_hosts: set[str]):
         def do_GET(self):
             if not self._host_ok():
                 return self._json(403, {"error": "unknown host"})
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/api/runs"):
+                return self._runs_get(path, parse_qs(parsed.query, keep_blank_values=True))  # kinds= (every kind off) must differ from no kinds at all
             try:
                 if path == "/api/scenario":
                     return self._json(200, store.read())
@@ -164,6 +174,43 @@ def make_handler(store: Store, allowed_hosts: set[str]):
             if STATIC.resolve() not in f.parents or not f.is_file():
                 return self._json(404, {"error": "not found"})
             self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"))
+
+        def _runs_get(self, path: str, q: dict):
+            parts = path.strip("/").split("/")[2:]
+            one = lambda k, d=None: (q.get(k) or [d])[0]
+            try:
+                if not parts:
+                    return self._json(200, {"runs": runs.listing(), "paid": paid_status(store)})
+                if parts == ["form"]:
+                    return self._json(200, runs.form())
+                rid, what = parts[0], (parts[1] if len(parts) > 1 else "")
+                if what == "":
+                    return self._json(200, runs.detail(rid))
+                if what == "events":
+                    return self._json(200, runs.events(rid, int(one("since", 0)), int(one("limit", 20000))))
+                if what == "event":
+                    return self._json(200, runs.event(rid, one("id", "")))
+                if what == "trace":
+                    return self._json(200, runs.trace(rid))
+                if what == "behavior":
+                    return self._json(200, runs.behavior(rid))
+                if what == "export.csv":
+                    kinds = None if one("kinds") is None else set(filter(None, one("kinds").split(",")))
+                    upto = int(one("upto")) if one("upto") else None
+                    body = runs.export_csv(rid, one("who") or None, kinds, one("tech") or None, one("q") or None, upto).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/csv; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{rid}.csv"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+            except RunError as e:
+                return self._json(e.status, {"error": str(e), "problems": e.problems})
+            except (ValueError, KeyError) as e:
+                return self._json(400, {"error": f"bad request: {e}"})
+            return self._json(404, {"error": "not found"})
 
         def do_POST(self):
             self._write_call()
@@ -182,6 +229,8 @@ def make_handler(store: Store, allowed_hosts: set[str]):
             path = urlparse(self.path).path
             try:
                 body = self._body()
+                if path.startswith("/api/runs"):
+                    return self._runs_write(path, body or {})
                 if path == "/api/validate":
                     try:
                         sc_mod.validate(body["scenario"])
@@ -201,7 +250,30 @@ def make_handler(store: Store, allowed_hosts: set[str]):
                 return self._json(400, {"error": f"bad request: {e}"})
             return self._json(404, {"error": "not found"})
 
+        def _runs_write(self, path: str, body: dict):
+            parts = path.strip("/").split("/")[2:]
+            try:
+                if not parts:
+                    return self._json(200, runs.start(body))
+                rid, what = parts[0], (parts[1] if len(parts) > 1 else "")
+                if what in ("pause", "resume", "stop"):
+                    return self._json(200, runs.control(rid, what))
+                if what == "edit":
+                    return self._json(200, runs.edit(rid, body.get("ops")))
+                if what == "alerts" and len(parts) == 4 and parts[3] == "review":
+                    return self._json(200, runs.review(rid, parts[2], bool(body.get("reviewed", True))))
+            except RunError as e:
+                return self._json(e.status, {"error": str(e), "problems": e.problems})
+            return self._json(404, {"error": "not found"})
+
     return Handler
+
+
+def paid_status(store: Store) -> dict:
+    """Whether paid models can be called: the key itself never leaves settings."""
+    from .. import settings
+    s = settings.summary()
+    return {"state": s["paid_calls"], "spend_limit_usd": s["spend_limit_usd"], "remaining_usd": s.get("remaining_usd")}
 
 
 def serve(path: str | Path, port: int = 8765) -> ThreadingHTTPServer:
@@ -209,5 +281,6 @@ def serve(path: str | Path, port: int = 8765) -> ThreadingHTTPServer:
     sc_mod.load(path)  # refuse to start on an invalid file
     srv = LocalServer(("127.0.0.1", port), BaseHTTPRequestHandler)
     p = srv.server_address[1]
-    srv.RequestHandlerClass = make_handler(store, {f"127.0.0.1:{p}", f"localhost:{p}"})
+    srv.runs = RunManager(path, lambda: store.read()["scenario"])
+    srv.RequestHandlerClass = make_handler(store, {f"127.0.0.1:{p}", f"localhost:{p}"}, srv.runs)
     return srv

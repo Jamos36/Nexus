@@ -2,6 +2,7 @@
 export const S = {
   sc: null, hash: null, saved: null, problems: [], dirty: false, lib: null, tools: {}, enums: null, stressors: null,
   view: "workplace", sel: {}, listeners: new Set(), status: "",
+  banner: null, go: null, // banner: the marking a run was frozen under, shown instead of the editable scenario's own while a run is open
 };
 
 const JSON_HDR = { "Content-Type": "application/json" };

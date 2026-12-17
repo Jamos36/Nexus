@@ -198,9 +198,10 @@ class Run:
     # ---- setup ---------------------------------------------------------------------------------------
     def _mk_router(self):
         pricing = self.scenario["run"].get("models", {}).get("pricing_usd_per_mtok", {})
-        spent = getattr(getattr(self, "router", None), "spent", 0.0)
+        old = getattr(self, "router", None)
         self.router = ModelRouter(self.providers, self.store, pricing, self.cfg["spend_cap_usd"], replay_only=self.replay)
-        self.router.spent = spent
+        if old:  # a paused edit rebuilds the router; the run's cumulative spend and call counts carry over
+            self.router.spent, self.router.calls, self.router.hits = old.spent, old.calls, old.hits
 
     def _observe_behavior(self, event):
         from .workplace import monitored_detail, monitored_view
