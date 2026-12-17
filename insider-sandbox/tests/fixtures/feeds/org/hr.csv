@@ -1,0 +1,5 @@
+employee_id,name,unit,role,manager,account,email,aliases,badge,workstation,devices,tz,workday_start,workday_end
+e_fin1,Dana Reyes,fin,finance_analyst,e_fin_lead,dreyes,dana.reyes@acme.example,d.reyes@acme.example,100234,PC-FIN-01,,America/New_York,09:00,17:00
+e_eng1,Sam Okafor,eng,systems_engineer,e_eng_lead,sokafor,sam.okafor@acme.example,,100456,PC-ENG-07,,America/New_York,09:00,17:00
+e_it1,Ward Dog,it,it_admin,,wardog,ward.dog@acme.example,,100789,WORKSTATION5,,America/New_York,08:00,16:00
+e_eng2,Pat Gustavo,eng,systems_engineer,,pgustavo,pat.gustavo@acme.example,,100790,WORKSTATION6,,America/New_York,09:00,17:00

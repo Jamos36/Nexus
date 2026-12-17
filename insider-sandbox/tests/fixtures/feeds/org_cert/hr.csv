@@ -1,0 +1,2 @@
+employee_id,name,unit,role,manager,account,email,aliases,badge,workstation,devices,tz,workday_start,workday_end
+e_c1,Cert User One,eng,engineer,,ACM2278,Cert.One@dtaa.com,,,PC-6056,,America/New_York,07:00,17:00

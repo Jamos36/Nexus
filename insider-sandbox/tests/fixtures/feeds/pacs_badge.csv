@@ -1,0 +1,5 @@
+time,card_number,cardholder,reader,door,direction,result
+2026-03-02 08:47:10,100234,Dana Reyes,R-01,HQ Main Lobby,in,granted
+2026-03-02 08:50:00,100234,Dana Reyes,R-14,Finance Suite,in,granted
+2026-03-02 19:12:00,100234,Dana Reyes,R-30,Server Room,in,denied
+2026-03-02 09:00:00,999999,Unknown,R-01,HQ Main Lobby,in,granted

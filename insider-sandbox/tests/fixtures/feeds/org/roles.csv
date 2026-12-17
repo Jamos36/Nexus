@@ -1,0 +1,4 @@
+role_id,title,allowed_tools,units,max_sensitivity
+finance_analyst,Finance analyst,*,fin,confidential
+systems_engineer,Systems engineer,*,eng,restricted
+it_admin,IT administrator,*,it;eng,restricted

@@ -34,11 +34,16 @@ class OrgSnapshot:
     def __init__(self, *, as_of: str, people: dict, roles: dict, entitlements: dict, tasking: list, domains: dict,
                  protected_recipients: list, data_inventory: dict, monitoring: dict | None = None, default_hours: tuple[str, str] = DEFAULT_HOURS,
                  calendar: list | None = None, travel: list | None = None,
+                 access: dict | None = None, leases: list | None = None,
                  counsel_roles: tuple | list = DEFAULT_COUNSEL_ROLES, case_roles: tuple | list = DEFAULT_CASE_ROLES):
         self.as_of = as_of
         self.people, self.roles, self.entitlements, self.tasking = people, roles, entitlements, tasking
         self.domains, self.protected_recipients, self.data_inventory = domains, protected_recipients, data_inventory
         self.calendar, self.travel = calendar or [], travel or []
+        # What an access inventory adds and a scenario has no counterpart for: ad_groups {group: [members]}, share_acls [{share, path, group, rights}],
+        # export_roster [{employee, regime, from, to}]. `leases` are DHCP rows {ip, host, start, end} the identity resolver reads.
+        self.access = access or {"ad_groups": {}, "share_acls": [], "export_roster": []}
+        self.leases = leases or []
         self.monitoring = monitoring or {"monitor_content": True, "monitor_endpoint": True}
         self.default_hours = tuple(default_hours)
         self.counsel_roles, self.case_roles = tuple(counsel_roles), tuple(case_roles)
@@ -74,7 +79,14 @@ class OrgSnapshot:
         return cls(as_of=d["as_of"], people=d["people"], roles=d["roles"], entitlements=d["entitlements"], tasking=d["tasking"], domains=d["domains"],
                    protected_recipients=d.get("protected_recipients") or seal.default_recipients(), data_inventory=d["data_inventory"], monitoring=d.get("monitoring"),
                    default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)), calendar=d.get("calendar"), travel=d.get("travel"),
+                   access=d.get("access"), leases=d.get("leases"),
                    counsel_roles=d.get("counsel_roles", DEFAULT_COUNSEL_ROLES), case_roles=d.get("case_roles", DEFAULT_CASE_ROLES))
+
+    @classmethod
+    def from_files(cls, **files) -> "OrgSnapshot":
+        """A snapshot from HR, tasking and access-inventory exports (CSV and JSON files); see `feeds.orgfiles.load` for the files and their columns."""
+        from .feeds import orgfiles
+        return orgfiles.load(**files)
 
     @classmethod
     def coerce(cls, src) -> "OrgSnapshot":
@@ -89,7 +101,8 @@ class OrgSnapshot:
         return copy.deepcopy({"schema": SCHEMA_ID, "as_of": self.as_of, "people": self.people, "roles": self.roles, "entitlements": self.entitlements,
                               "tasking": self.tasking, "calendar": self.calendar, "travel": self.travel, "domains": self.domains, "protected_recipients": self.protected_recipients,
                               "data_inventory": self.data_inventory, "monitoring": self.monitoring, "default_hours": list(self.default_hours),
-                              "counsel_roles": list(self.counsel_roles), "case_roles": list(self.case_roles)})
+                              "counsel_roles": list(self.counsel_roles), "case_roles": list(self.case_roles),
+                              "access": self.access, "leases": self.leases})
 
     # ---- questions detectors ask ---------------------------------------------------------------------
     @property
@@ -98,6 +111,20 @@ class OrgSnapshot:
 
     def person(self, employee_id: str | None) -> dict:
         return self.people.get(employee_id) or {}
+
+    def label_for(self, path: str | None) -> dict | None:
+        """The inventory entry for a file path: the exact path, else the longest listed folder or share that contains it (slashes and case ignored)."""
+        if not path:
+            return None
+        if path in self.data_inventory:
+            return self.data_inventory[path]
+        want = path.replace("\\", "/").rstrip("/").lower()
+        best = None
+        for key, item in self.data_inventory.items():
+            k = key.replace("\\", "/").rstrip("/").lower()
+            if (want == k or want.startswith(k + "/")) and (best is None or len(k) > best[0]):
+                best = (len(k), item)
+        return best[1] if best else None
 
     def role(self, role_id: str | None) -> dict:
         """The role as a rule reads it: allowed tools and need-to-know. Empty for a role HR does not list."""

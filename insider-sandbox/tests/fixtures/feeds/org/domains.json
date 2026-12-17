@@ -1,0 +1,10 @@
+{
+ "company": "acme.example",
+ "exfil_sinks": [
+  {
+   "domain": "file-drop.example",
+   "kind": "cloud-storage"
+  }
+ ],
+ "protected_recipients": []
+}

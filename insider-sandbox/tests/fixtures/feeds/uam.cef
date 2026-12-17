@@ -1,0 +1,3 @@
+CEF:0|Teramind|Teramind|2024.1|1001|Web|3|wTime=1772463610 tmAgent=dreyes@PC-FIN-01 tmComputer=PC-FIN-01 tmAgentIp=10.10.5.21 tmUrl=https://file-drop.example/upload tmTitle=File drop
+CEF:0|Teramind|Teramind|2024.1|1002|File|5|wTime=1772463620 tmAgent=dreyes@PC-FIN-01 tmComputer=PC-FIN-01 tmAgentIp=10.10.5.21 tmOperation=Upload tmFileName=Q1-forecast.xlsx tmSize=48211 tmVia=Web
+CEF:0|Teramind|Teramind|2024.1|1003|Email|3|wTime=1772464200 tmAgent=dreyes@PC-FIN-01 tmComputer=PC-FIN-01 tmAgentIp=10.10.5.21 tmFrom=dana.reyes@acme.example tmTo=ward.dog@acme.example tmSubject=Q1 \= final | draft tmSize=2048

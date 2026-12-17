@@ -1,0 +1,5 @@
+1772460007.120    312 10.10.5.21 TCP_MISS/200 5120 GET https://intranet.acme.example/finance dreyes HIER_DIRECT/203.0.113.50 text/html
+1772461500.045    312 10.10.5.21 TCP_MISS/200 90311 GET https://news.example/story/ai-spend dreyes HIER_DIRECT/203.0.113.50 text/html
+1772463615.300    312 10.10.5.21 TCP_MISS/200 412 POST https://file-drop.example/upload dreyes HIER_DIRECT/203.0.113.50 text/html
+1772463900.010    312 10.10.5.21 TCP_DENIED/403 3800 GET https://jobs.kestrel-aerodyne.example/apply dreyes HIER_NONE/- text/html
+1772463960.010    312 10.99.9.9 TCP_MISS/200 700 GET https://news.example/other - HIER_DIRECT/203.0.113.50 text/html

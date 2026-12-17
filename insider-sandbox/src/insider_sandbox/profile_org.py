@@ -57,8 +57,9 @@ class OrgView:
             if item["sensitivity"] == "restricted":
                 terms.setdefault(item["owner_unit"], set()).update(tokens(item["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("-", " ")))
         return cls(company_domain=snap.company_domain, people=people,
-                   tasking=tuple({"assignee": t["assignee"], "from": dated(t["from_day"]), "to": dated(t["to_day"]), "access_units": tuple(t.get("units", ()))} for t in records),
-                   surges=tuple({"units": tuple(c["units"]), "from": dated(c["from_day"]), "to": dated(c["to_day"])} for c in surges),
+                   tasking=tuple({"assignee": t["assignee"], "from": t.get("from") or dated(t["from_day"]), "to": t.get("to") or dated(t["to_day"]),
+                                "access_units": tuple(t.get("units", ()))} for t in records),
+                   surges=tuple({"units": tuple(c["units"]), "from": c.get("from") or dated(c["from_day"]), "to": c.get("to") or dated(c["to_day"])} for c in surges),
                    travel=tuple({"person": t["employee"], "from": dated(t["from_day"]), "to": dated(t["to_day"])} for t in travel),
                    destination_kinds=outside.kinds_for(snap),
                    unit_terms={u: frozenset(t) for u, t in terms.items()}, local_hhmm=getattr(snap, "local_hhmm", None))

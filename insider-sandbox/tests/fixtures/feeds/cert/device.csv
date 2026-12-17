@@ -1,0 +1,3 @@
+id,date,user,pc,file_tree,activity
+{D1},03/02/2026 12:01:00,ACM2278,PC-6056,R:\;R:\Docs,Connect
+{D2},03/02/2026 12:40:00,ACM2278,PC-6056,R:\;R:\Docs,Disconnect

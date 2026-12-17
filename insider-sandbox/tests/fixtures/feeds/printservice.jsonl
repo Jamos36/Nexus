@@ -1,0 +1,1 @@
+{"EventID": 307, "Channel": "Microsoft-Windows-PrintService/Operational", "Hostname": "PRINT01.acme.local", "TimeCreated": "2026-03-02T14:40:02.000Z", "Param1": "12", "Param2": "Q1-forecast.pdf", "Param3": "dreyes", "Param4": "\\\\PC-FIN-01", "Param5": "HQ-3F", "Param6": "IP_10.10.9.5", "Param7": "91234", "Param8": "12"}

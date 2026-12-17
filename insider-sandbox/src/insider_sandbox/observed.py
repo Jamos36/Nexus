@@ -60,7 +60,12 @@ OBSERVED_SCHEMA = {
             "type": "object", "additionalProperties": False, "required": ["feed", "raw_ref", "ingested_at", "adapter_version", "identity_confidence"],
             "properties": {"feed": {"type": "string", "minLength": 1}, "raw_ref": {"type": "string", "minLength": 1},
                            "ingested_at": {"type": "string"}, "adapter_version": {"type": "string", "minLength": 1},
-                           "identity_confidence": {"type": "number", "minimum": 0, "maximum": 1}},
+                           "identity_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                           # Every feed that saw this one act, the first being the one named above. Absent when one feed saw it.
+                           "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False, "required": ["feed", "raw_ref"],
+                                                                                "properties": {"feed": {"type": "string", "minLength": 1}, "raw_ref": {"type": "string", "minLength": 1}}}},
+                           # How the person was found: account, badge, user@host, alias, device or ip+time. Absent for the sandbox feed.
+                           "identity_method": {"type": "string"}},
         },
         # Absent on recorded data. Only the sandbox may supply it, and only for evaluation.
         "truth": {"type": "object"},

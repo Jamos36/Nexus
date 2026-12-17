@@ -44,6 +44,11 @@ def main(argv=None) -> int:
     pg.add_argument("--dry-run", action="store_true"); pg.add_argument("--days", action="append", default=[], metavar="LAYER=N", help="override a layer's period in days")
     lh = sub.add_parser("legal-hold", help="turn the legal hold on a saved run on or off; purge refuses to delete while it is on")
     lh.add_argument("run"); lh.add_argument("state", choices=["on", "off"]); lh.add_argument("--reason", required=True); lh.add_argument("--by", required=True)
+    ig = sub.add_parser("ingest", help="read recorded feeds (UAM, Sysmon, PowerShell, Windows Security, mail, proxy, DLP, badge, CERT r4.2) and print coverage and gaps")
+    ig.add_argument("--org-dir", required=True, help="folder with hr.csv and the optional tasking and access-inventory files (see feeds/orgfiles.py)")
+    ig.add_argument("--input", action="append", required=True, metavar="FEED=PATH[,tz=ZONE][,skew=SECONDS]", help="a feed's file; repeat for each")
+    ig.add_argument("--lateness-minutes", type=int, default=60); ig.add_argument("--as-of", default=None); ig.add_argument("--out", help="write every event as JSON lines")
+    ig.add_argument("--json", action="store_true", help="print the report as JSON")
     a = ap.parse_args(argv)
 
     if a.cmd == "settings":
@@ -52,6 +57,10 @@ def main(argv=None) -> int:
         except settings.SettingsError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
+
+    if a.cmd == "ingest":
+        from .feeds import command
+        return command.run(a.org_dir, a.input, a.as_of or command.DEFAULT_AS_OF, a.lateness_minutes, a.out, a.json)
 
     if a.cmd == "validate":
         sc = sc_mod.load(a.scenario)

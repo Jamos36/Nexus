@@ -372,3 +372,28 @@ Release writes `print.completed` and the purge writes `print.purged`, both syste
 hash and a spool reference. Documents come from the person's files or a mail attachment (the mail plug-in offers `attachment(employee_id,
 message_id, name)`). The `WT.block_labeled_print` mitigation stops printing and releasing of labeled documents. The plug-in-interface additions it
 needed: `ToolResult.system_events`, `ServicePlugin.day_end` and `ServicePlugin.reset` (called when a run starts, since a replay reuses plug-ins).
+
+## Recorded feeds (`feeds/`)
+
+`python -m insider_sandbox ingest --org-dir DIR --input FEED=PATH[,tz=Zone][,skew=SECONDS] ... [--lateness-minutes 60] [--out events.jsonl] [--json]` reads recorded logs
+into observed-view events (envelope v1.1) and prints, per feed, how many records it read, its skew, and its declared coverage per envelope field (`full`, `partial` or `none`;
+`!` marks a field where the data showed something else), then the gaps and how each identity was resolved. `--org-dir` holds the CSV/JSON files `OrgSnapshot.from_files` reads:
+`hr` (required), `roles`, `tickets`, `timecards`, `charge_codes`, `ad_groups`, `share_acls`, `data_owners`, `export_roster`, `leases`, `domains.json` (see `feeds/orgfiles.py`).
+
+| Feed | Reads | Time in the file |
+|---|---|---|
+| `uam.json`, `uam.cef` | UAM SIEM export, Teramind-style `tm*` fields (names are best-effort; edit `FIELDS` in `adapters/uam.py` for your export) | UTC |
+| `win.sysmon` | Sysmon 1, 3, 11, 22, 24 (JSON lines or event XML) | `UtcTime` (true UTC; the collector's `TimeCreated` with a Z can be local time) |
+| `win.powershell` | 4104 script blocks; a script split over several records is one event | UTC |
+| `win.security` | 4624/4634, 5140/5145, 4728/4732, 6416 | bare local time: give `tz=` |
+| `win.printservice` | PrintService 307 | UTC |
+| `mail.trace`, `mail.audit` | message trace CSV; mailbox audit (`New-InboxRule`, `Set-InboxRule`, `MailItemsAccessed`) | UTC |
+| `proxy.access`, `dlp.events`, `pacs.badge` | Squid access log, DLP events, badge readers | UTC; PACS local (`tz=`) |
+| `cert.r42` | a CERT r4.2 folder (`logon`, `device`, `email`, `file`, `http` CSVs) | local (`tz=`) |
+
+What `ingest` does: shifts a feed by `skew=` and reports each merged feed's measured offset; orders by event time, and puts an event more than `--lateness-minutes` behind its file's
+newest (or received that long after it happened) in a separate late lane; gives each event `event_id` = ULID(time, hash(feed, raw_ref)) so a re-read gives the same ids; merges one act seen by
+several feeds (same merge key, different feeds, 120 s, compatible people) into one event whose `source.sources` cites each feed and record, keeping the strictest gate; keeps events with no
+resolvable person in the unresolved lane; and records a feed silent longer than its expected interval, while others recorded events, as a gap. `IdentityResolver` tries account (1.0),
+badge and user@host (0.95), alias (0.9), device (0.7), then IP at a time from DHCP leases (0.5); system and machine accounts never resolve. `tests/fixtures/feeds/NOTICE.md` says which samples are
+real recordings (OTRF Security Datasets) and which are written to a product's documented layout.
