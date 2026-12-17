@@ -117,14 +117,14 @@ class _Uam:
                           object={"id": g("document"), "type": "document"} if g("document") else {},
                           merge_key=f"print|{_hk(host)}|{(g('document') or '').lower()}",
                           payload={"document": {"name": g("document")}, "printer_id": g("printer"), "pages": _int(g("pages")), "copies": _int(g("copies"))})]
-        if re.search(r"lock|sleep|hibernat|wake|session", kind):
+        if "rule" in kind or "behavior" in kind:
+            return [Draft(**base, service="uam", category="other", action="uam.rule_hit", summary=f"rule {g('rule_name')} matched", lane="findings",
+                          payload={"rule_id": g("rule_id"), "rule_name": g("rule_name")})]
+        if re.search(r"\b(?:un)?lock|\bsleep|\bhibernat|\bwake|\bresume|\bsession", kind):
             # Whether the machine was in use is context for a workday, not something the person did, so it never reaches the activity stream.
             state = (g("operation") or kind).strip().lower()
             return [Draft(**base, service="endpoint", category="other", action="endpoint.session_state", summary=f"workstation {state}", lane="session",
                           payload={"state": state, "kind": kind})]
-        if "rule" in kind or "behavior" in kind:
-            return [Draft(**base, service="uam", category="other", action="uam.rule_hit", summary=f"rule {g('rule_name')} matched", lane="findings",
-                          payload={"rule_id": g("rule_id"), "rule_name": g("rule_name")})]
         return []
 
     @staticmethod

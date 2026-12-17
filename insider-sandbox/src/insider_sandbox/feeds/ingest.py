@@ -60,7 +60,7 @@ class IngestResult:
     sessions: list[dict] = field(default_factory=list)  # lock, unlock and sleep state of a workstation: workday context that no detector scores
 
     def all_events(self) -> list[dict]:
-        """Every event read, in time order: the main stream, the unresolved lane and the late lane together."""
+        """Every event read, in time order, from all five lanes: events (the activity stream detectors replay), unresolved, late, findings and sessions."""
         return sorted([*self.events, *self.unresolved, *self.late, *self.findings, *self.sessions], key=lambda e: (e["ts"], e["event_id"]))
 
 
@@ -446,7 +446,7 @@ def _report(per_feed, table, groups, events, unresolved, late, gaps, lateness_mi
     feeds = {}
     for name, s in sorted(per_feed.items()):
         feed = table[name]
-        feeds[name] = {"version": feed.version, "files": s["files"], "records": s["records"], "events": len(s["drafts"]), "resolved_people": s["resolved"], "duplicates_skipped": s["duplicates"],
+        feeds[name] = {"version": feed.version, "files": s["files"], "records": s["records"], "events": len(s["drafts"]), "resolved_rows": s["resolved"], "duplicates_skipped": s["duplicates"],
                        "late": s["late"], "skew_applied_seconds": s["skew_seconds"],
                        "skew_estimate_seconds": round(median(offsets[name]), 3) if offsets[name] else None,
                        "coverage_declared": dict(feed.coverage), "coverage_measured": measure_coverage(s["drafts"])}

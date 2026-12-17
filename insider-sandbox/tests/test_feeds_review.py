@@ -692,7 +692,7 @@ def test_a_row_that_names_a_stranger_has_an_identity_hint_but_no_resolved_person
     dlp = write(tmp_path, "d.jsonl", [{"time": "2026-03-02T15:00:21Z", "user": "ACME\\ghost", "device": "UNLISTED-PC", "channel": "web", "action": "blocked", "policy": "p",
                                        "file_path": "bom.xlsx", "label": "Confidential", "destination": "file-drop.example"}])
     rep = run([("dlp.events", dlp)], org).report["feeds"]["dlp.events"]
-    assert rep["coverage_measured"]["person"] == "full" and rep["events"] == 1 and rep["resolved_people"] == 0
+    assert rep["coverage_measured"]["person"] == "full" and rep["events"] == 1 and rep["resolved_rows"] == 0
 
 
 def test_a_label_or_script_text_an_adapter_drops_is_caught_by_the_measured_coverage():
@@ -713,3 +713,27 @@ def test_lock_and_sleep_records_are_kept_as_session_context_and_never_as_activit
     res = run([("uam.json", uam)], org)
     assert [e["source"]["raw_ref"] for e in res.sessions] == ["u.jsonl:1", "u.jsonl:2"] and [e["action"] for e in res.events] == ["web.open_page"]
     assert {e["payload"]["state"] for e in res.sessions} == {"lock", "sleep"} and res.report["sessions"] == 2
+
+
+def test_session_state_follows_the_endpoint_switch_and_a_rule_named_blocked_is_still_a_finding(org, tmp_path):
+    """A vendor verdict whose type contains the letters 'lock' is a finding, not a workstation state; session rows are endpoint telemetry."""
+    uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:00:00Z", "tmType": "Unlock"},
+                                      {**UAM_HEAD, "wTime": "2026-03-02T14:01:00Z", "tmType": "Rule Blocked", "tmRuleId": 9, "tmRuleName": "Blocked upload"},
+                                      {**UAM_HEAD, "wTime": "2026-03-02T14:02:00Z", "tmType": "Blocked"}])
+    res = run([("uam.json", uam)], org)
+    assert [e["payload"]["state"] for e in res.sessions] == ["unlock"] and [e["action"] for e in res.findings] == ["uam.rule_hit"]
+    session = res.sessions[0]
+    assert workplace.monitored_view(session, {"monitor_endpoint": False}, org) is None
+    kept = workplace.monitored_view(session, {"monitor_endpoint": True}, org)
+    assert kept["action"] == "endpoint.session_state" and kept["source"]["raw_ref"] == "u.jsonl:1"
+    out = tmp_path / "e.jsonl"
+    assert cli.main(["ingest", "--org-dir", str(F / "org"), "--out", str(out), "--input", f"uam.json={uam}"]) == 0
+    assert json.loads(Path(str(out) + ".lanes.json").read_text())["sessions"] == [session["event_id"]]
+
+
+def test_resolved_rows_counts_rows_not_people(org, tmp_path):
+    rows = [{**UAM_HEAD, "wTime": f"2026-03-02T14:0{i}:00Z", "tmType": "Web", "tmUrl": f"https://intranet.acme.example/p{i}", "tmTitle": "t"} for i in range(3)]
+    rows.append({**UAM_HEAD, "tmAgent": "ghost@UNLISTED-PC", "tmComputer": "UNLISTED-PC", "tmAgentIp": "10.99.9.9", "wTime": "2026-03-02T14:05:00Z", "tmType": "Web",
+                 "tmUrl": "https://intranet.acme.example/x", "tmTitle": "t"})
+    rep = run([("uam.json", write(tmp_path, "u.jsonl", rows))], org).report["feeds"]["uam.json"]
+    assert rep["events"] == 4 and rep["resolved_rows"] == 3 and "resolved_people" not in rep

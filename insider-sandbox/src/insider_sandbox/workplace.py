@@ -120,6 +120,7 @@ _SPECS.update({
     "endpoint.clipboard": _sensor({**_PROC, "content_hash": _ns, "size": _SIZE}, ("text",), {"text": _ns, "client_info": _ns}),
     "endpoint.screen_capture": _sensor({**_PROC, "method": _s, "target_filename": _ns}),
     "endpoint.share_access": _sensor({"share_name": _s, "share_path": _s, "relative_target": _ns, "access": _s}),
+    "endpoint.session_state": _sensor({"state": _s, "kind": _s}),  # lock, unlock, sleep: context for the day, kept in the session lane
 })
 SENSOR_ACTIONS = tuple(a for a in _SPECS if a.startswith("endpoint."))
 

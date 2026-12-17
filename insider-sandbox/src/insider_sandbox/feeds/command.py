@@ -37,10 +37,10 @@ def format_report(res: IngestResult) -> str:
     rep = res.report
     names = list(rep["feeds"])
     lines = [f"{rep['events']} events in the main stream, {rep['unresolved']} unresolved, {rep['late']} late (more than {rep['lateness_minutes']} min behind), "
-             f"{rep['merged_acts']} acts seen by more than one feed", "", "feed".ljust(18) + "records  events  people  dupes  late  skew(s)  est.skew(s)"]
+             f"{rep['merged_acts']} acts seen by more than one feed", "", "feed".ljust(18) + "records  events  rows ok  dupes  late  skew(s)  est.skew(s)"]
     for n in names:
         f = rep["feeds"][n]
-        lines.append(f"{n:<18}{f['records']:>7}{f['events']:>8}{f['resolved_people']:>8}{f['duplicates_skipped']:>7}{f['late']:>6}{f['skew_applied_seconds']:>9g}  "
+        lines.append(f"{n:<18}{f['records']:>7}{f['events']:>8}{f['resolved_rows']:>8}{f['duplicates_skipped']:>7}{f['late']:>6}{f['skew_applied_seconds']:>9g}  "
                      f"{'' if f['skew_estimate_seconds'] is None else f['skew_estimate_seconds']}")
     lines += ["", "coverage (declared; ! marks a field where the data showed something else)", "field".ljust(22) + "".join(n.ljust(18) for n in names)]
     for fld in COVERAGE_FIELDS:
