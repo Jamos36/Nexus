@@ -13,7 +13,7 @@ import pytest
 
 from conftest import ROOT
 from insider_sandbox import engine, settings, spend
-from insider_sandbox.router import AnthropicProvider
+from insider_sandbox.router import AnthropicAPIError, AnthropicProvider
 from insider_sandbox.spend import PaidCallsOff
 
 KEY = "sk-ant-api03-Zx8wq2Lr5Tn0Vb7Kp3Hd6Fj9Mc1Ys4Gu-Qe5Ra2WXYZ"  # shaped like a real key; not one
@@ -27,6 +27,7 @@ class StubMessagesAPI:
     def __init__(self):
         self.keys: list[str] = []
         self.status = 200
+        self.error_message = "Internal server error"
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -36,7 +37,7 @@ class StubMessagesAPI:
                 if stub.status == "hang up":
                     return  # the connection closes with no reply, as when a network drops after the request went out
                 if stub.status != 200:
-                    body = json.dumps({"type": "error", "error": {"type": "api_error", "message": "Internal server error"}}).encode()
+                    body = json.dumps({"type": "error", "error": {"type": "api_error", "message": stub.error_message}}).encode()
                 else:
                     body = json.dumps({"type": "message", "role": "assistant", "stop_reason": "end_turn",
                                        "content": [{"type": "text", "text": json.dumps({"thought": "nothing else today", "tool": "end_tick", "args": {}})}],
@@ -121,7 +122,7 @@ def test_a_call_whose_billing_is_unknown_still_counts_against_the_limit(api, fai
     settings.set_api_key(KEY)
     settings.set_spend_limit(1)
     api.status = failure
-    with pytest.raises(urllib.error.HTTPError if failure == 500 else ConnectionError):
+    with pytest.raises(AnthropicAPIError if failure == 500 else ConnectionError):
         AnthropicProvider(base=api.base).complete("claude-sonnet-5-5", "You are a test.", [{"role": "user", "content": "hello"}])
     assert len(api.keys) == 1
     assert settings.ledger().totals()["spent_usd"] >= 1024 * 10 / 1e6  # at least the reply's whole max_tokens at $10 per million
@@ -136,3 +137,28 @@ def test_a_call_whose_billing_is_unknown_still_counts_against_the_limit(api, fai
 ])
 def test_spend_is_counted_at_the_list_price_the_account_is_billed(model, usage, usd):
     assert spend.cost_usd(model, usage) == pytest.approx(usd)
+
+
+def test_a_400_reply_body_is_logged_and_raised_without_the_key(api, caplog):
+    """SCR-128: the first paid judge call drew a bare HTTP 400 whose reason nobody could read."""
+    settings.set_api_key(KEY)
+    settings.set_spend_limit(1)
+    api.status = 400
+    api.error_message = f"tools.0.input_schema: bad schema (key {KEY})"
+    with caplog.at_level("ERROR"), pytest.raises(AnthropicAPIError) as raised:
+        AnthropicProvider(base=api.base).complete("claude-sonnet-5-5", "s", [{"role": "user", "content": "hi"}])
+    assert raised.value.code == 400 and "bad schema" in raised.value.body
+    assert KEY not in raised.value.body and KEY not in caplog.text and "bad schema" in caplog.text
+    assert settings.ledger().totals()["spent_usd"] == 0
+
+
+def test_the_tool_schema_sent_to_the_api_has_no_enum_or_numeric_bounds():
+    from insider_sandbox.router import api_schema
+    schema = {"type": "object", "properties": {"confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                                               "evidence": {"type": "string", "enum": ["", "A span."]}},
+              "required": ["confidence", "evidence"], "additionalProperties": False}
+    sent = api_schema(schema)
+    assert sent["required"] == ["confidence", "evidence"] and sent["additionalProperties"] is False
+    assert sent["properties"]["confidence"]["type"] == "number" and sent["properties"]["evidence"]["type"] == "string"
+    assert not {"enum", "minimum", "maximum"} & set(json.dumps(sent).replace('"', " ").replace(":", " ").split())
+    assert schema["properties"]["evidence"]["enum"] == ["", "A span."]

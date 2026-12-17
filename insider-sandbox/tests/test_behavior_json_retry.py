@@ -100,7 +100,8 @@ def test_captain_anthropic_judge_forces_schema_tool_without_paid_calls(tmp_path)
         assert requests[0]["tool_choice"] == {"type": "tool", "name": "classify_signals"}
         schema = requests[0]["tools"][0]["input_schema"]
         assert schema["required"] == [f"S{i}" for i in range(1, 13)]
-        assert schema["properties"]["S3"]["properties"]["evidence"]["enum"] == ["", message]
+        assert json.dumps(schema).count("enum") == 0 and "minimum" not in json.dumps(schema) and "maximum" not in json.dumps(schema)
+        assert schema["properties"]["S3"]["properties"]["confidence"]["type"] == "number"
         import sqlite3
         with sqlite3.connect(tmp_path / "ledger.db") as db:
             reserved = db.execute("select reserved_musd from calls").fetchone()[0]

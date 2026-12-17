@@ -6,6 +6,7 @@ The router sends no sampling parameters: variety comes from persona and seed, an
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import urllib.error
 import urllib.request
@@ -13,6 +14,9 @@ import urllib.request
 from . import settings, spend
 from .bus import Store
 from .util import canonical, sha256_hex
+
+
+log = logging.getLogger(__name__)
 
 
 class BudgetExceeded(Exception):
@@ -77,6 +81,39 @@ class OllamaProvider(Provider):
         return {"text": d["message"]["content"], "input_tokens": d.get("prompt_eval_count", 0), "output_tokens": d.get("eval_count", 0)}
 
 
+# Keywords the Claude API tool input_schema does not need to carry: it takes a plain JSON Schema, and the first paid run drew HTTP 400 with
+# an enum of sentence spans plus numeric minimum/maximum. The caller still checks every reply against its own full schema.
+_API_DROPPED_KEYWORDS = {"enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "format",
+                         "multipleOf", "minItems", "maxItems", "uniqueItems"}
+
+
+def api_schema(schema):
+    """The tool input_schema sent to the Claude API: structure and types only, the value constraints moved into the description."""
+    if isinstance(schema, list):
+        return [api_schema(v) for v in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: api_schema(v) for k, v in schema.items() if k not in _API_DROPPED_KEYWORDS and k != "description"}
+    if "properties" in out:
+        out["properties"] = {k: api_schema(v) for k, v in schema["properties"].items()}
+    notes = []
+    if "minimum" in schema and "maximum" in schema:
+        notes.append(f"a number from {schema['minimum']} to {schema['maximum']}")
+    if "enum" in schema:
+        notes.append("an exact copy of one allowed span from the text, or an empty string")
+    if schema.get("description") or notes:
+        out["description"] = "; ".join(filter(None, [schema.get("description"), *notes]))
+    return out
+
+
+class AnthropicAPIError(RuntimeError):
+    """An HTTP error reply from the Claude API, carrying its status and body (with the key removed)."""
+
+    def __init__(self, code: int, body: str):
+        super().__init__(f"Claude API http {code}: {body}")
+        self.code, self.body = code, body
+
+
 class AnthropicProvider(Provider):
     """Messages API over HTTPS with the sandbox user's own key, held to their spend limit.
 
@@ -101,7 +138,7 @@ class AnthropicProvider(Provider):
         payload = {"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}
         bound_system = system
         if schema is not None:
-            tool = {"name": "classify_signals", "description": "Return the signal judgments.", "input_schema": schema}
+            tool = {"name": "classify_signals", "description": "Return the signal judgments.", "input_schema": api_schema(schema)}
             payload.update(tools=[tool], tool_choice={"type": "tool", "name": tool["name"]})
             bound_system += json.dumps({"tools": [tool], "tool_choice": payload["tool_choice"]}) + " " * spend.REQUEST_FRAME_TOKENS
         worst = spend.worst_case_usd(model, bound_system, messages, self.max_tokens)
@@ -114,7 +151,12 @@ class AnthropicProvider(Provider):
             usd = spend.cost_usd(model, d["usage"])
         except urllib.error.HTTPError as e:
             ledger.settle(call, 0.0 if e.code in self.NOT_BILLED else worst, f"http {e.code}")
-            raise
+            try:
+                body = e.read().decode("utf-8", "replace")[:2000].replace(key, "[key removed]")
+            except Exception:
+                body = ""
+            log.error("Claude API http %s for %s: %s", e.code, model, body)
+            raise AnthropicAPIError(e.code, body) from e
         except BaseException as e:
             ledger.settle(call, worst, f"no usable reply ({type(e).__name__}); counted at worst case")
             raise
