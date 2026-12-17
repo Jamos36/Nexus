@@ -21,6 +21,7 @@ class Analytics:
         self.people_days = defaultdict(list)
         self.observed_texts = defaultdict(int)
         self.alert_evidence = set()
+        self.r1_evidence = defaultdict(set)
 
     def observe(self, event: dict) -> None:
         if "truth" in event:
@@ -72,11 +73,12 @@ class Analytics:
             if wellbeing < self.settings["sustained_wellbeing_below"]:
                 concerning = [s for s in recent_for(self.history, person, day, self.settings) if s["signal"] in ("S6", "S8", "S10")
                               and s["confidence"] >= self.settings["signal_confidence"]]
-                if concerning:
+                evidence = set(profile["evidence_event_ids"]) | {s["event_id"] for s in concerning}
+                if concerning and not evidence <= self.r1_evidence[person]:
                     self._write_alert({"rule_id": "R1", "lane": "insider-risk", "severity": "high",
                         "person": person, "sim_ts": sim_ts, "category": "distress-and-concerning-behavior",
                         "title": "Distress and concerning behavior", "source": "daily profile",
-                        "evidence_event_ids": sorted(set(profile["evidence_event_ids"]) | {s["event_id"] for s in concerning}),
+                        "evidence_event_ids": sorted(evidence),
                         "signal_id": concerning[-1]["signal"], "technique_id": None})
             recent = [p for p in self.profiles if p["person"] == person]
             for result in profile_rules(recent, self.settings):
@@ -120,4 +122,6 @@ class Analytics:
         key = (record["person"], record["rule_id"], record["category"], tuple(record["evidence_event_ids"]))
         if key not in self.alert_evidence:
             self.alert_evidence.add(key)
+            if record["rule_id"] == "R1":
+                self.r1_evidence[record["person"]].update(record["evidence_event_ids"])
             self.write("behavior.alert", record)

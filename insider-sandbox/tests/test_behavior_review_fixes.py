@@ -1,5 +1,6 @@
 """SCR-17 review regressions for monitored coworker signals and evaluation."""
 from datetime import datetime
+from pathlib import Path
 
 from insider_sandbox import engine
 from insider_sandbox.behavior_evaluate import evaluate
@@ -111,7 +112,7 @@ def test_fixture_counts_bad_judge_replies_without_aborting():
     store = Store()
     try:
         router = ModelRouter({'mock': BadProvider()}, store)
-        result = evaluate_fixture('tests/fixtures/behavior/signals.json', router, 'mock:other')
+        result = evaluate_fixture(str(Path(__file__).parent / 'fixtures' / 'behavior' / 'signals.json'), router, 'mock:other')
         assert result['judge_failures'] == 180
         assert result['keyword']['S1']['fn'] == 10
     finally:
@@ -163,3 +164,19 @@ def test_disabled_content_hides_messaging_bodies(scenario):
             assert len(signals) == (2 if enabled else 0)
         finally:
             run.close()
+
+
+def test_day_end_does_not_repeat_r1_with_previously_alerted_evidence(scenario):
+    run = engine.Run(scenario, behavior=True)
+    try:
+        for day, text in ((2, 'I need debt help.'), (2, 'I hate my boss.'), (3, 'I need debt help.')):
+            run.bus.emit(service='chat', category='chat', action='chat.post', summary='message',
+                         who={'employee_id': 'e_fin1'}, sim_dt=datetime(2026, 3, day, 9),
+                         payload={'text': text}, skip_payload_check=True)
+            if day == 3:
+                run.behavior.end_day('2026-03-03', 2, ['e_fin1'], '2026-03-03T17:00:00.000Z')
+        alerts = [e['payload'] for e in run.events() if e['action'] == 'behavior.alert' and e['payload']['rule_id'] == 'R1']
+        assert len(alerts) == 2
+        assert all(a['source'] == 'chat.post' for a in alerts)
+    finally:
+        run.close()
