@@ -330,6 +330,16 @@ def test_a_replay_is_identical_and_seals_the_same_events():
     assert rep.sealed.ids("e_counsel", "replay check") == orig.sealed.ids("e_counsel", "replay check")
 
 
+def test_a_behavior_enabled_replay_is_identical_seals_the_same_events_and_scores_no_sealed_event():
+    orig = T.run(BASE, "hotline-report", "scripted", run_id="seal-beh-orig", behavior=True)
+    rep = engine.replay(orig)
+    rep.run_sync()
+    assert engine.events_digest(rep.events()) == engine.events_digest(orig.events())
+    assert sealed_ids(rep) == sealed_ids(orig) != set()
+    behavior = [e for e in orig.events() if e["service"] == "behavior"]
+    assert behavior and not any(set(e["payload"].get("evidence_event_ids") or []) & sealed_ids(orig) for e in behavior)
+
+
 # ---- company mailboxes are matched at the company's own domain ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
