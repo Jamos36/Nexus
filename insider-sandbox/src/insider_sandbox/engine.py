@@ -142,6 +142,7 @@ class Run:
         self.behavior_enabled = behavior
         self.behavior_drift = drift
         self.behavior = None
+        self._behavior_events = []
         self._behavior_findings_seen = set()
         if behavior:
             from .behavior import Analytics
@@ -210,6 +211,7 @@ class Run:
                         field = "body" if event["action"] == "messaging.inbox" else "text"
                         texts = [message.get(field) for message in detail.get("messages", []) if isinstance(message, dict)]
                     view["payload"]["received_texts"] = [text for text in texts if isinstance(text, str) and text]
+            self._behavior_events.append(view)
             self.behavior.observe(view)
 
     def _write_behavior(self, action, record):
@@ -538,6 +540,10 @@ class Run:
         for d in self.detectors:
             d.scan(self.bus, self.findings, day)
         if self.behavior:
+            if self.behavior_drift is None:
+                from .profiler import Profiler
+                from .sandbox_org import org_from_scenario
+                self.behavior.drift = Profiler(self._behavior_events, org_from_scenario(self.scenario))
             behavior_time = iso(max(end, self.bus.sim_dt))
             self.behavior.end_day(self.day_date(day).isoformat(), day, sorted(self.emps), behavior_time)
             for finding in self.findings.all():

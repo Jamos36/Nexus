@@ -158,3 +158,26 @@ def test_scr17_live_and_replay_use_identical_cached_judgments(scenario):
     assert visible_times == sorted(visible_times)
     assert live == again
     assert replay.router.calls == replay.router.hits
+
+
+def test_scr90_landed_profiler_supplies_daily_drift_without_injected_source(scenario):
+    scenario['run']['workdays'] = 5
+    run = engine.Run(scenario, behavior=True)
+    try:
+        actor = run.emps['e_fin1']
+        for day in range(1, 5):
+            run.exec_tool(actor, 'messaging.inbox', {}, run.slot_dt(day, 1))
+        for _ in range(30):
+            run.exec_tool(actor, 'messaging.inbox', {}, run.slot_dt(5, 1))
+        run._day_begin(5)
+        run._day_end(5)
+        profile = next(e['payload'] for e in run.events() if e['action'] == 'behavior.profile' and e['payload']['person'] == 'e_fin1')
+        volume = next(d for d in profile['drift'] if d['dimension'] == 'activity_volume')
+        assert volume['score'] >= 3.5
+        assert volume['evidence_event_ids']
+        assert all(eid in {e['event_id'] for e in run.events() if e['action'] == 'messaging.inbox'}
+                   for eid in volume['evidence_event_ids'])
+        other = next(e['payload'] for e in run.events() if e['action'] == 'behavior.profile' and e['payload']['person'] == 'e_eng1')
+        assert other['drift'] is None
+    finally:
+        run.close()
