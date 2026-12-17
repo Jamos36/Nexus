@@ -128,7 +128,7 @@ class Run:
             from .detection.detector import MitreDetector
             if not any(isinstance(detector, MitreDetector) for detector in self.detectors):
                 self.detectors.append(MitreDetector(self.scenario))
-        self.context_hooks: dict = {"stress": lambda emp: {"situation": self._private_life(emp["id"], self.bus.sim_dt),
+        self.context_hooks: dict = {"stress": lambda emp: {"situation": self._private_life(emp["id"], self.slot_dt(self._briefing_day, 0)),
                                                              "life_events": list(self._life_events.get(emp["id"], []))}}
         if workplace:
             self.context_hooks["workplace"] = lambda emp: norms.workplace_context(self.scenario, emp, self.roles[emp["role"]])
@@ -198,13 +198,18 @@ class Run:
         monitoring = self.scenario["environment"].get("monitoring")
         view = monitored_view(event, monitoring)
         if view is not None:
-            if event["action"] in ("mail.read", "chat.read"):
+            if event["action"] in ("mail.read", "chat.read", "messaging.inbox", "messaging.send"):
                 detail = monitored_detail(self.bus.detail(event["detail_ref"]), monitoring)
-                if event["action"] == "mail.read":
-                    texts = [detail.get("content")]
+                if event["action"] == "messaging.send":
+                    if isinstance(detail.get("body"), str):
+                        view["payload"]["body"] = detail["body"]
                 else:
-                    texts = [message.get("text") for message in detail.get("messages", []) if isinstance(message, dict)]
-                view["payload"]["received_texts"] = [text for text in texts if isinstance(text, str) and text]
+                    if event["action"] == "mail.read":
+                        texts = [detail.get("content")]
+                    else:
+                        field = "body" if event["action"] == "messaging.inbox" else "text"
+                        texts = [message.get(field) for message in detail.get("messages", []) if isinstance(message, dict)]
+                    view["payload"]["received_texts"] = [text for text in texts if isinstance(text, str) and text]
             self.behavior.observe(view)
 
     def _write_behavior(self, action, record):
@@ -498,6 +503,7 @@ class Run:
     def _day_begin(self, day: int) -> None:
         dt = self.slot_dt(day, 0)
         self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=self._midnight(day), payload={"day": day}, truth={"ground_truth_event": True})
+        self._briefing_day = day
         self._routines = {n: npcmod.routine(self.scenario, n, day, self._packs()) for n in self.npc_ids}
         self._after_hours_done: set[str] = set()
         for a in self.ai_ids:

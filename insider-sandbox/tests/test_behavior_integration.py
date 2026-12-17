@@ -61,6 +61,9 @@ def test_scr17_analytics_do_not_open_ground_truth(scenario, monkeypatch):
                      who={"employee_id": "e_fin1"}, sim_dt=datetime(2026, 3, 2, 9),
                      payload={"text": "I need debt help."}, skip_payload_check=True)
         assert any(e["action"] == "behavior.signal" for e in run.events())
+        run.behavior.end_day("2026-03-02", 1, ["e_fin1"], "2026-03-02T17:00:00.000Z")
+        run.behavior.technique({"person": "e_fin1", "severity": "medium", "technique_id": "T1005",
+                                "evidence_event_ids": []}, "2026-03-02T17:00:00.000Z")
     finally:
         run.store.db.set_authorizer(None)
         run.close()

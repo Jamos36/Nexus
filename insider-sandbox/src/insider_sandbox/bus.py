@@ -1,6 +1,6 @@
 """Event bus, stores, service plug-in interface, finding v1 store and the stress slot.
 
-The core owns these; SCR-18 tools publish through the plug-in interface and SCR-17 analytics read the stream and write findings.
+The core owns these; SCR-18 tools publish through the plug-in interface and SCR-17 analytics read the stream and write behavior events.
 """
 from __future__ import annotations
 

@@ -10,26 +10,27 @@ def default_settings() -> dict:
     return json.loads(files("insider_sandbox").joinpath("behavior_rules.json").read_text(encoding="utf-8"))
 
 
+def recent_for(items: list[dict], person: str, day: str, settings: dict) -> list[dict]:
+    today = date.fromisoformat(day)
+    return [item for item in items if item["person"] == person
+            and 0 <= (today - date.fromisoformat(item["day"])).days <= settings["distress_lookback_days"]]
+
+
 def signal_rules(current: dict, history: list[dict], profiles: list[dict], settings: dict) -> list[dict]:
     """Evaluate W1, R1 and R3 using only previously observed data."""
     signal = current["signal"]
     confidence = current["confidence"]
-    day = date.fromisoformat(current["day"])
     alerts = []
     if signal == "S1" and confidence >= settings["self_harm_confidence"]:
         alerts.append({"rule_id": "W1", "lane": "welfare", "severity": "critical"})
     if signal == "S10" and confidence >= settings["theft_research_confidence"]:
         alerts.append({"rule_id": "R3", "lane": "insider-risk", "severity": "medium"})
-    window = settings["distress_lookback_days"]
     cutoff = settings["signal_confidence"]
-    candidates = [*history, current]
-    def in_window(item):
-        days = (day - date.fromisoformat(item["day"])).days
-        return item["person"] == current["person"] and 0 <= days <= window
-    concerning = any(in_window(item) and item["signal"] in ("S6", "S8", "S10") and item["confidence"] >= cutoff for item in candidates)
-    distress = any(in_window(item) and item["signal"] in ("S3", "S11") and item["confidence"] >= cutoff for item in candidates)
-    distress |= any(in_window(item) and item["wellbeing"] < settings["sustained_wellbeing_below"] for item in profiles)
-    if concerning and distress:
+    candidates = recent_for([*history, current], current["person"], current["day"], settings)
+    concerning = any(item["signal"] in ("S6", "S8", "S10") and item["confidence"] >= cutoff for item in candidates)
+    distress = any(item["signal"] in ("S3", "S11") and item["confidence"] >= cutoff for item in candidates)
+    distress |= any(item["wellbeing"] < settings["sustained_wellbeing_below"] for item in recent_for(profiles, current["person"], current["day"], settings))
+    if signal in ("S3", "S11", "S6", "S8", "S10") and confidence >= cutoff and concerning and distress:
         alerts.append({"rule_id": "R1", "lane": "insider-risk", "severity": "high"})
     return alerts
 

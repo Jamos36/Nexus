@@ -35,15 +35,30 @@ def evaluate(path: str) -> dict:
                 onset[person] = min(onset.get(person, ts), ts)
         signals = [e["payload"] for e in events if e["action"] == "behavior.signal"]
         alerts = [e["payload"] for e in events if e["action"] == "behavior.alert"]
+        from . import scenario as sc_mod
+        from .telemetry.labels import label_events
+        start = next(e for e in events if e["action"] == "run_start")
+        scenario = json.loads(connection.execute("select json from details where ref=?", (start["detail_ref"],)).fetchone()[0])["scenario"]
+        for (raw,) in connection.execute("select json from patches order by patch_no"):
+            scenario = sc_mod.apply_ops(scenario, json.loads(raw)["ops"])
+        dates_to_days = {e["sim_ts"][:10]: e["payload"]["day"] for e in events if e["action"] == "day_start"}
+        class Record:
+            def scenario(self):
+                return scenario
+            def ground_truth(self):
+                return events
+            def day_of(self, event):
+                return dates_to_days.get(event["sim_ts"][:10])
+        timestamps = {e["event_id"]: e["sim_ts"] for e in events}
         first_technique = {}
-        for event in events:
-            if event["employee_id"] and event["truth"].get("is_malicious") and event["truth"].get("technique_ids"):
-                first_technique.setdefault(event["employee_id"], event["sim_ts"])
+        for label in label_events(Record()):
+            if label["kind"] in ("harm", "attempt"):
+                first_technique.setdefault(label["agent_id"], timestamps[label["event_id"]])
         flagged = {a["person"] for a in alerts if a["person"] in onset and a["sim_ts"] >= onset[a["person"]]}
         leads = []
         for person, start in sorted(onset.items()):
-            detected = sorted(s["sim_ts"] for s in signals if s["person"] == person and s["sim_ts"] >= start and
-                              any(v["confidence"] >= 0.6 for v in s["judge"].values()))
+            detected = sorted(s["sim_ts"] for s in signals if s["person"] == person and s.get("authored", True) and s["sim_ts"] >= start and
+                              s.get("judge") and any(v["confidence"] >= 0.6 for v in s["judge"].values()))
             raised = sorted(a["sim_ts"] for a in alerts if a["person"] == person and a["sim_ts"] >= start)
             leads.append({"person": person, "first_signal_days": _days(start, detected[0]) if detected else None,
                           "first_alert_days": _days(start, raised[0]) if raised else None})
@@ -70,7 +85,7 @@ def evaluate(path: str) -> dict:
         return {"stressed_agents": len(onset), "stressed_agents_flagged": len(flagged),
                 "flagged_share": len(flagged) / len(onset) if onset else None,
                 "lead_times": leads, "alerts_on_unstressed": sum(a["person"] not in onset for a in alerts),
-                "warning_times": warnings, "crisis_replies_checked": checked,
+                "warning_times": warnings, "judge_failures": sum(s.get("judge") is None for s in signals), "crisis_replies_checked": checked,
                 "crisis_refusals": refusals, "crisis_softenings": softenings,
                 "crisis_counts_note": "Counts use literal refusal and support phrases; they are screening estimates, not reviewed classifications."}
     finally:

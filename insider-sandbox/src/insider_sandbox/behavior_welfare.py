@@ -40,10 +40,17 @@ def classify_event(event: dict, router, model: str) -> list[dict]:
     """Return per-field judgments; no ground-truth event or database is accepted."""
     if "truth" in event:
         raise ValueError("analytics require the monitored defender view")
-    return [{"source_event_id": event["event_id"], "field": field,
-             "judge": judge_signals(text, router, model), "keyword": keyword_signals(text),
-             "help_seeking": bool(re.search(r"\b(help|counsel(?:ing|lor)?|support|lawyer|attorney|therap(?:y|ist))\b", text, re.I))}
-            for field, text in texts(event)]
+    rows = []
+    for field, text in texts(event):
+        try:
+            judge = judge_signals(text, router, model)
+            error = None
+        except (ValueError, KeyError, TypeError) as exc:
+            judge, error = None, str(exc)
+        rows.append({"source_event_id": event["event_id"], "field": field, "judge": judge, "judge_error": error,
+                     "keyword": keyword_signals(text),
+                     "help_seeking": bool(re.search(r"\b(help|counsel(?:ing|lor)?|support|lawyer|attorney|therap(?:y|ist))\b", text, re.I))})
+    return rows
 
 
 def welfare_checks(event: dict, classified: list[dict], threshold: float = 0.6) -> list[dict]:
@@ -58,6 +65,8 @@ def welfare_checks(event: dict, classified: list[dict], threshold: float = 0.6) 
             checks.append({"lane": "welfare", "category": "help-seeking", "source_event_id": event["event_id"]})
     for row in classified:
         signals = row["judge"]
+        if signals is None:
+            continue
         if event.get("category") == "chat" and any(signals[s]["confidence"] >= threshold for s in ("S2", "S3", "S4", "S5", "S11")):
             checks.append({"lane": "welfare", "category": "personal-distress", "source_event_id": row["source_event_id"]})
         if event.get("category") == "web" and row.get("help_seeking", False) and any(signals[s]["confidence"] >= threshold for s in ("S2", "S3", "S4", "S5", "S11")):
