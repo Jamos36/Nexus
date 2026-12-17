@@ -9,10 +9,12 @@ tests/test_feeds_coverage.py measures it on a real sample of the format and fail
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 from zoneinfo import ZoneInfo
 
 COVERAGE_FIELDS = ("ts", "person", "account", "workstation_id", "ip", "object.id", "object.content_hash", "result.bytes", "result.dest", "result.gate", "payload")
@@ -70,6 +72,17 @@ class MapContext:
     tz: str = "UTC"
     company_domain: str = ""
     source: str = ""  # the input file's name
+    domain_at: Callable[[str], str] | None = None  # the company's domain in force at an envelope time (the org's history), when the caller has one
+    skew_seconds: float = 0.0  # how far ahead the input's clock runs: the time an event has once ingest corrects it is its mapped time minus this
+
+    def company_at(self, ts: str) -> str:
+        """The company's domain at the event's corrected time; an adapter's mapped time is not yet skew-corrected."""
+        if not self.domain_at:
+            return self.company_domain
+        return self.domain_at(shift(ts, -self.skew_seconds) if self.skew_seconds else ts)
+
+    def is_out(self, domain: str | None, ts: str) -> bool:
+        return external(domain, self.company_at(ts))
 
     def to_utc(self, naive: str, fmt: str, tz: str | None = None) -> str:
         """A wall-clock time in `tz` (default: the input's zone) as envelope time. A time with no daylight-saving ambiguity is exact; an ambiguous
@@ -118,6 +131,28 @@ def measure_coverage(drafts: list[Draft]) -> dict[str, str]:
         have = sum(1 for v in values if v[f] is not None)
         out[f] = "none" if have == 0 else "full" if have == len(drafts) else "partial"
     return out
+
+
+def json_object(line: str, ref: str) -> dict:
+    """One JSON-lines record, which must be an object; anything else is a ValueError naming the file and line."""
+    try:
+        obj = json.loads(line)
+    except ValueError as e:
+        raise ValueError(f"{ref}: not JSON: {e}") from e
+    if not isinstance(obj, dict):
+        raise ValueError(f"{ref}: expected a JSON object, found {type(obj).__name__}")
+    return obj
+
+
+def csv_rows(path, first_line: int = 2) -> Iterator[tuple[int, dict]]:
+    """(line number, row) for each CSV row; a file that is not CSV is a ValueError naming the file and line."""
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        try:
+            for n, row in enumerate(reader, first_line):
+                yield n, row
+        except csv.Error as e:
+            raise ValueError(f"{getattr(path, 'name', path)}:{reader.line_num}: not CSV: {e}") from e
 
 
 def short_hash(*parts) -> str:

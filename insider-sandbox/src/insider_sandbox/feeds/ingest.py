@@ -18,7 +18,9 @@ What it settles, in order:
 from __future__ import annotations
 
 import copy
+import csv
 import json
+import xml.etree.ElementTree as ET
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -61,6 +63,29 @@ class IngestResult:
         return sorted([*self.events, *self.unresolved, *self.late, *self.findings], key=lambda e: (e["ts"], e["event_id"]))
 
 
+def _qualifiers(inputs: list[FeedInput]) -> list[str]:
+    """A prefix for the raw references of each input, fixed before any row is read so it does not depend on the order the inputs come in.
+
+    Two different folders can each hold `access.log`; their rows would share references and so ids. An input whose file names another input of the
+    same feed also holds gets the shortest tail of its own folder's path that no other such input has. The same path given twice is one input."""
+    def names(inp) -> set[str]:
+        p = Path(str(inp.path))
+        return {f.name for f in p.iterdir() if f.is_file()} if p.is_dir() else {p.name}
+
+    where = {i: Path(str(inp.path)).resolve() for i, inp in enumerate(inputs)}
+    folder = {i: (p if p.is_dir() else p.parent) for i, p in where.items()}
+    out = [""] * len(inputs)
+    for i, inp in enumerate(inputs):
+        clash = {folder[j] for j, other in enumerate(inputs) if other.feed == inp.feed and folder[j] != folder[i] and names(other) & names(inp)}
+        if clash:
+            group = [folder[i], *clash]
+            depth = 1
+            while len({tuple(f.parts[-depth:]) for f in group}) < len(group):
+                depth += 1
+            out[i] = "/".join(folder[i].parts[-depth:]).replace(":", "").replace("\\", "")
+    return out
+
+
 def _coerce_inputs(inputs) -> list[FeedInput]:
     out = []
     for i in inputs:
@@ -68,31 +93,32 @@ def _coerce_inputs(inputs) -> list[FeedInput]:
     return out
 
 
-@dataclass
+@dataclass(eq=False)  # a group is its own identity: two groups holding equal drafts are still two groups
 class _Group:
     key: str | None
     drafts: list[Draft]
     people: list[Resolution]
     late: bool
-
-    @property
-    def start(self) -> str:
-        return min(d.ts for d in self.drafts)
+    start: str = ""
+    keys: set = field(default_factory=set)  # the key buckets this group sits in
+    alive: bool = True  # False once another group has absorbed it
 
 
 def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int = 60, ingested_at: str | None = None) -> IngestResult:
     """`ingested_at`: when this batch was read, if the caller knows; left out, an event reports the time its collector received it, else its own time."""
     table = feeds if isinstance(feeds, dict) else {f.name: f for f in feeds}
     timeline = OrgTimeline.coerce(org)
-    company = timeline.latest.company_domain
     lateness = timedelta(minutes=lateness_minutes)
     per_feed: dict[str, dict] = defaultdict(lambda: {"files": 0, "records": 0, "drafts": [], "skew_seconds": 0.0, "late": 0, "duplicates": 0})
     scored: list[tuple[Draft, Resolution, bool]] = []
     seen_refs: dict[tuple[str, str], str] = {}  # (feed, raw_ref) -> a fingerprint of the record's content
 
-    for inp in _coerce_inputs(inputs):
+    inputs = _coerce_inputs(inputs)
+    quals = _qualifiers(inputs)
+    for idx, inp in enumerate(inputs):
         feed = table[inp.feed]
-        ctx = MapContext(tz=inp.tz, company_domain=company, source=str(getattr(inp.path, "name", inp.path)))
+        ctx = MapContext(tz=inp.tz, company_domain=timeline.latest.company_domain, source=str(getattr(inp.path, "name", inp.path)),
+                         domain_at=lambda ts: timeline.at(ts).company_domain, skew_seconds=inp.skew_seconds)
         stats = per_feed[feed.name]
         stats["files"] += 1
         stats["skew_seconds"] = inp.skew_seconds
@@ -101,21 +127,15 @@ def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int
         newest: dict[str, object] = {}  # per file: a folder input holds several files that are each in time order on their own
         for rec in _records(feed, inp):
             stats["records"] += 1
+            if quals[idx]:
+                rec.raw_ref = f"{quals[idx]}/{rec.raw_ref}"
             fingerprint = sha256_hex(json.dumps(rec.data, sort_keys=True, default=str))
             key = (feed.name, rec.raw_ref)
             if seen_refs.get(key) == fingerprint:  # an overlapping export repeats a record: the same act, not a second one
                 stats["duplicates"] += 1
                 continue
-            if key in seen_refs:  # the same file name and row in another folder, with other content: a different record that needs its own reference
-                here = Path(str(inp.path)).resolve()
-                rec.raw_ref = f"{here.name if here.is_dir() else here.parent.name}/{rec.raw_ref}"
-                key = (feed.name, rec.raw_ref)
-                if seen_refs.get(key) == fingerprint:
-                    stats["duplicates"] += 1
-                    continue
-                while key in seen_refs:
-                    rec.raw_ref += "#"
-                    key = (feed.name, rec.raw_ref)
+            if key in seen_refs:  # the same file read twice, but the row now says something else: two records cannot share one reference
+                raise FeedError(f"{feed.name} {rec.raw_ref}: the file changed between two reads")
             seen_refs[key] = fingerprint
             received = rec.received or (feed.receipt(rec, ctx) if hasattr(feed, "receipt") else None)
             for d in _drafts(feed, rec, ctx):
@@ -123,7 +143,7 @@ def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int
                 if inp.skew_seconds:
                     d.ts = shift(d.ts, -inp.skew_seconds)
                 at = parse_iso(d.ts)
-                src_file = rec.raw_ref.rpartition(":")[0]
+                src_file = rec.raw_ref.rpartition(":")[0]  # the file part of the reference, which is "name:row"; the input's index keeps it apart from other inputs
                 behind = src_file in newest and newest[src_file] - at > lateness
                 if received:
                     behind = behind or parse_iso(received) - at > lateness
@@ -135,7 +155,7 @@ def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int
     groups = _merge(scored)
     events, unresolved, late, findings = [], [], [], []
     for g in groups:
-        ev = _event(g, timeline, company, ingested_at)
+        ev = _event(g, timeline, ingested_at)
         validate_observed(ev)
         (findings if g.drafts[0].lane == "findings" else late if g.late else events if ev["employee_id"] else unresolved).append(ev)
     for lane in (events, unresolved, late, findings):
@@ -143,7 +163,7 @@ def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int
     gaps = _gaps(per_feed, table)
     res = IngestResult(events, unresolved, late, gaps, _report(per_feed, table, groups, events, unresolved, late, gaps, lateness_minutes), findings)
     res.report["findings"] = len(findings)
-    if not company:
+    if not any(snap.company_domain for snap in timeline.snapshots):
         res.report["warnings"] = ["no company domain in the org files: every destination is classed as outside the company and no sender is dropped as outside"]
     return res
 
@@ -152,75 +172,105 @@ class FeedError(ValueError):
     """A record a feed could not read, named by feed, file and row."""
 
 
+# What a malformed file raises: ValueError (JSON, bad times; the readers turn csv.Error into one), ElementTree's ParseError (not a ValueError), a missing field (KeyError) and
+# a record of the wrong shape (a JSON line that is a list or a string, a field that is not text).
+_BAD_INPUT = (ValueError, KeyError, TypeError, AttributeError, IndexError, ET.ParseError)
+
+
 def _records(feed, inp):
     try:
         yield from feed.read(inp.path)
-    except (ValueError, KeyError, OSError) as e:  # JSON, CSV and XML errors are ValueErrors
+    except OSError as e:
+        raise FeedError(f"{feed.name} {inp.path}: {e}") from e
+    except _BAD_INPUT as e:
         raise FeedError(f"{feed.name} {inp.path}: {type(e).__name__}: {e}") from e
 
 
 def _drafts(feed, rec, ctx):
     try:
         return feed.to_events(rec, ctx)
-    except (ValueError, KeyError, TypeError) as e:
+    except _BAD_INPUT as e:
         raise FeedError(f"{feed.name} {rec.raw_ref}: {type(e).__name__}: {e}") from e
 
 
-def _compatible(g: _Group, d: Draft, res: Resolution) -> bool:
-    known = {r.person for r in g.people if r.person}
-    nonhuman = {r.system for r in g.people}
-    mine = {a.lower() for a in d.payload.get("to", [])}
-    theirs = {a.lower() for x in g.drafts for a in x.payload.get("to", [])}
-    if mine and theirs and not mine & theirs:  # the same sender and subject, but to other people: another message
-        return False
-    # A record that names the system account is the machine's act: it never joins a person's act, whoever else saw something similar.
-    return (not (known and res.person and res.person not in known) and all(x.feed != d.feed for x in g.drafts)
-            and not (res.system and known) and not (res.person and True in nonhuman))
+def _profile(drafts: list[Draft], people: list[Resolution]) -> tuple[set, bool, set, set, set]:
+    """What a group or a single draft says about who, to whom and where: known people, a system account among them, recipients, domains, feeds."""
+    known = {r.person for r in people if r.person}
+    recipients = {a.lower() for x in drafts for a in x.payload.get("to", [])}
+    domains = set()
+    for x in drafts:
+        if (x.result.get("dest") or {}).get("domain"):
+            domains.add(x.result["dest"]["domain"].lower())
+        domains |= {a.rsplit("@", 1)[-1].lower() for k in ("to", "cc", "bcc", "external_recipients") for a in x.payload.get(k, []) if "@" in a}
+    return known, any(r.system for r in people), recipients, domains, {x.feed for x in drafts}
+
+
+def _same_act(one: tuple, other: tuple) -> bool:
+    """Whether two accounts of an act can be one: different feeds, never two people or a person and the system, and no recipient or destination
+    on one side that the other contradicts. A side that names none says nothing against the other."""
+    (k1, s1, r1, d1, f1), (k2, s2, r2, d2, f2) = one, other
+    return (not f1 & f2 and not (k1 and k2 and not k1 & k2) and not (s1 and k2) and not (s2 and k1)
+            and not (r1 and r2 and not r1 & r2) and not (d1 and d2 and not d1 & d2))
 
 
 def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
-    """Group drafts that are one act: same merge key, different feeds, within the merge window, no two different people."""
+    """Group drafts that are one act: same merge key, different feeds, within the merge window, no two different people.
+
+    A draft that fits several groups joins them only when those groups are also one act with each other (the proxy's request and the file's upload,
+    linked by the DLP row that saw both); when they contradict each other the draft is ambiguous evidence and stays on its own."""
     ordered = sorted(scored, key=lambda t: (t[0].ts, t[0].feed, t[0].raw_ref))
     groups: list[_Group] = []
     open_by_key: dict[str, list[_Group]] = defaultdict(list)
     for d, res, behind in ordered:
+        keys = [k for k in (d.merge_key, *d.alt_keys) if k]
+        at, mine = parse_iso(d.ts), _profile([d], [res])
         home = None
-        if d.merge_key:
-            for k in (d.merge_key, *d.alt_keys):
+        if keys:
+            for k in keys:
                 held = open_by_key[k]
-                while held and (parse_iso(d.ts) - parse_iso(held[0].start)).total_seconds() > MERGE_WINDOW_SECONDS:
+                while held and (at - parse_iso(held[0].start)).total_seconds() > MERGE_WINDOW_SECONDS:
                     held.pop(0)  # drafts arrive in time order, so a group out of the window now is out of it for every later draft
-            fits = [g for g in sorted({id(g): g for k in (d.merge_key, *d.alt_keys) for g in open_by_key[k]}.values(), key=lambda g: g.start) if _compatible(g, d, res)]
-            home = fits[0] if fits else None
-            for other in fits[1:]:  # the draft is the link between two groups that each saw part of one act (the proxy's request and the file's upload)
-                if not {x.feed for x in home.drafts} & {x.feed for x in other.drafts}:
-                    home.drafts += other.drafts
-                    home.people += other.people
-                    home.late = home.late and other.late
-                    groups.remove(other)
-                    for held in open_by_key.values():
-                        if other in held:
-                            held.remove(other)
-                            if home not in held:
-                                held.append(home)
-                                held.sort(key=lambda g: g.start)  # the front-pruning above relies on oldest first
+            near = {id(g): g for k in keys for g in open_by_key[k]}.values()
+            fits = sorted((g for g in near if _same_act(_profile(g.drafts, g.people), mine)), key=lambda g: g.start)
+            profiles = [_profile(g.drafts, g.people) for g in fits]
+            if fits and all(_same_act(x, y) for i, x in enumerate(profiles) for y in profiles[i + 1:]):
+                home = fits[0]
+                for other in fits[1:]:
+                    _absorb(home, other, open_by_key)
         if home is None:
-            home = _Group(d.merge_key, [], [], behind)
+            home = _Group(d.merge_key, [], [], behind, start=d.ts)
             groups.append(home)
-        for k in (d.merge_key, *d.alt_keys):
-            if k and home not in open_by_key[k]:
+        for k in keys:
+            if k not in home.keys:
+                home.keys.add(k)
                 open_by_key[k].append(home)
         home.drafts.append(d)
         home.people.append(res)
         home.late = home.late and behind  # an act another feed saw on time is not late
-    return groups
+    return [g for g in groups if g.alive]
 
 
-def _event(g: _Group, timeline: OrgTimeline, company: str, ingested_at: str | None = None) -> dict:
+def _absorb(home: _Group, other: _Group, open_by_key: dict[str, list[_Group]]) -> None:
+    home.drafts += other.drafts
+    home.people += other.people
+    home.late = home.late and other.late
+    home.start = min(home.start, other.start)
+    other.alive = False
+    for k in other.keys:  # only the buckets this group sat in; each is short, since a bucket keeps only the groups inside the merge window
+        held = open_by_key[k]
+        held.remove(other)
+        if k not in home.keys:
+            home.keys.add(k)
+            held.append(home)
+        held.sort(key=lambda g: g.start)  # the front-pruning in _merge relies on oldest first
+
+
+def _event(g: _Group, timeline: OrgTimeline, ingested_at: str | None = None) -> dict:
     # A proxy request is the vaguest account of an act (a page, a form); the feed that saw the file or the message names it better.
     primary = next((d for d in g.drafts if d.action not in _GENERIC), g.drafts[0])
     best = max(g.people, key=lambda r: (r.person is not None, r.confidence))
     org = timeline.at(primary.ts)
+    company = org.company_domain  # the domain in force when the act happened, not the latest one
     person = org.person(best.person) if best.person else {}
     obj, res = blank_object(), blank_result()
     payload: dict = {}

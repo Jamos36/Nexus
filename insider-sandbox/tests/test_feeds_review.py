@@ -2,18 +2,20 @@
 part of a script, hide content the monitoring switches hide, or fail with a traceback. Each test below is one defect the review found, with the recorded
 case that shows it; the sources are the fixtures in tests/fixtures/feeds (OTRF recordings and files written to each product's layout) and small files
 written beside them for the one case under test."""
+import calendar
 import copy
 import json
 import shutil
+import time
 from pathlib import Path
 
 import pytest
 
 from insider_sandbox import cli, workplace
-from insider_sandbox.detection import rules
+from insider_sandbox.detection import outside, rules
 from insider_sandbox.feeds import FeedInput, IdentityResolver, MapContext, all_feeds, ingest
-from insider_sandbox.feeds.ingest import _Group, _compatible
-from insider_sandbox.feeds.core import Draft
+from insider_sandbox.feeds.ingest import FeedError, _Group, _profile, _same_act
+from insider_sandbox.feeds.core import COVERAGE_FIELDS, Draft, RawRecord
 from insider_sandbox.feeds.orgfiles import load_dir
 from insider_sandbox.feeds.resolver import SYSTEM, Resolution
 from insider_sandbox.orgsnapshot import OrgSnapshot, OrgTimeline
@@ -89,8 +91,9 @@ def test_a_record_of_the_system_never_joins_a_persons_act():
     mine = Draft(ts="2026-03-02T14:30:00.000Z", action="a", category="command", service="s", summary="x", feed="uam.json", raw_ref="1")
     system = Draft(ts="2026-03-02T14:30:01.000Z", action="a", category="command", service="s", summary="x", feed="win.sysmon", raw_ref="2")
     group = _Group("k", [mine], [Resolution("e_fin1", 1.0, "account")], False)
-    assert _compatible(group, system, SYSTEM) is False
-    assert _compatible(group, system, Resolution("e_fin1", 1.0, "account")) is True
+    seen = _profile(group.drafts, group.people)
+    assert _same_act(seen, _profile([system], [SYSTEM])) is False
+    assert _same_act(seen, _profile([system], [Resolution("e_fin1", 1.0, "account")])) is True
 
 
 # ---- monitoring switches --------------------------------------------------------------------------------------------
@@ -167,26 +170,39 @@ def test_a_mail_keeps_every_recipient_every_feed_saw_and_the_outside_one_is_its_
     assert mail["source"]["sources"] == [{"feed": "uam.json", "raw_ref": "uam.jsonl:5"}, {"feed": "mail.trace", "raw_ref": "mail_trace.csv:2+3"}]
 
 
-def test_the_same_sender_and_subject_to_other_people_is_another_message(org, tmp_path):
+def test_the_same_sender_and_subject_to_another_person_at_the_same_company_is_another_message(org, tmp_path):
     other = tmp_path / "trace.csv"
     other.write_text("Received,SenderAddress,RecipientAddress,Subject,Status,ToIP,FromIP,Size,MessageId,MessageTraceId\n"
-                     "2026-03-02T14:20:09Z,dana.reyes@acme.example,pat.gustavo@acme.example,numbers,Delivered,10.10.1.9,10.10.5.21,900,<z9@acme.example>,t9\n")
+                     "2026-03-02T14:20:09Z,dana.reyes@acme.example,cfo.assist@kestrel-aerodyne.example,numbers,Delivered,10.10.1.9,10.10.5.21,900,<z9@acme.example>,t9\n")
     res = run([("uam.json", F / "uam.jsonl"), ("mail.trace", other)], org)
     assert len([e for e in res.events if e["action"] == "mail.send" and e["payload"].get("subject") == "numbers"]) == 2
 
 
-def test_a_message_quarantined_for_one_recipient_is_still_delivered_to_the_other():
-    p = F / "mail_trace.csv"
-    feed = all_feeds()["mail.trace"]
-    rows = [{"Received": "2026-03-02T14:20:05Z", "SenderAddress": "dana.reyes@acme.example", "RecipientAddress": a, "Subject": "s", "Status": st, "ToIP": "", "FromIP": "10.10.5.21",
-             "Size": "100", "MessageId": "<m>", "MessageTraceId": "t"} for a, st in (("x@rival.example", "Quarantined"), ("y@acme.example", "Delivered"))]
-    ctx = MapContext(tz="UTC", company_domain="acme.example")
-    (d,) = feed.to_events(type("R", (), {"data": {"rows": rows}, "raw_ref": "t:2+3"})(), ctx)
-    assert d.result["gate"] == "allow" and d.result["error"] == "Quarantined" and "outcome" not in d.result and d.payload["undelivered"] == ["x@rival.example"]
-    rows[1]["Status"] = "Failed"
-    (d,) = feed.to_events(type("R", (), {"data": {"rows": rows}, "raw_ref": "t:2+3"})(), ctx)
-    assert d.result["gate"] == "block" and d.result["outcome"] == "error"
-    assert p.exists()
+def _trace(tmp_path, name, recipients):
+    head = "Received,SenderAddress,RecipientAddress,Subject,Status,ToIP,FromIP,Size,MessageId,MessageTraceId\n"
+    rows = "".join(f"2026-03-02T14:20:05Z,dana.reyes@acme.example,{a},plans,{st},,10.10.5.21,100,<m@acme.example>,t1\n" for a, st in recipients)
+    p = tmp_path / name
+    p.write_text(head + rows, encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize("held, reached, dest, outside", [
+    ("x@rival.example", "y@acme.example", "acme.example", False),   # the outside copy was quarantined: the mail went only to a colleague
+    ("y@acme.example", "x@rival.example", "rival.example", True),   # the inside copy was held: the mail still left the company
+])
+def test_a_message_held_for_one_recipient_reaches_the_other_and_is_not_a_failed_send(tmp_path, org, held, reached, dest, outside):
+    p = _trace(tmp_path, "mixed.csv", [(held, "Quarantined"), (reached, "Delivered")])
+    (e,) = run([("mail.trace", p)], org).events
+    assert e["result"]["outcome"] == "ok" and e["result"]["error"] in (None, "") and e["result"]["gate"] == "allow"
+    assert e["result"]["dest"] == {"domain": dest, "external": outside}
+    assert e["payload"]["undelivered"] == [held] and e["payload"]["recipient_status"][held] == "Quarantined"
+    assert e["payload"]["external_recipients"] == (["x@rival.example"] if outside else [])
+
+
+def test_a_message_that_reached_no_one_is_a_blocked_failed_send(tmp_path, org):
+    p = _trace(tmp_path, "none.csv", [("x@rival.example", "Quarantined"), ("y@acme.example", "Failed")])
+    (e,) = run([("mail.trace", p)], org).events
+    assert e["result"]["outcome"] == "error" and e["result"]["gate"] == "block" and e["result"]["error"] == "Failed"
 
 
 def test_a_forward_rule_to_an_inside_and_an_outside_address_shows_the_outside_one(tmp_path):
@@ -316,3 +332,221 @@ def test_a_badge_swipe_is_not_a_tool_call_outside_the_role(org):
     assert swipes and pages
     assert not [h for h in rules.scan(swipes, narrow) if h.technique == "AML.T0053"]
     assert [h for h in rules.scan(pages, narrow) if h.technique == "AML.T0053"]  # the same role does flag a tool it does not allow
+
+
+# ---- review round 2 -------------------------------------------------------------------------------------------------------
+
+def epoch(stamp):
+    return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def squid(stamp, url, user="dreyes", ip="10.10.5.21", method="GET"):
+    return f"{epoch(stamp)}.000 5 {ip} TCP_MISS/200 900 {method} {url} {user} HIER_DIRECT/1.2.3.4 text/html"
+
+
+def test_a_chat_to_an_outside_address_reaches_the_detectors_chat_fields(org, tmp_path):
+    p = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:00:00Z", "tmType": "IM", "tmTo": "pat.gustavo@acme.example; reporter@press.example", "tmText": "hi"},
+                                    {**UAM_HEAD, "wTime": "2026-03-02T14:01:00Z", "tmType": "IM", "tmTo": "pat.gustavo@acme.example", "tmText": "hi"}])
+    out, inside = run([("uam.json", p)], org).events
+    assert out["payload"]["members"] == ["reporter@press.example"] and out["payload"]["to"][0] == "pat.gustavo@acme.example" and out["payload"]["from"] == "dreyes"
+    assert out["result"]["dest"] == {"domain": "press.example", "external": True}
+    assert outside.event_domains(out) == ["press.example"] and outside.event_domains(inside) == []
+
+
+def test_the_words_of_a_proxy_search_are_hidden_everywhere_when_content_monitoring_is_off(org, tmp_path):
+    p = tmp_path / "p.log"
+    p.write_text(squid("2026-03-02T14:00:00Z", "https://search.example/search?q=merger+leak+plan&hl=en") + "\n")
+    (ev,) = run([("proxy.access", p)], org).events
+    assert ev["action"] == "web.search" and ev["payload"]["query"] == "merger+leak+plan"
+    hidden = workplace.monitored_view(ev, {"monitor_content": False}, org)
+    assert "merger" not in json.dumps(hidden) and hidden["payload"]["domain"] == "search.example"
+    assert "merger" in json.dumps(workplace.monitored_view(ev, {"monitor_content": True}, org))
+
+
+def test_a_file_download_is_the_webs_act_and_a_file_read_is_the_file_servers(org, tmp_path):
+    p = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:01:00Z", "tmType": "File", "tmOperation": "Download", "tmFileName": "D:\\Users\\dreyes\\Downloads\\tool.zip"},
+                                    {**UAM_HEAD, "wTime": "2026-03-02T14:02:00Z", "tmType": "File", "tmOperation": "Read", "tmFileName": "D:\\Shares\\Finance\\a.xlsx"}])
+    got, read = run([("uam.json", p)], org).events
+    assert (got["action"], got["service"], got["category"]) == ("web.download", "web", "web")
+    assert (read["action"], read["service"], read["category"]) == ("files.read", "files", "file")
+
+
+def test_script_parts_in_any_order_are_one_complete_script_and_a_huge_total_costs_nothing(tmp_path):
+    (d,) = drafts("win.powershell", write(tmp_path, "a.jsonl", [ps(2, 2, "BBB"), ps(1, 2, "AAA")]))
+    assert d.payload["script_text"] == "AAABBB" and d.payload["complete"] is True
+    (d,) = drafts("win.powershell", write(tmp_path, "b.jsonl", [ps(1, 10**12, "AAA")]))
+    assert d.payload["complete"] is False and d.payload["parts_expected"] == 10**12
+    (d,) = drafts("win.powershell", write(tmp_path, "c.jsonl", [ps(1, 2, "AAA"), ps(5, 2, "EEE")]))
+    assert d.payload["complete"] is False  # two parts arrived, but part 2 did not
+
+
+def test_a_name_that_is_unknown_or_shared_does_not_fall_through_to_a_weaker_route():
+    people = {"a": {"account": "a1", "email": "a@co.example", "workstation_id": "PC-1"}, "b": {"account": "b1", "email": "s@co.example", "aliases": ["s@co.example"]},
+              "c": {"account": "c1", "email": "s@co.example", "workstation_id": "PC-3", "devices": ["PC-SHARED"]},
+              "d": {"account": "d1", "workstation_id": "PC-SHARED"}}
+    leases = [{"ip": "10.0.0.5", "host": "PC-1", "start": "2026-03-02T00:00:00.000Z", "end": "2026-03-02T23:00:00.000Z"},
+              {"ip": "10.0.0.6", "host": "PC-SHARED", "start": "2026-03-02T00:00:00.000Z", "end": "2026-03-02T23:00:00.000Z"}]
+    r, at = IdentityResolver(people, leases), "2026-03-02T10:00:00.000Z"
+    assert r.resolve({"alias": "a@co.example", "ip": "10.0.0.6"}, at).person == "a"  # a clean alias wins over the address
+    assert r.resolve({"alias": "nobody@co.example", "ip": "10.0.0.5"}, at).person is None  # an alias HR does not list is not the person on the address
+    assert r.resolve({"alias": "s@co.example", "ip": "10.0.0.5"}, at).person is None  # two people hold this alias
+    assert r.resolve({"device": "PC-SHARED", "ip": "10.0.0.6"}, at).person is None  # two people use this PC, and its lease points at the PC, not a person
+    assert r.resolve({"device": "PC-UNLISTED", "ip": "10.0.0.5"}, at).person == "a"  # a PC HR does not assign says nothing, so the address still answers
+
+
+def test_the_company_domain_is_the_one_in_force_when_the_act_happened(tmp_path, org):
+    before, after = org.to_dict(), copy.deepcopy(org.to_dict())
+    after["as_of"] = "2026-03-10T00:00:00.000Z"
+    after["domains"]["company"] = "acme-new.example"
+    tl = OrgTimeline([OrgSnapshot.from_dict(before), OrgSnapshot.from_dict(after)])
+    p = tmp_path / "p.log"
+    p.write_text("\n".join(squid(t, "https://portal.acme-new.example/x") for t in ("2026-03-05T14:00:00Z", "2026-03-12T14:00:00Z")) + "\n")
+    u = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": t, "tmType": "Mail", "tmFrom": "dana.reyes@acme.example", "tmTo": "boss@acme-new.example", "tmSubject": "s"}
+                                    for t in ("2026-03-05T15:00:00Z", "2026-03-12T15:00:00Z")])
+    res = ingest(all_feeds(), [("proxy.access", p), ("uam.json", u)], IdentityResolver.from_org(tl), tl)
+    got = {(e["action"], e["ts"][:10]): e["result"]["dest"]["external"] for e in res.events}
+    assert got == {("web.open_page", "2026-03-05"): True, ("web.open_page", "2026-03-12"): False,
+                   ("mail.send", "2026-03-05"): True, ("mail.send", "2026-03-12"): False}
+
+
+def test_input_order_and_file_length_change_neither_references_nor_lateness(org, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    (a / "access.log").write_text("\n".join(squid(t, f"https://a.example/{i}") for i, t in enumerate(("2026-03-02T10:00:00Z", "2026-03-02T10:05:00Z"))) + "\n")
+    # b's rows 1 and 2 share a name and row number with a's; its row 3 does not. Row 1 is the newest, so rows 2 and 3 are each two hours behind it.
+    (b / "access.log").write_text("\n".join(squid(t, f"https://b.example/{i}") for i, t in enumerate(("2026-03-02T12:00:00Z", "2026-03-02T10:00:00Z", "2026-03-02T10:01:00Z"))) + "\n")
+    one = run([("proxy.access", a / "access.log"), ("proxy.access", b / "access.log")], org)
+    two = run([("proxy.access", b / "access.log"), ("proxy.access", a / "access.log")], org)
+    ref = lambda r: {e["payload"]["url"]: (e["source"]["raw_ref"], e["event_id"]) for e in r.all_events()}
+    assert ref(one) == ref(two) and len({v[1] for v in ref(one).values()}) == 5
+    assert one.report["feeds"]["proxy.access"]["late"] == two.report["feeds"]["proxy.access"]["late"] == 2
+    assert sorted(e["payload"]["url"] for e in one.late) == ["https://b.example/1", "https://b.example/2"]
+
+
+def _upload_rows(tmp_path, who_proxy, dlp_user):
+    """The same upload seen three ways: the proxy's POST to the sink, the monitor's upload of the file, and DLP's block (which names the sink and the file)."""
+    proxy = tmp_path / "p.log"
+    proxy.write_text(squid("2026-03-02T15:00:20Z", "https://file-drop.example/up", user="-", ip=who_proxy, method="POST") + "\n")
+    uam = write(tmp_path, "u.jsonl", [{"wTime": "2026-03-02T15:00:19Z", "tmAgent": "sokafor@PC-ENG-07", "tmComputer": "PC-ENG-07", "tmAgentIp": "10.10.7.40", "tmType": "File",
+                                       "tmOperation": "Upload", "tmFileName": "D:\\Shares\\Engineering\\bom.xlsx"}])
+    dlp = write(tmp_path, "d.jsonl", [{"time": "2026-03-02T15:00:21Z", "user": dlp_user, "device": "PC-ENG-07", "channel": "web", "action": "blocked", "policy": "p",
+                                       "file_path": "bom.xlsx", "label": "Confidential", "destination": "file-drop.example"}])
+    return [("proxy.access", proxy), ("uam.json", uam), ("dlp.events", dlp)]
+
+
+def test_a_dlp_row_that_names_no_one_does_not_join_two_peoples_uploads(org, tmp_path):
+    res = run(_upload_rows(tmp_path, "10.10.5.21", "ACME\\ghost"), org)  # the proxy request came from Dana's PC; the file upload was Sam's
+    assert sorted(len(e["source"].get("sources", [1])) for e in res.all_events()) == [1, 1, 1]
+    assert len(res.unresolved) == 1 and res.unresolved[0]["source"]["feed"] == "dlp.events"
+
+
+def test_the_same_dlp_row_does_join_the_proxy_request_and_the_upload_when_both_are_one_persons(org, tmp_path):
+    res = run(_upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost"), org)
+    (up,) = res.events
+    assert sorted(s["feed"] for s in up["source"]["sources"]) == ["dlp.events", "proxy.access", "uam.json"] and up["employee_id"] == "e_eng1"
+    assert not res.unresolved
+
+
+def test_a_dlp_mail_row_with_no_recipients_joins_only_the_message_it_names(org, tmp_path):
+    head = "Received,SenderAddress,RecipientAddress,Subject,Status,ToIP,FromIP,Size,MessageId,MessageTraceId\n"
+    trace = tmp_path / "t.csv"
+    trace.write_text(head + "2026-03-02T14:20:05Z,dana.reyes@acme.example,x@rival.example,plans,Delivered,,10.10.5.21,100,<1@acme.example>,t1\n"
+                     "2026-03-02T14:20:09Z,dana.reyes@acme.example,y@acme.example,plans,Delivered,,10.10.5.21,100,<2@acme.example>,t2\n")
+    dlp = write(tmp_path, "d.jsonl", [{"time": "2026-03-02T14:20:04Z", "user": "ACME\\dreyes", "device": "PC-FIN-01", "channel": "email", "action": "allowed", "policy": "p",
+                                       "sender": "dana.reyes@acme.example", "subject": "plans", "file_path": "a.xlsx", "label": "Confidential", "destination": "rival.example"}])
+    res = run([("mail.trace", trace), ("dlp.events", dlp)], org)
+    by_to = {tuple(e["payload"]["to"]): [s["feed"] for s in e["source"].get("sources", [{"feed": e["source"]["feed"]}])] for e in res.events}
+    assert by_to == {("x@rival.example",): ["dlp.events", "mail.trace"], ("y@acme.example",): ["mail.trace"]}
+
+
+def test_a_command_ten_minutes_after_the_monitor_saw_it_is_not_that_act(org, tmp_path):
+    cmd = r'"C:\Windows\System32\cmd.exe" /c whoami'
+    uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:00:00Z", "tmType": "Console", "tmCommand": cmd}])
+    sysmon = write(tmp_path, "s.jsonl", [{"EventID": 1, "Channel": "Microsoft-Windows-Sysmon/Operational", "Hostname": "PC-FIN-01.acme.local", "UtcTime": "2026-03-02 14:10:01.000",
+                                          "User": r"ACME\dreyes", "Image": r"C:\Windows\System32\cmd.exe", "CommandLine": cmd, "ProcessGuid": "{1}"}])
+    events = run([("uam.json", uam), ("win.sysmon", sysmon)], org).events
+    assert len(events) == 2 and all("sources" not in e["source"] for e in events)
+
+
+@pytest.mark.parametrize("make, args, message", [
+    ("xml", "win.sysmon={f}", "bad.xml"),
+    ("csv", "mail.trace={f}", "bad.csv:"),
+    ("list", "uam.json={f}", "bad.jsonl:2: expected a JSON object"),
+    ("hr", "uam.json={uam}", "hr.csv: no column named unit"),
+])
+def test_the_ingest_command_reports_each_kind_of_bad_file_with_its_name_and_exits_2(tmp_path, capsys, make, args, message):
+    org_dir = tmp_path / "org"
+    shutil.copytree(F / "org", org_dir)
+    f = tmp_path / ("bad.xml" if make == "xml" else "bad.csv" if make == "csv" else "bad.jsonl")
+    if make == "xml":
+        f.write_text("<Event><System></Event>")
+    elif make == "csv":
+        f.write_text("Received,SenderAddress\n" + "x" * 200_000 + ",b\n")
+    elif make == "list":
+        f.write_text('{"wTime": "2026-03-02T14:00:00Z", "tmType": "Web", "tmUrl": "http://a"}\n[1, 2]\n')
+    else:
+        hr = org_dir / "hr.csv"
+        hr.write_text(hr.read_text().replace(",unit,", ",ou,", 1))
+    assert cli.main(["ingest", "--org-dir", str(org_dir), "--input", args.format(f=f, uam=F / "uam.jsonl")]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and message in err and "Traceback" not in err
+
+
+def test_a_long_day_of_bridged_uploads_is_one_event_each(org, tmp_path):
+    n, start = 200, epoch("2026-03-02T08:00:00Z")
+    stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start + at))
+    proxy = tmp_path / "p.log"
+    proxy.write_text("\n".join(f"{start + i * 100 + 1}.000 5 10.10.7.40 TCP_MISS/200 9 POST https://sink{i}.example/up - HIER_DIRECT/1.2.3.4 text/html" for i in range(n)) + "\n")
+    uam = write(tmp_path, "u.jsonl", [{"wTime": stamp(i * 100), "tmAgent": "sokafor@PC-ENG-07", "tmComputer": "PC-ENG-07", "tmAgentIp": "10.10.7.40", "tmType": "File",
+                                       "tmOperation": "Upload", "tmFileName": f"D:\\Shares\\f{i}.xlsx"} for i in range(n)])
+    dlp = write(tmp_path, "d.jsonl", [{"time": stamp(i * 100 + 2), "user": "ACME\\ghost", "device": "PC-ENG-07", "channel": "web", "action": "allowed", "policy": "p",
+                                       "file_path": f"f{i}.xlsx", "destination": f"sink{i}.example"} for i in range(n)])
+    res = run([("proxy.access", proxy), ("uam.json", uam), ("dlp.events", dlp)], org)
+    assert len(res.events) == n and not res.unresolved and {len(e["source"]["sources"]) for e in res.events} == {3}
+    assert {e["result"]["dest"]["domain"] for e in res.events} == {f"sink{i}.example" for i in range(n)}
+
+
+def test_a_dlp_mail_row_to_one_company_is_not_the_mail_the_monitor_saw_go_to_another(org, tmp_path):
+    uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:20:03Z", "tmType": "Email", "tmFrom": "dana.reyes@acme.example", "tmTo": "z@other.example", "tmSubject": "plans"}])
+    dlp = write(tmp_path, "d.jsonl", [{"time": "2026-03-02T14:20:04Z", "user": "ACME\\dreyes", "device": "PC-FIN-01", "channel": "email", "action": "allowed", "policy": "p",
+                                       "sender": "dana.reyes@acme.example", "subject": "plans", "file_path": "a.xlsx", "destination": "rival.example"}])
+    res = run([("uam.json", uam), ("dlp.events", dlp)], org)
+    assert len(res.events) == 2 and all("sources" not in e["source"] for e in res.events)
+
+
+class _Tiny:
+    """A feed that reads whatever records it is given: for what ingest does with a feed's own output, not any product's format."""
+    name, version, coverage = "tiny.feed", "1", {}
+
+    def __init__(self, records):
+        self.records = records
+
+    def read(self, path):
+        yield from self.records
+
+    def to_events(self, rec, ctx):
+        return [Draft(ts=rec.data.get("ts", "2026-03-05T14:00:00.000Z"), action="web.open_page", category="web", service="web", summary="x", hints={"account": "dreyes"},
+                      result={"dest": {"domain": "portal.acme-new.example"}})]
+
+
+def _tiny(tmp_path, feed):
+    f = tmp_path / "x.txt"
+    f.write_text("x")
+    feed.coverage = {k: "none" for k in COVERAGE_FIELDS}
+    return feed, f
+
+
+def test_a_destination_a_feed_leaves_unclassified_is_judged_by_the_domain_of_its_day(org, tmp_path):
+    before, after = org.to_dict(), copy.deepcopy(org.to_dict())
+    after["as_of"] = "2026-03-10T00:00:00.000Z"
+    after["domains"]["company"] = "acme-new.example"
+    tl = OrgTimeline([OrgSnapshot.from_dict(before), OrgSnapshot.from_dict(after)])
+    feed, f = _tiny(tmp_path, _Tiny([RawRecord("x:1", {}), RawRecord("x:2", {"ts": "2026-03-12T14:00:00.000Z"})]))
+    res = ingest({"tiny.feed": feed}, [("tiny.feed", f)], IdentityResolver.from_org(tl), tl)
+    assert [e["result"]["dest"]["external"] for e in res.events] == [True, False]
+
+
+def test_two_different_records_under_one_reference_are_refused_rather_than_given_one_id(org, tmp_path):
+    feed, f = _tiny(tmp_path, _Tiny([RawRecord("x:1", {"n": 1}), RawRecord("x:1", {"n": 2})]))
+    with pytest.raises(FeedError, match="x:1"):
+        ingest({"tiny.feed": feed}, [("tiny.feed", f)], IdentityResolver.from_org(org), org)

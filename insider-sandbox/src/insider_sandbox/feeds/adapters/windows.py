@@ -10,14 +10,13 @@ the input's zone (`FeedInput.tz`). OTRF's host-collected records label local tim
 """
 from __future__ import annotations
 
-import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Iterator
 
 from ...util import sha256_hex
-from ..core import Draft, MapContext, RawRecord, short_hash
+from ..core import Draft, MapContext, RawRecord, json_object, short_hash
 
 _NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
 _SYSMON, _PS, _SEC, _PRINT = ("microsoft-windows-sysmon/operational", "microsoft-windows-powershell/operational", "security",
@@ -50,7 +49,7 @@ def read_events(path) -> Iterator[tuple[str, dict]]:
         return
     for n, line in enumerate(text.splitlines(), 1):
         if line.strip():
-            yield f"{p.name}:{n}", json.loads(line)
+            yield f"{p.name}:{n}", json_object(line, f"{p.name}:{n}")
 
 
 def _channel(rec: dict) -> str:
@@ -216,7 +215,8 @@ class PowerShellFeed(_WinFeed):
         text = "".join(r.get("ScriptBlockText") or "" for _, r in ordered)
         seen = blk["seen"]
         ref = seen[0] if len(seen) == 1 else seen[0] + "+" + "+".join(x.rsplit(":", 1)[-1] for x in seen[1:])
-        complete = [n for n in blk["by_number"]] == list(range(1, total + 1)) and not blk["conflict"]
+        nums = sorted(blk["by_number"])  # distinct part numbers: exactly 1..total when there are `total` of them from 1 to total, however large a total a record claims
+        complete = len(nums) == total and nums[0] == 1 and nums[-1] == total and not blk["conflict"]
         return RawRecord(ref, {**first, "ScriptBlockText": text, "_parts": len(ordered), "_total": total, "_complete": complete})
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:

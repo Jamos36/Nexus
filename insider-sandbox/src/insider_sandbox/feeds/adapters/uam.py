@@ -9,13 +9,12 @@ CEF: `CEF:0|vendor|product|version|signature|name|severity|key=value key=value .
 """
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Iterator
 
 from ...util import sha256_hex
-from ..core import Draft, MapContext, RawRecord, epoch_ms, external
+from ..core import Draft, MapContext, RawRecord, epoch_ms, json_object
 from .windows import _hk, _norm_cmd
 
 FIELDS = {"agent": "tmAgent", "computer": "tmComputer", "ip": "tmAgentIp", "time": "wTime", "type": "tmType", "from": "tmFrom", "to": "tmTo", "cc": "tmCC",
@@ -87,8 +86,7 @@ class _Uam:
         if "mail" in kind:
             return [self._email(base, r, g, ctx)]
         if re.search(r"\b(?:im|chat|instant)", kind):
-            return [Draft(**base, service="chat", category="chat", action="chat.post", summary=f"message to {g('to') or 'a chat'}",
-                          payload={"text": g("text"), "to": _split_addrs(g("to")), "app": g("app")})]
+            return [self._chat(base, g, ctx)]
         if "search" in kind:
             return [Draft(**base, service="web", category="web", action="web.search", summary=f"searched for {g('phrase')}",
                           payload={"query": g("phrase"), "app": g("app")})]
@@ -140,9 +138,9 @@ class _Uam:
     def _email(base, r, g, ctx) -> Draft:
         to, cc, bcc = _split_addrs(g("to")), _split_addrs(g("cc")), _split_addrs(g("bcc"))
         sender = (g("from") or "").strip()
-        ext = [a for a in [*to, *cc, *bcc] if external(a.rsplit("@", 1)[-1], ctx.company_domain)]
+        ext = [a for a in [*to, *cc, *bcc] if ctx.is_out(a.rsplit("@", 1)[-1], base["ts"])]
         atts = [{"name": a} for a in _split_addrs(g("attachments"))]
-        dom = ext[0].rsplit("@", 1)[-1].lower() if ext else (ctx.company_domain or None)
+        dom = ext[0].rsplit("@", 1)[-1].lower() if ext else (ctx.company_at(base["ts"]) or None)
         subject = g("subject")
         base = {**base, "hints": {**base["hints"], "alias": sender or None}}
         return Draft(**base, service="mail", category="email", action="mail.send", summary=f"mail to {', '.join(to)[:60]}",
@@ -152,13 +150,24 @@ class _Uam:
                               "client": r.get("tmClient")})
 
     @staticmethod
+    def _chat(base, g, ctx) -> Draft:
+        to = _split_addrs(g("to"))
+        # The detectors read a chat's reach from `members`, where only an outside person appears as an address (the others are employee ids), and from
+        # `result.dest`; `to` alone leaves an outside recipient invisible to them. The inside recipients stay in `to`.
+        members = [a for a in to if "@" in a and ctx.is_out(a.rsplit("@", 1)[-1], base["ts"])]
+        dom = members[0].rsplit("@", 1)[-1].lower() if members else None
+        return Draft(**base, service="chat", category="chat", action="chat.post", summary=f"message to {g('to') or 'a chat'}",
+                     result={"dest": {"domain": dom, "external": True}} if dom else {},
+                     payload={"text": g("text"), "to": to, "members": members, "from": base["account"], "app": g("app")})
+
+    @staticmethod
     def _web(base, g, ctx) -> Draft:
         url = g("url") or ""
         m = re.match(r"^[a-z]+://([^/:?#]+)", url, re.I)
         dom = m.group(1).lower() if m else None
         return Draft(**base, service="web", category="web", action="web.open_page", summary=f"opened {url[:80]}",
                      data_component="Network Traffic: Network Connection Creation",
-                     result={"dest": {"domain": dom, "external": external(dom, ctx.company_domain)}} if dom else {},
+                     result={"dest": {"domain": dom, "external": ctx.is_out(dom, base["ts"])}} if dom else {},
                      payload={"url": url, "domain": dom, "page_title": g("title")})
 
     @staticmethod
@@ -166,16 +175,17 @@ class _Uam:
         op, via, name = (g("operation") or "").lower(), (g("via") or "").lower(), g("file")
         size = _int(g("size"))
         host = base["workstation_id"]
+        category = "file"
         if "upload" in op:
             action, service, key = "web.upload", "web", f"upload|{_hk(host)}|{(name or '').replace('/', chr(92)).rsplit(chr(92), 1)[-1].lower()}"
         elif "usb" in via or "removable" in via or "flash" in via:
             action, service, key = "usb.copy", "web", f"usbcopy|{_hk(host)}|{(name or '').lower()}"
         else:
-            action = {"read": "files.read", "open": "files.read", "delete": "files.delete", "copy": "files.copy"}.get(op, "files.write")
+            action, service, category = {"read": "files.read", "open": "files.read", "delete": "files.delete", "copy": "files.copy"}.get(op, "files.write"), "files", "file"
             if "download" in op:
-                action, service = "web.download", "web"
-            service, key = "files", None
-        return Draft(**base, service=service, category="file", action=action, summary=f"{op or 'accessed'} {name}", merge_key=key,
+                action, service, category = "web.download", "web", "web"  # a download is the web's act whatever the file's own category
+            key = None
+        return Draft(**base, service=service, category=category, action=action, summary=f"{op or 'accessed'} {name}", merge_key=key,
                      data_component="File: File Access", object={"id": name, "type": "file"} if name else {},
                      result={"bytes": size} if size is not None else {}, payload={"path": name, "operation": op, "via": via or None})
 
@@ -187,7 +197,7 @@ class UamJsonFeed(_Uam):
         p = Path(path)
         for n, line in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1):
             if line.strip():
-                yield RawRecord(f"{p.name}:{n}", json.loads(line))
+                yield RawRecord(f"{p.name}:{n}", json_object(line, f"{p.name}:{n}"))
 
 
 class UamCefFeed(_Uam):

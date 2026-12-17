@@ -10,11 +10,10 @@ Columns (a header row, dates `MM/DD/YYYY HH:MM:SS` in the company's local time, 
 """
 from __future__ import annotations
 
-import csv
 from pathlib import Path
 from typing import Iterator
 
-from ..core import Draft, MapContext, RawRecord, external
+from ..core import Draft, MapContext, RawRecord, csv_rows
 from .network import _host
 
 KINDS = ("logon", "device", "email", "file", "http")
@@ -37,9 +36,8 @@ class CertFeed:
             kind = f.stem.lower()
             if kind not in KINDS:
                 raise ValueError(f"{f.name}: CERT r4.2 files are logon, device, email, file and http")
-            with open(f, newline="", encoding="utf-8-sig") as fh:
-                for n, row in enumerate(csv.DictReader(fh), 2):
-                    yield RawRecord(f"{f.name}:{n}", {"_kind": kind, **row})
+            for n, row in csv_rows(f):
+                yield RawRecord(f"{f.name}:{n}", {"_kind": kind, **row})
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r, kind = rec.data, rec.data["_kind"]
@@ -55,7 +53,7 @@ class CertFeed:
                           payload={"file_tree": r.get("file_tree")})]
         if kind == "email":
             to, cc, bcc = ([a.strip() for a in (r.get(k) or "").split(";") if a.strip()] for k in ("to", "cc", "bcc"))
-            ext = [a for a in [*to, *cc, *bcc] if external(a.rsplit("@", 1)[-1], ctx.company_domain)]
+            ext = [a for a in [*to, *cc, *bcc] if ctx.is_out(a.rsplit("@", 1)[-1], base["ts"])]
             dom = (ext[0] if ext else (to or [r["from"]])[0]).rsplit("@", 1)[-1].lower()
             sender = r["from"].strip()
             base["hints"] = {**base["hints"], "alias": sender}
@@ -68,4 +66,4 @@ class CertFeed:
                           object={"id": r["filename"], "type": "file"}, payload={"path": r["filename"]})]
         host = _host(r["url"])
         return [Draft(**base, action="web.open_page", category="web", service="web", summary=f"opened {r['url'][:80]}",
-                      result={"dest": {"domain": host, "external": external(host, ctx.company_domain)}} if host else {}, payload={"url": r["url"], "domain": host})]
+                      result={"dest": {"domain": host, "external": ctx.is_out(host, base["ts"])}} if host else {}, payload={"url": r["url"], "domain": host})]

@@ -69,7 +69,7 @@ def run(org_dir: str, inputs: list[str], as_of: str = DEFAULT_AS_OF, lateness_mi
             print(f"error: unknown feed {', '.join(unknown)}; feeds are {', '.join(sorted(feeds))}", file=sys.stderr)
             return 2
         org = load_dir(org_dir, as_of)
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, KeyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:

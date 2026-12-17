@@ -4,7 +4,7 @@ Routes, strongest first: account (a bare name, DOMAIN-qualified, or a UPN), badg
 IP address at a time (a DHCP lease). A name the directory does not know resolves to no person; that event goes to ingest's unresolved lane.
 Machine accounts (trailing $) and the system accounts never resolve: they are not people, and the workstation they ran on does not name one.
 A route resolves only when it names exactly one person in the HR snapshot in force at the event's time; a name the directory lists twice, a shared PC or
-overlapping leases leave the event unresolved. An account named in the record but unknown to HR never falls back to the PC or the IP address.
+overlapping leases leave the event unresolved. A badge, account or mail alias the record names but HR does not list once, and a PC two people use, never fall back to a weaker route: the PC or the IP address.
 """
 from __future__ import annotations
 
@@ -95,17 +95,23 @@ class IdentityResolver:
                 return SYSTEM
             who = _one(ix.account.get(_bare(raw)))
             return Resolution(who, CONFIDENCE["account"], "account") if who else NONE
-        if (b := str(hints.get("badge") or "").strip().lower()) and (who := _one(ix.badge.get(b))):
-            return Resolution(who, CONFIDENCE["badge"], "badge")
+        if b := str(hints.get("badge") or "").strip().lower():  # a name the record gives decides: unknown or shared, it never hands the event to a weaker route
+            who = _one(ix.badge.get(b))
+            return Resolution(who, CONFIDENCE["badge"], "badge") if who else NONE
         if (uh := hints.get("user_host")) and (user := uh.partition("@")[0].strip()) not in ("", "-"):
             if not _bare(user):
                 return SYSTEM
             who = _one(ix.account.get(_bare(user)))
             return Resolution(who, CONFIDENCE["user@host"], "user@host") if who else NONE
-        if (al := (hints.get("alias") or "").strip().lower()) and (who := _one(ix.alias.get(al))):
-            return Resolution(who, CONFIDENCE["alias"], "alias")
-        if (d := _host(hints.get("device"))) and (who := _one(ix.device.get(d))):
-            return Resolution(who, CONFIDENCE["device"], "device")
+        if al := (hints.get("alias") or "").strip().lower():
+            who = _one(ix.alias.get(al))
+            return Resolution(who, CONFIDENCE["alias"], "alias") if who else NONE
+        if d := _host(hints.get("device")):
+            owners = ix.device.get(d)
+            if owners and len(owners) > 1:  # a shared workstation names nobody, and the IP lease on it would name whoever last held the address
+                return NONE
+            if owners:
+                return Resolution(next(iter(owners)), CONFIDENCE["device"], "device")
         if (ip := hints.get("ip")) and ts:
             owners = {_one(ix.device.get(_host(l["host"]))) for l in ix.leases if l["ip"] == ip and l["start"] <= ts <= l["end"]}
             if len(owners) == 1 and (who := next(iter(owners))):

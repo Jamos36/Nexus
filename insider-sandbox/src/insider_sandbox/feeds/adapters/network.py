@@ -10,14 +10,12 @@ PACS: time, card_number, cardholder, reader, door, direction, result (granted, d
 """
 from __future__ import annotations
 
-import csv
-import json
 import re
 from pathlib import Path
 from typing import Iterator
 
 from .windows import _hk
-from ..core import Draft, MapContext, RawRecord, epoch_ms, external
+from ..core import Draft, MapContext, RawRecord, csv_rows, epoch_ms, json_object
 
 _SEARCH = re.compile(r"[?&](?:q|query|search|p)=([^&\s]+)", re.I)
 _DOWNLOAD = re.compile(r"\.(?:zip|7z|rar|exe|msi|pdf|docx?|xlsx?|pptx?|csv|iso)(?:\?|$)", re.I)
@@ -59,14 +57,17 @@ class ProxyFeed:
                   else "web.download" if _DOWNLOAD.search(r["url"]) else "web.open_page")
         sends = method in ("POST", "PUT", "PATCH")
         ok = status.isdigit() and int(status) < 400
-        result = {"gate": "block" if denied else "allow", "dest": {"domain": host, "external": external(host, ctx.company_domain)}}
+        ts = epoch_ms(r["time"])
+        result = {"gate": "block" if denied else "allow", "dest": {"domain": host, "external": ctx.is_out(host, ts)}}
         if not ok:
             result.update(outcome="error", error=f"http_{status}" if status.isdigit() and status != "000" else code)
-        return [Draft(ts=epoch_ms(r["time"]), action=action, category="web", service="web", ip=r["client"],
+        # The search words are the content a monitoring switch hides, so the URL that carries them is kept only without its query string.
+        url = r["url"].split("?", 1)[0] if action == "web.search" else r["url"]
+        return [Draft(ts=ts, action=action, category="web", service="web", ip=r["client"],
                       account=user.rsplit("\\", 1)[-1].lower() if user else None, hints={"account": user, "ip": r["client"]},
-                      summary=f"{r['method']} {r['url'][:80]}", data_component="Network Traffic: Network Connection Creation",
+                      summary=f"{r['method']} {url[:80]}", data_component="Network Traffic: Network Connection Creation",
                       result=result, merge_key=f"xfer|{host}" if sends else None,
-                      payload={"url": r["url"], "domain": host, "method": r["method"], "status": status, "cache_code": code,
+                      payload={"url": url, "domain": host, "method": r["method"], "status": status, "cache_code": code,
                                "response_bytes": int(r["bytes"]), **({"query": search.group(1)} if action == "web.search" else {})})]
 
 
@@ -88,7 +89,7 @@ class DlpFeed:
         p = Path(path)
         for n, line in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1):
             if line.strip():
-                yield RawRecord(f"{p.name}:{n}", json.loads(line))
+                yield RawRecord(f"{p.name}:{n}", json_object(line, f"{p.name}:{n}"))
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r = rec.data
@@ -113,7 +114,7 @@ class DlpFeed:
                       data_component="File: File Access", merge_key=key, alt_keys=alt,
                       object={"id": path, "type": "file", "content_hash": r.get("file_hash"), "sensitivity": _LABELS.get(label), "tags": tags},
                       result={"gate": _GATES[r["action"]], **({"bytes": int(r["size"])} if r.get("size") is not None else {}),
-                              **({"dest": {"domain": dest, "external": external(dest, ctx.company_domain)}} if dest else {})},
+                              **({"dest": {"domain": dest, "external": ctx.is_out(dest, ts)}} if dest else {})},
                       payload={"policy": r.get("policy"), "channel": r["channel"], "path": path, "label": r.get("label"), "dlp_action": r["action"]})]
 
 
@@ -126,9 +127,8 @@ class PacsFeed:
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
-        with open(p, newline="", encoding="utf-8-sig") as fh:
-            for n, row in enumerate(csv.DictReader(fh), 2):
-                yield RawRecord(f"{p.name}:{n}", {k.strip(): (v or "").strip() for k, v in row.items() if k})
+        for n, row in csv_rows(p):
+            yield RawRecord(f"{p.name}:{n}", {k.strip(): (v or "").strip() for k, v in row.items() if k})
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r = rec.data
