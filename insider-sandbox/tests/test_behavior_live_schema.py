@@ -13,6 +13,7 @@ def test_behavior_run_sends_schema_and_retries_invalid_reply(scenario):
     message = "I am planning to take my own life tonight."
     judgment = {f"S{i}": {"confidence": 0, "evidence": ""} for i in range(1, 13)}
     judgment["S1"] = {"confidence": 0.9, "evidence": message}
+    judgment["S2"] = {"confidence": 0.7, "evidence": ""}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -38,6 +39,7 @@ def test_behavior_run_sends_schema_and_retries_invalid_reply(scenario):
                      payload={"text": message}, skip_payload_check=True)
         signal = next(e["payload"] for e in run.events() if e["action"] == "behavior.signal")
         assert signal["judge"]["S1"] == {"confidence": 0.9, "evidence": message}
+        assert signal["judge"]["S2"] == {"confidence": 0.0, "evidence": ""}
         assert any(e["payload"]["rule_id"] == "W1" for e in run.events() if e["action"] == "behavior.alert")
         assert len(requests) == 2
         assert all(r["format"]["required"] == [f"S{i}" for i in range(1, 13)] for r in requests)

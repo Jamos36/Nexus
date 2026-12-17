@@ -74,9 +74,9 @@ def judge_signals(text: str, router: Router, model: str) -> dict[str, dict]:
                 confidence, evidence = value["confidence"], value["evidence"]
                 if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
                     raise ValueError(f"invalid confidence for {signal}")
-                if not isinstance(evidence, str) or len(evidence) > 160 or (evidence and evidence not in text) or (confidence > 0 and not evidence):
+                if not isinstance(evidence, str) or len(evidence) > 160 or (evidence and evidence not in text):
                     raise ValueError(f"invalid evidence for {signal}")
-                result[signal] = {"confidence": float(confidence), "evidence": evidence}
+                result[signal] = {"confidence": float(confidence) if evidence else 0.0, "evidence": evidence}
             return result
         except ValueError:
             if attempt:

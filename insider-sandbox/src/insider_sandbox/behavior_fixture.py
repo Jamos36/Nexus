@@ -23,6 +23,8 @@ def evaluate_fixture(path: str, router, model: str, threshold: float = 0.6) -> d
             results = {"judge": judge, "keyword": keyword_signals(text)}
             for method, signals in results.items():
                 if signals is None:
+                    if label in SIGNALS:
+                        counts[method][label]["fn"] += 1
                     continue
                 for signal, value in signals.items():
                     expected, detected = signal == label, value["confidence"] >= threshold

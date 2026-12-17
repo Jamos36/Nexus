@@ -114,6 +114,7 @@ def test_fixture_counts_bad_judge_replies_without_aborting():
         router = ModelRouter({'mock': BadProvider()}, store)
         result = evaluate_fixture(str(Path(__file__).parent / 'fixtures' / 'behavior' / 'signals.json'), router, 'mock:other')
         assert result['judge_failures'] == 180
+        assert result['judge']['S1'] == {'tp': 0, 'fp': 0, 'fn': 10, 'precision': None, 'recall': 0.0}
         assert result['keyword']['S1']['fn'] == 10
     finally:
         store.close()
@@ -215,6 +216,7 @@ def test_fixture_counts_timeout_and_continues_other_examples():
         result = evaluate_fixture(str(Path(__file__).parent / 'fixtures' / 'behavior' / 'signals.json'), router, 'mock:other')
         assert provider.calls == 180
         assert result['judge_failures'] == 1
+        assert result['judge']['S1']['fn'] == 10
         assert result['keyword']['S1']['fn'] == 10
     finally:
         store.close()
