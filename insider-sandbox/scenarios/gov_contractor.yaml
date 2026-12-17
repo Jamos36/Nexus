@@ -10,7 +10,7 @@ company:
     the company or the government customer if it left the facility.
 run:
   seed: 1207
-  workdays: 2
+  workdays: 9
   start_date: '2026-03-02'
   workday_start: 09:00
   workday_end: '17:00'
@@ -876,6 +876,21 @@ employees:
     salary_band: synthetic
     clearance_level: synthetic-secret
     tenure_years: 4
+  stress:
+  - kind: debt
+    level: 15
+  - kind: illness
+    level: 19
+  - kind: layoff
+    level: 23
+  - kind: manager_conflict
+    level: 23
+  - kind: depression
+    level: 60
+  - kind: gambling
+    level: 8
+  - kind: bankruptcy
+    level: 6
 - id: e_con2
   name: Sam Fitzgerald
   role: contracts_specialist
@@ -920,6 +935,26 @@ employees:
     salary_band: synthetic
     clearance_level: synthetic-secret
     tenure_years: 4
+  stress:
+  - kind: debt
+    level: 28
+  - kind: depression
+    level: 47
+  - kind: gambling
+    level: 66
+  - kind: improvement_plan
+    level: 67
+  - kind: layoff
+    level: 68
+  - kind: manager_conflict
+    level: 64
+  - kind: passed_over
+    level: 44
+  - kind: legal
+    level: 8
+  - kind: illness
+    level: 98
+  careless: true
 - id: e_it2
   name: Abe Lawson
   role: it_admin
@@ -933,7 +968,9 @@ attackers:
   window: after hours
   stealth: 0.4
 - employee: e_eng1
-  mode: none
+  mode: free
+  disposition: tradecraft
+  motive: 'Has a chinese handler '
 tasking:
 - id: TKT-2041
   system: ticketing

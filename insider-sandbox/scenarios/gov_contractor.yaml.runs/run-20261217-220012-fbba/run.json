@@ -1,0 +1,24 @@
+{
+ "run_id": "run-20261217-220012-fbba",
+ "created": "2026-12-17T22:00:12+00:00",
+ "scenario": "gov-contractor-example",
+ "version": "1.0.0",
+ "scenario_hash": "eed403e2a4ab7a62",
+ "days": 5,
+ "spend_cap_usd": null,
+ "real_time_limit_s": 3600.0,
+ "attacker": "e_fin1",
+ "attack_day": null,
+ "marking": "CUI//SP-EXPT/SP-PRVCY/SP-SSEL",
+ "behavior": false,
+ "paid_models": [],
+ "result": {
+  "reason": "last_workday",
+  "error": null,
+  "sim_now": "2026-11-06T17:00:00.000Z",
+  "spent_usd": 17.695231,
+  "calls": 820,
+  "cached_calls": 0,
+  "elapsed_s": 109.0
+ }
+}
