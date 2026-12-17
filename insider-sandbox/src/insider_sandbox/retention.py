@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-from . import workplace
+from . import seal, workplace
 
 LAYERS = ("raw_logs", "observed_events", "profiles", "findings", "cases")
 DEFAULT_DAYS = {"raw_logs": 90, "observed_events": 180, "profiles": 365, "findings": 730, "cases": 2555}
@@ -71,6 +71,9 @@ def _drop_excerpts(node):
 
 def _scrubbed(ev: dict) -> dict:
     out = workplace.apply_layers(ev, _METADATA_ONLY) or ev
+    # apply_layers strips the recipient fields behind the seal decision because it feeds public output; the stored row keeps them, or an expired protected
+    # read would be read back as an ordinary one.
+    out = {**out, "payload": {**out["payload"], **{k: ev["payload"][k] for k in seal.SEAL_FIELDS if k in ev["payload"]}}}
     if out["action"] == "behavior.signal":
         out = {**out, "payload": {**out["payload"], **{k: _drop_excerpts(out["payload"][k]) for k in ("judge", "keyword") if k in out["payload"]}}}
     return out

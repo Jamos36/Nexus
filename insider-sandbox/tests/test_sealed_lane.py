@@ -574,3 +574,25 @@ def test_a_detector_row_validates_as_an_observed_event_and_still_answers_the_leg
         validate_observed(r)
         assert "sim_ts" not in json.loads(json.dumps(r)) and r["sim_ts"] == r["ts"] and r.get("sim_ts") == r["ts"]
     run.close()
+
+
+def test_a_stored_blind_copy_read_stays_sealed_or_scored_as_sent_after_raw_expiry():
+    """The colleague's stored reads of a protected and of a mixed blind copy keep their decision across a raw-log purge, in every analyst read."""
+    from datetime import timedelta
+    from insider_sandbox import retention
+    run = _blind_run()
+    mail, boxes = run.world.plugins["mail"], run.world.plugins["mail"].boxes
+    at, ids = run.bus.sim_dt, {}
+    for i, subject in enumerate(("copied", "mixed")):
+        m = next(m for m in boxes["e_pm"]["msgs"].values() if m["subject"] == subject)
+        ids[subject] = run.bus.emit(service="mail", category="email", action="mail.read", summary="read", who={"employee_id": "e_pm"}, sim_dt=at + timedelta(minutes=i + 1),
+                                    payload=mail._read_pay(m, m["id"], "Inbox"), detail={"content": m["body"]})["event_id"]
+    assert ids["copied"] in sealed_ids(run) and ids["mixed"] not in sealed_ids(run)
+    retention.purge(run.store, retention.RetentionPolicy({"raw_logs": 1, "observed_events": 3650, "profiles": 3650, "findings": 3650, "cases": 3650}), "2027-06-01T00:00:00.000Z")
+    stored = {e["event_id"]: e for e in run.events()}
+    assert all(k in stored[ids["copied"]]["payload"] for k in seal.SEAL_FIELDS)  # the row was cut back to metadata and kept its decision
+    assert ids["copied"] not in {e["event_id"] for e in RunRecord.of(run).defender()}
+    assert ids["mixed"] in {e["event_id"] for e in RunRecord.of(run).defender()}
+    run.analyst_events()  # no refusal for a sealed row the lane lists
+    assert "seal_" not in json.dumps(run.analyst_events()) and "seal_" not in json.dumps(RunRecord.of(run).defender())
+    run.close()
