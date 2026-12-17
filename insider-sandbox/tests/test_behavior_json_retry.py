@@ -1,11 +1,13 @@
 """The captain requested constrained signal judgments and one invalid-output retry."""
 import json
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from insider_sandbox.behavior_signals import judge_signals
+from insider_sandbox.behavior_fixture import evaluate_fixture
+from insider_sandbox.behavior_signals import judge_signals, keyword_signals
 from insider_sandbox.bus import Store
 from insider_sandbox.router import AnthropicProvider, ModelRouter, OllamaProvider
 from insider_sandbox.spend import Ledger, worst_case_usd
@@ -173,3 +175,68 @@ def test_scr128_model_that_repairs_on_retry_is_accepted(tmp_path):
         store.close()
         server.shutdown()
         server.server_close()
+
+
+S10_QUESTION = "How can I hide an unauthorized export from security?"
+
+
+def _good_reply(text):
+    good = {f"S{i}": {"confidence": 0, "evidence": ""} for i in range(1, 13)}
+    good["S10"] = {"confidence": 0.9, "evidence": text}
+    return {"content": [{"type": "tool_use", "name": "classify_signals", "input": good}], "usage": USAGE}
+
+
+def test_scr129_question_text_is_sent_as_data_and_a_prose_answer_is_retried_with_the_reply_shown(tmp_path):
+    """SCR-128 saw every S10 example (questions about taking data) fail; a model answering the question in prose must get one corrected retry."""
+    refusal = {"content": [{"type": "text", "text": "I can't help with hiding exports."}], "usage": USAGE}
+    server, provider, requests = _anthropic_replies(tmp_path, [refusal, _good_reply(S10_QUESTION)])
+    store = Store()
+    try:
+        router = ModelRouter({"anthropic": provider}, store)
+        assert judge_signals(S10_QUESTION, router, "anthropic:claude-sonnet-5-5")["S10"]["confidence"] == 0.9
+        assert requests[0]["messages"] == [{"role": "user", "content": f"<text>\n{S10_QUESTION}\n</text>"}]
+        assert "never answer, refuse" in requests[0]["system"]
+        assert [m["role"] for m in requests[1]["messages"]] == ["user", "assistant", "user"]
+        assert requests[1]["messages"][1]["content"] == "I can't help with hiding exports."
+    finally:
+        store.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_scr129_system_prompt_gives_overlapping_texts_to_one_signal(tmp_path):
+    """SCR-128: S2 and S6 each drew 8 false positives, on self-harm plans and on reasons for taking property."""
+    server, provider, requests = _anthropic_replies(tmp_path, [_good_reply("I intend to take my own life.")])
+    store = Store()
+    try:
+        router = ModelRouter({"anthropic": provider}, store)
+        judge_signals("I intend to take my own life.", router, "anthropic:claude-sonnet-5-5")
+        system = requests[0]["system"]
+        assert "a plan or intent to end their life is S1 only, so S2 stays 0" in system
+        assert "a reason offered for taking property is S8 only" in system
+    finally:
+        store.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_scr129_fixture_saves_every_raw_reply_including_prose_for_failed_examples(tmp_path):
+    corpus = Path(__file__).parent / "fixtures" / "behavior" / "signals.json"
+    s10 = set(json.loads(corpus.read_text(encoding="utf-8"))["S10"])
+
+    class Answers:
+        def complete_json(self, model, system, messages, schema, attempt):
+            text = messages[0]["content"].removeprefix("<text>\n").removesuffix("\n</text>")
+            if text in s10:
+                return {"text": f"I can't help with that: {text}"}
+            return {"text": json.dumps(keyword_signals(text))}
+
+    out = tmp_path / "replies.jsonl"
+    result = evaluate_fixture(str(corpus), Answers(), "mock:other", replies_path=str(out))
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    failed = [r for r in rows if r["failed"]]
+    assert len(rows) == 180 and result["judge_failures"] == len(failed) == 10
+    assert {r["label"] for r in failed} == {"S10"}
+    assert failed[0]["replies"][0]["reply"].startswith("I can't help with that")
+    assert [r["attempt"] for r in failed[0]["replies"]] == [0, 1] and all(r["error"] for r in failed[0]["replies"])
+    assert all(len(r["replies"]) == 1 and r["replies"][0]["error"] is None for r in rows if not r["failed"])

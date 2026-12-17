@@ -33,7 +33,7 @@ def main(argv=None) -> int:
     be = sub.add_parser("behavior-evaluate", help="evaluate behavior alerts against a completed run's ground truth")
     be.add_argument("run", help="run directory or run.db")
     bf = sub.add_parser("behavior-fixture", help="report per-signal precision and recall on a written fixture")
-    bf.add_argument("fixture"); bf.add_argument("--model", default="mock:other")
+    bf.add_argument("fixture"); bf.add_argument("--model", default="mock:other"); bf.add_argument("--replies", help="write each raw judge reply to this JSON-lines file")
     d = sub.add_parser("detect", help="MITRE catalogue: fetch pinned files, build the registry, run and evaluate the positive controls, or `benign` for a varied benign run and its alerts on benign deviations")
     d.add_argument("action", choices=["fetch", "registry", "eval", "benign"]); d.add_argument("--out", default="runs/registry.json"); d.add_argument("--scenario", default="scenarios/gov_contractor.yaml"); d.add_argument("--days", type=int, default=10)
     tp = sub.add_parser("template", help="run an insider template (a sale, a media leak, an unsanctioned disclosure, sabotage by script, or the protected hotline report) "
@@ -121,7 +121,7 @@ def main(argv=None) -> int:
         store = Store()
         try:
             router = ModelRouter({"mock": MockProvider(), "ollama": OllamaProvider(), "anthropic": AnthropicProvider()}, store)
-            print(json.dumps(evaluate_fixture(a.fixture, router, a.model), indent=1))
+            print(json.dumps(evaluate_fixture(a.fixture, router, a.model, replies_path=a.replies), indent=1))
         finally:
             store.close()
     elif a.cmd == "detect":

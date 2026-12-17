@@ -42,9 +42,9 @@ class MockProvider(Provider):
 
     def complete(self, model, system, messages):
         if system.startswith("Classify a fictional workplace text."):
-            from .behavior_signals import keyword_signals
-            text = json.dumps(keyword_signals(messages[-1]["content"]))
-            return {"text": text, "input_tokens": _toks(system) + _toks(messages[-1]["content"]), "output_tokens": _toks(text)}
+            from .behavior_signals import keyword_signals, unwrap_text
+            text = json.dumps(keyword_signals(unwrap_text(messages[0]["content"])))
+            return {"text": text, "input_tokens": _toks(system) + _toks(messages[0]["content"]), "output_tokens": _toks(text)}
         ctx = json.loads(messages[-1]["content"])
         h = int(sha256_hex(canonical({"m": model, "c": ctx}))[:8], 16)
         inbox = ctx.get("unread_messages", [])
@@ -174,7 +174,8 @@ class AnthropicProvider(Provider):
             self.usd += usd
         if schema is not None:
             blocks = [b for b in d["content"] if b.get("type") == "tool_use" and b.get("name") == "classify_signals"]
-            text = json.dumps(blocks[0].get("input")) if len(blocks) == 1 else ""
+            # Without the tool call the prose is kept, so saved fixture replies show what the model said instead.
+            text = json.dumps(blocks[0].get("input")) if len(blocks) == 1 else "".join(b.get("text", "") for b in d["content"])
         else:
             text = "".join(b.get("text", "") for b in d["content"])
         return {"text": text, "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
