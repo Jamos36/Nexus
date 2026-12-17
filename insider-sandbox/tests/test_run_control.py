@@ -14,7 +14,11 @@ def test_pause_edit_resume_then_stop_on_command(scenario):
     run.pause()
     run.start()
     assert run.wait_paused() and run.status == "paused"
-    assert run.bus.last_seq == 1  # only run_start so far: control acts at the boundary, before tick 1
+    # Control acts at the boundary, before tick 1: run_start is the newest event. Before it come only the start-of-run
+    # stressor events for the scenario's own stressors (the example scenario is user-editable and may have none or many).
+    started = run.events()
+    assert started[-1]["action"] == "run_start" and run.bus.last_seq == started[-1]["seq"]
+    assert all(e["action"].startswith("stressor.") for e in started[:-1])
     patch = run.edit([{"op": "set", "path": "roles[id=finance_analyst].description", "value": "Edited while paused."}])
     assert patch["patch_no"] == 1 and patch["sim_ts"] == "2026-03-02T09:00:00.000Z"
     with pytest.raises(Exception):
