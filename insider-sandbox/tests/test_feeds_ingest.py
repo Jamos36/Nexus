@@ -213,7 +213,7 @@ def test_cert_r42_csvs_ingest_for_their_own_company():
 
 def test_the_rules_find_the_leak_in_recorded_events(day, org):
     techniques = {h.technique for h in rules.scan(day.events, org)}
-    assert {"T1052.001", "T1114.003", "T1048.003", "T1567"} <= techniques  # USB copy, outside mail forward, mail to a competitor, upload to a drop site
+    assert {"T1052.001", "T1114.003", "T1048.003", "T1567.002"} <= techniques  # USB copy, outside mail forward, mail to a competitor, upload to a drop site the lists call cloud storage (the destination decides, as the proxy and DLP logs carry no sink kind)
 
 
 def test_a_group_change_takes_the_ticket_assigned_to_the_admin_that_day(day):

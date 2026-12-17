@@ -83,8 +83,9 @@ _BODY = [  # what a request carries out, first match wins: a file it uploads, a 
 
 
 def image_name(image: str | None) -> str:
-    """The file name of a process image, lower case: what tells a browser or an interpreter apart in any feed."""
-    return (image or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    """The file name of a process image, lower case, with `.exe` when the name has no extension: what tells a browser or an interpreter apart in any feed."""
+    name = (image or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    return name if "." in name or not name else name + ".exe"  # a console record names the program as typed: `powershell`
 
 
 def _program(word: str) -> str | None:

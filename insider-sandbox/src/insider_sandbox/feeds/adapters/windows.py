@@ -117,7 +117,12 @@ def _hk(host: str | None) -> str:
 
 
 def _norm_cmd(cmd: str) -> str:
-    return short_hash(re.sub(r"\s+", " ", cmd.replace('"', "").lower().strip()))
+    """One command as feeds spell it differently: an agent logs `powershell -nop ...` as typed, Sysmon logs `C:\Windows\...\powershell.exe -nop ...`. The
+    program's folder and `.exe` do not tell commands apart, so only its name and the arguments do."""
+    text = re.sub(r"\s+", " ", cmd.replace('"', "").lower().strip())
+    head, _, rest = text.partition(" ")
+    name = re.sub(r"\.exe$", "", head.replace("/", "\\").rsplit("\\", 1)[-1])
+    return short_hash(f"{name} {rest}".strip())
 
 
 class SysmonFeed(_WinFeed):

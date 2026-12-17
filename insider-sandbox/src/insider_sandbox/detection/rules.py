@@ -164,8 +164,10 @@ def after_hours(ev, ctx) -> bool:
 
 
 def cloud_sink(ev, ctx) -> bool:
-    """A web tool's upload to a sink it names as cloud storage, or a sensor row sending to a domain the lists call cloud storage."""
-    return "cloud-storage" in (ev["payload"].get("sink"), ev["payload"].get("sink_kind")) or endpoint.send_host(ev) in ctx.cloud
+    """An upload to a domain the lists call cloud storage, whether a web tool made it (the destination in the record) or a sensor row (the host it sent to).
+    The sending tool's own word for the sink is not read: a proxy or DLP log has only the destination."""
+    dest = ev["result"]["dest"]["domain"]
+    return endpoint.send_host(ev) in ctx.cloud or bool(dest) and dest.lower() in ctx.cloud
 
 
 # PowerShell started so the person at the screen sees nothing (-WindowStyle takes a name or its number), or past the policy that stops unsigned scripts.

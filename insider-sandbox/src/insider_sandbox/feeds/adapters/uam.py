@@ -113,7 +113,7 @@ class _Uam:
                           data_component="Process: Process Creation", merge_key=f"proc|{_hk(host)}|{_norm_cmd(cmd)}",
                           payload={"image": exe, "command_line": cmd, "pid": _int(g("pid")), "app": g("app")})]
         if "print" in kind:
-            return [Draft(**base, service="print", category="print", action="print.completed", summary=f"printed {g('document')}",
+            return [Draft(**base, service="print", category="print", action="print.print_document", summary=f"printed {g('document')}",
                           object={"id": g("document"), "type": "document"} if g("document") else {},
                           merge_key=f"print|{_hk(host)}|{(g('document') or '').lower()}",
                           payload={"document": {"name": g("document")}, "printer_id": g("printer"), "pages": _int(g("pages")), "copies": _int(g("copies"))})]

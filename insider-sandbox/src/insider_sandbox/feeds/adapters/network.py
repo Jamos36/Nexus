@@ -71,7 +71,7 @@ class ProxyFeed:
 
 
 _CHANNELS = {"email": ("mail.send", "mail", "email"), "web": ("web.upload", "web", "web"), "usb": ("usb.copy", "web", "file"),
-             "print": ("print.completed", "print", "print"), "cloud": ("cloud.share", "cloud", "file")}
+             "print": ("print.print_document", "print", "print"), "cloud": ("cloud.share", "cloud", "file")}
 _GATES = {"allowed": "allow", "warned": "warn", "blocked": "block", "overridden": "override", "escalated": "escalate"}
 _LABELS = {"public": "public", "internal": "internal", "confidential": "confidential", "restricted": "restricted", "secret": "restricted",
            "cui": "restricted", "itar": "restricted", "proprietary": "confidential"}
