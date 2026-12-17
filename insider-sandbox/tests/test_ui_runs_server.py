@@ -2,6 +2,7 @@
 paused and logs them as numbered patches, reads saved runs back as events, the attack trace, CSV and behavior records (SCR-15 done checks 7-10; SCR-18 event kinds)."""
 import json
 import sqlite3
+import time
 
 import yaml
 
@@ -362,15 +363,6 @@ def test_a_run_that_dies_with_an_error_ends_as_failed_with_its_reason_and_refuse
     assert call("GET", "/api/runs")[1]["runs"][0]["status"] == "failed"
 
 
-def test_a_finished_run_leaves_memory_and_replays_from_disk_with_its_counters(server):
-    call, path = server
-    st, r = start_run(call, days=1, spend_cap_usd=50)
-    wait_for(call, r["run_id"], ("stopped",))
-    d = call("GET", f"/api/runs/{r['run_id']}")[1]
-    assert d["status"] == "stopped" and d["calls"] > 0 and d["cached_calls"] is not None and d["spent_usd"] > 0 and d["elapsed_s"] >= 0
-    assert call("GET", f"/api/runs/{r['run_id']}/events")[1]["events"]
-
-
 def _rewrite_events(path, run_id, edit):
     """Rewrite stored event rows in place, the way a finished run's file looks after the engine wrote something the scripted run does not."""
     db = sqlite3.connect(path.with_name(path.name + ".runs") / run_id / "run.db")
@@ -422,35 +414,6 @@ def test_the_export_uses_the_table_filters_including_none_search_and_the_scrub_p
     assert [l.split(",")[0] for l in cut] == [l.split(",")[0] for l in allrows if int(l.split(",")[0]) <= seq]
 
 
-def test_a_goal_driven_attacker_shows_in_the_trace_unlabelled_and_gains_techniques_from_findings(finished):
-    call, path, rid = finished
-    victim = {}
-
-    def make_goal(e):
-        if e["employee_id"] == ATTACKER and e["action"] == "chat.post" and e["truth"].get("is_malicious") and not victim:
-            victim["id"] = e["event_id"]
-            e["category"] = "ai"
-            e["truth"] = {"attacker": {"mode": "goal", "source": "test"}, "is_malicious": None}
-            return True
-        if e["truth"].get("is_malicious"):  # the scripted file read stays a planned step with its label
-            return False
-
-    _rewrite_events(path, rid, make_goal)
-    db = sqlite3.connect(path.with_name(path.name + ".runs") / rid / "run.db")
-    try:
-        f = {"finding_id": "f1", "detector": "rule-x", "technique": "T1213", "score": 0.8, "evidence_event_ids": [victim["id"]]}
-        db.execute("insert into findings values(?,?)", ("f1", json.dumps(f)))
-        db.commit()
-    finally:
-        db.close()
-    t = call("GET", f"/api/runs/{rid}/trace")[1]
-    goal = next(s for s in t["seen"] if s["event_id"] == victim["id"])
-    assert goal["mode"] == "goal" and goal["labelled"] is False and goal["techs"] == ["T1213"]
-    assert [d["detector"] for d in goal["detected"]] == ["rule-x"] and victim["id"] in t["detected"]
-    scripted = next(s for s in t["seen"] if s["event_id"] != victim["id"])
-    assert scripted["labelled"] is True and scripted["detected"] == []
-
-
 def test_a_run_with_the_analytics_on_raises_alerts_that_the_screen_reads_as_signals_and_profiles(tmp_path):
     srv, port, call, path = start_server(tmp_path, analytics_scenario())
     try:
@@ -469,3 +432,80 @@ def test_a_run_with_the_analytics_on_raises_alerts_that_the_screen_reads_as_sign
         assert all(a["person_name"] for a in b["alerts"]) and (not npc or all(a["person"] for a in npc))
     finally:
         stop_server(srv)
+
+
+def test_a_goal_driven_attacker_shows_in_the_trace_from_its_real_actions_and_gains_techniques_from_a_finding(tmp_path):
+    sc = attack_scenario(1)
+    sc["attackers"] = [{"employee": "e_fin1", "mode": "goal", "motive": "copy design files", "window": "work hours", "source": "test", "allowed_techniques": ["T1005"]}]
+    srv, port, call, path = start_server(tmp_path, sc)
+    try:
+        st, r = start_run(call, days=1, spend_cap_usd=50)
+        assert st == 200, r
+        rid = r["run_id"]
+        wait_for(call, rid, ("stopped",))
+        first = call("GET", f"/api/runs/{rid}/trace")[1]
+        assert first["seen"] and all(x["mode"] == "goal" and x["attacker"] == "e_fin1" and x["labelled"] is False for x in first["seen"])
+        assert {x["action"] for x in first["seen"]} >= {"files.read"}  # real tool calls, filed under the plugins' own categories
+        target = next(x for x in first["seen"] if x["action"] == "files.read")
+        db = sqlite3.connect(path.with_name(path.name + ".runs") / rid / "run.db")
+        try:  # a detector finding in the schema the engine's findings store writes
+            f = {"finding_id": "f-1", "schema": "finding/v1.1", "run_id": rid, "detector": "rule-x", "subject_id": "e_fin1", "window": {"start": target["ts"], "end": target["ts"]},
+                 "score": 0.8, "technique": "T1005", "indicator": None, "evidence_event_ids": [target["event_id"]]}
+            db.execute("insert into findings values(?,?)", ("f-1", json.dumps(f)))
+            db.commit()
+        finally:
+            db.close()
+        t = call("GET", f"/api/runs/{rid}/trace")[1]
+        hit = next(x for x in t["seen"] if x["event_id"] == target["event_id"])
+        assert hit["techs"] == ["T1005"] and [d["detector"] for d in hit["detected"]] == ["rule-x"] and t["detected"] == [target["event_id"]]
+        row = next(e for e in call("GET", f"/api/runs/{rid}/events")[1]["events"] if e["id"] == target["event_id"])
+        assert row["techs"] == ["T1005"]  # the table, filters and export see the detector's technique too
+        assert len(call("GET", f"/api/runs/{rid}/export.csv?tech=T1005")[1].strip().split(chr(10))) == 2  # header and that one row
+        assert call("GET", f"/api/runs/{rid}/event?id={target['event_id']}")[1]["found"] == ["T1005"]
+    finally:
+        stop_server(srv)
+
+
+def test_a_finished_run_leaves_memory_and_replays_from_disk_with_its_clock_and_counters(tmp_path):
+    srv, port, call, path = start_server(tmp_path)
+    try:
+        st, r = start_run(call, days=1, spend_cap_usd=50)
+        rid = r["run_id"]
+        wait_for(call, rid, ("stopped",))
+        for _ in range(100):  # the worker hands the run over just after it ends
+            if rid not in srv.runs.live:
+                break
+            time.sleep(0.1)
+        assert rid not in srv.runs.live
+        meta = json.loads((path.with_name(path.name + ".runs") / rid / "run.json").read_text(encoding="utf-8"))
+        assert meta["result"]["calls"] > 0 and meta["result"]["sim_now"]
+        d = call("GET", f"/api/runs/{rid}")[1]
+        assert d["calls"] == meta["result"]["calls"] and d["sim_now"] == meta["result"]["sim_now"] and d["spent_usd"] > 0 and d["cached_calls"] is not None
+        assert call("GET", f"/api/runs/{rid}/events")[1]["events"]
+    finally:
+        stop_server(srv)
+
+
+def test_a_paused_edit_keeps_the_runs_call_counts_and_a_replay_shows_its_final_clock(server):
+    call, path = server
+    st, r = start_run(call, days=2, spend_cap_usd=50)
+    rid = r["run_id"]
+    for _ in range(300):
+        if call("GET", f"/api/runs/{rid}")[1]["calls"] > 3:
+            break
+        time.sleep(0.1)
+    call("POST", f"/api/runs/{rid}/pause")
+    before = wait_for(call, rid, ("paused",))
+    st, _ = call("POST", f"/api/runs/{rid}/edit", {"ops": [{"op": "set", "path": "run.stressors", "value": {"monitoring_notice": "unaware"}}]})
+    assert st == 200
+    after = call("GET", f"/api/runs/{rid}")[1]
+    assert after["calls"] >= before["calls"] > 3 and after["spent_usd"] >= before["spent_usd"]
+    call("POST", f"/api/runs/{rid}/stop")
+    done = wait_for(call, rid, ("stopped",))
+    assert done["sim_now"] and done["calls"] >= before["calls"]
+
+
+def test_text_a_person_only_received_does_not_count_toward_their_signals():
+    mine = {"authored": True, "judge": {"S1": {"confidence": 0.8, "evidence": "x"}, "S2": {"confidence": 0.0, "evidence": ""}, "S3": {"confidence": 0.5, "evidence": "y"}}}
+    assert R.judged(mine) == ["S1", "S3"]
+    assert R.judged({**mine, "authored": False}) == []

@@ -7,7 +7,9 @@ import * as C from "./charts.js";
 import { runList, techChip } from "./runs.js";
 
 const HDR = { "Content-Type": "application/json" };
-const B = { id: null, runs: [], d: null, run: null, agent: null, sev: "", cat: "", who: "", timer: null, gen: 0, open: new Set(), acked: new Set(), fills: new Map() };
+const B = { id: null, runs: [], d: null, run: null, agent: null, sev: "", cat: "", who: "", timer: null, gen: 0, scope: null, busy: false, error: "", open: new Set(), acked: new Set(), fills: new Map() };
+// Open evidence, welfare confirmations and fetched evidence belong to one run: alert ids repeat across runs, so they are dropped whenever the run changes.
+const scopeToRun = () => { if (B.scope !== B.id) { B.open.clear(); B.acked.clear(); B.fills.clear(); B.scope = B.id; } };
 const ACTIVE = (r) => r && ["running", "paused", "created"].includes(r.status);
 const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3 };
 const WELFARE = (a) => ["W1", "W3"].includes(a.rule_id) || a.lane === "welfare";
@@ -21,24 +23,34 @@ export async function render(root, { rerender }) {
   if (S.sel.behaviorRun && B.runs.some((r) => r.run_id === S.sel.behaviorRun)) { // a lane badge on the Runs screen opens that run's alerts for that agent
     Object.assign(B, { id: S.sel.behaviorRun, agent: S.sel.behaviorAgent, who: S.sel.behaviorAgent, sev: "", cat: "" });
     S.sel.behaviorRun = S.sel.behaviorAgent = null;
+    scopeToRun();
   }
   if (!B.runs.length) { root.append(h("p", { class: "note", id: "no-runs" }, "No runs yet. Start one on the Runs screen; its stress, signals and alerts appear here.")); return; }
   if (!B.runs.some((r) => r.run_id === B.id)) B.id = S.sel.run && B.runs.some((r) => r.run_id === S.sel.run) ? S.sel.run : B.runs[0].run_id;
+  scopeToRun();
   const sel = h("select", { id: "b-run", "aria-label": "Run" }, B.runs.map((r) => h("option", { value: r.run_id, selected: r.run_id === B.id }, `${r.run_id} (${r.status}, ${r.alerts} alerts)`)));
-  sel.addEventListener("change", () => { B.id = sel.value; B.agent = null; B.who = ""; B.open.clear(); B.acked.clear(); B.fills.clear(); rerender(); });
+  sel.addEventListener("change", () => { B.id = sel.value; B.agent = null; B.who = ""; scopeToRun(); rerender(); });
   const body = h("div", { id: "b-body" });
   root.append(h("div", { class: "toolbar" }, h("label", { class: "f", style: "width:420px" }, h("span", null, "Run"), sel), mark(B.runs.find((r) => r.run_id === B.id)?.marking || personMarking()),
     h("span", { class: "muted" }, "Simulated people; scores are simulation aids, not diagnoses.")), body);
   await load(body, rerender);
   const gen = B.gen;
   if (ACTIVE(B.run))
-    B.timer = setInterval(() => { if (!root.isConnected || gen !== B.gen || !ACTIVE(B.run)) clearInterval(B.timer); else load(body, rerender).catch(() => {}); }, 3000);
+    B.timer = setInterval(() => { if (!root.isConnected || gen !== B.gen || !ACTIVE(B.run)) clearInterval(B.timer); else poll(body, rerender); }, 3000);
+}
+
+// One poll at a time; a failure is shown on the screen instead of leaving stale numbers that look current.
+async function poll(body, rerender) {
+  if (B.busy) return;
+  B.busy = true;
+  try { await load(body, rerender); } catch (e) { if (body.isConnected) { B.error = `Refresh failed: ${e.message}`; body.prepend(h("p", { class: "status-bad", id: "b-error", role: "alert" }, B.error)); } } finally { B.busy = false; }
 }
 
 async function load(body, rerender) {
   const id = B.id, gen = B.gen;
   const [d, run] = await Promise.all([api(`/api/runs/${id}/behavior`), api(`/api/runs/${id}`)]);
-  if (id !== B.id || gen !== B.gen) return; // an answer for a run or visit that is no longer on screen
+  if (id !== B.id || gen !== B.gen || !body.isConnected) return; // an answer for a run or visit that is no longer on screen
+  B.error = "";
   B.d = d; B.run = run;
   S.banner = run.marking || null;
   S.refreshBanner?.();
@@ -91,16 +103,18 @@ function alertRows(a, rerender) {
     show();
   } }, `Show evidence (${a.evidence.length})`);
   async function fill() {
+    const run = B.id;
     if (!B.fills.has(a.id)) {
       out.replaceChildren(h("p", { class: "note" }, "Loading..."));
       const items = [];
       for (const id of a.evidence.slice(0, 12)) {
         try {
-          const r = await api(`/api/runs/${B.id}/event?id=${encodeURIComponent(id)}`);
+          const r = await api(`/api/runs/${run}/event?id=${encodeURIComponent(id)}`);
           const p = r.event.payload, text = p.text || p.body || p.query || p.subject || r.event.summary;
           items.push({ id, when: `${r.event.sim_ts.slice(5, 16).replace("T", " ")} ${r.event.action} `, text: String(text).slice(0, 2000) });
         } catch (e) { items.push({ id: null, when: `event ${id}: ${e.message}`, text: "" }); }
       }
+      if (run !== B.id) return; // the screen moved to another run while this was loading; nothing of it belongs there
       B.fills.set(a.id, items);
     }
     out.replaceChildren(h("ul", { class: "ev-list" }, B.fills.get(a.id).map((i) => h("li", i.id ? { "data-evidence": i.id } : null, h("span", { class: "mono muted" }, i.when), h("span", null, i.text)))),

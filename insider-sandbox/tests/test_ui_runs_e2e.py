@@ -3,6 +3,7 @@ pauses, accepts a slider change only while paused, stops on command; a finished 
 and as lane badges; every screen works with the network cut. The Ops style (SCR-40) carries the banner and a marking on each item, dark only.
 Needs playwright and an installed Chrome; skipped otherwise. Marked `ui`."""
 import json
+import sqlite3
 import time
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from runs_support import ATTACKER, saved_run_with_alerts, start_run, start_server, stop_server, wait_for  # noqa: E402
+from runs_support import ATTACKER, analytics_scenario, saved_run_with_alerts, start_run, start_server, stop_server, wait_for  # noqa: E402
 
 pytestmark = pytest.mark.ui
 SCREENS = ["workplace", "org", "roles", "people", "normalweeks", "attackers", "ttp", "runs", "behavior"]
@@ -19,7 +20,7 @@ SCREENS = ["workplace", "org", "roles", "people", "normalweeks", "attackers", "t
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("runs-e2e")
-    srv, port, call, path = start_server(tmp)
+    srv, port, call, path = start_server(tmp, analytics_scenario())
     saved = saved_run_with_alerts(path)
     st, r = start_run(call, days=1, spend_cap_usd=50)
     assert st == 200, r
@@ -144,6 +145,7 @@ def test_a_slider_changed_while_paused_is_logged_on_the_timeline(page, world):
     until(lambda: status(page) == 'paused', 60)
     until(lambda: page.is_enabled('#apply-edit'))
     agent = page.input_value("#edit-agent")
+    page.select_option("#edit-notice", "unaware")
     page.eval_on_selector("input[data-stressor=debt]", "(e) => { e.value = 80; e.dispatchEvent(new Event('input')); }")
     page.click("#apply-edit")
     until(lambda: 'patch 1' in page.inner_text('#edit-msg'))
@@ -160,6 +162,7 @@ def test_a_slider_changed_while_paused_is_logged_on_the_timeline(page, world):
     got = world["call"]("GET", f"/api/runs/{live['run_id']}/events")[1]["events"]
     edit = [e for e in got if e["kind"] == "stressor" and e["src"] == "paused_edit" and e["skind"] == "debt" and e["who"] == agent]
     assert edit and edit[0]["lvl"] == 80  # the level the slider showed is the level the run applied
+    assert world["call"]("GET", f"/api/runs/{live['run_id']}")[1]["monitoring_notice"] == "unaware"  # the workplace change took effect too
     ids = [r.get_attribute("data-event") for r in page.query_selector_all("#events tr.ev")]
     assert len(ids) == len(set(ids))  # polling after the resume added no row twice
     page.click("#pause")
@@ -173,6 +176,12 @@ def test_the_new_run_form_quotes_the_saved_scenario_and_a_stale_form_is_refused(
     open_runs(page, world)
     assert page.input_value("#run-limit") == "3600" and page.input_value("#run-model-key")
     assert page.query_selector("#run-attack-day") is not None  # the one scripted profile has saved steps to move
+    assert "offline stand-ins" in page.inner_text("#model-notice")
+    page.fill("#run-model-key", "anthropic:claude-sonnet-5-5")  # editing a tier to a paid model changes what the form says will happen
+    assert "Paid calls" in page.inner_text("#model-notice")
+    page.fill("#run-model-key", "ollama:llama3")
+    assert "No paid calls" in page.inner_text("#model-notice") and "offline stand-ins" not in page.inner_text("#model-notice")
+    page.fill("#run-model-key", "mock:key")
     before = len(call("GET", "/api/runs")[1]["runs"])
     sc = call("GET", "/api/scenario")[1]["scenario"]
     original = json.dumps(sc)
@@ -287,6 +296,83 @@ def test_an_alert_shows_on_behavior_and_as_a_lane_badge_and_opens_its_evidence(p
     page.wait_for_selector("#b-run")
     until(lambda: page.input_value("#b-run") == saved["run_id"] and page.input_value("#a-who") == "e_eng1")
     assert len(page.query_selector_all("#alerts tr[data-alert]")) == 2
+
+
+def test_a_form_run_with_a_chosen_attack_day_and_analytics_raises_alerts_the_browser_shows(page, world):
+    open_runs(page, world)
+    assert "saved steps start on day 1" in page.inner_text("#attack-day-box").lower()
+    page.fill("#run-days", "2")
+    page.fill("#run-cap", "50")
+    page.fill("#run-attack-day", "2")
+    page.check("#run-behavior")
+    page.click("#start-run")
+    page.wait_for_selector("#lanes .lane[data-agent]")
+    rid = page.inner_text("#controls .mono")
+    until(lambda: status(page) == "stopped", 300)
+    trace = world["call"]("GET", f"/api/runs/{rid}/trace")[1]
+    assert [p["day"] for p in trace["planned"]] == [2, 2] and {s["ts"][:10] for s in trace["seen"]} == {"2026-03-03"}  # the steps ran on the chosen day
+    page.click("nav a[data-screen=behavior]")
+    page.wait_for_selector("#b-run")
+    page.select_option("#b-run", rid)
+    page.wait_for_selector("#alerts tr[data-alert]")
+    api = world["call"]("GET", f"/api/runs/{rid}/behavior")[1]["alerts"]
+    assert {"R1", "R3", "W3"} <= {a["rule_id"] for a in api}  # the analytics raised them during the run
+    assert {r.get_attribute("data-alert") for r in page.query_selector_all("#alerts tr[data-alert]")} == {a["id"] for a in api}
+
+
+def test_a_goal_driven_run_shows_its_real_actions_and_a_detector_match_in_the_browser(page, world):
+    call = world["call"]
+    sc = call("GET", "/api/scenario")[1]["scenario"]
+    original = json.dumps(sc)
+    sc["attackers"] = [{"employee": "e_fin1", "mode": "goal", "motive": "copy design files", "window": "work hours", "source": "test", "allowed_techniques": ["T1005"]}]
+    try:
+        assert call("PUT", "/api/scenario", {"scenario": sc})[0] == 200
+        open_runs(page, world)
+        page.fill("#run-days", "1")
+        page.fill("#run-cap", "50")
+        page.click("#start-run")
+        page.wait_for_selector("#lanes .lane[data-agent]")
+        rid = page.inner_text("#controls .mono")
+        until(lambda: status(page) == "stopped", 180)
+        seen = call("GET", f"/api/runs/{rid}/trace")[1]["seen"]
+        target = next(x for x in seen if x["action"] == "files.read")
+        db = sqlite3.connect(world["path"].with_name(world["path"].name + ".runs") / rid / "run.db")
+        try:
+            f = {"finding_id": "f-1", "schema": "finding/v1.1", "run_id": rid, "detector": "rule-x", "subject_id": "e_fin1", "window": {"start": target["ts"], "end": target["ts"]},
+                 "score": 0.8, "technique": "T1005", "indicator": None, "evidence_event_ids": [target["event_id"]]}
+            db.execute("insert into findings values(?,?)", ("f-1", json.dumps(f)))
+            db.commit()
+        finally:
+            db.close()
+        page.reload()  # the address names the run, so it reopens with the finding in place
+        page.wait_for_selector("#events tr.ev")
+        assert f"{len(seen)} seen" in page.inner_text("#t-trace") and "1 detected" in page.inner_text("#t-trace")
+        page.select_option("#f-tech", "T1005")
+        assert page.inner_text("#row-count").split()[0] == "1"
+        assert "T1005" in page.get_attribute("#export", "href") + page.inner_text("#events tr.ev")
+        page.click("#events tr.ev >> nth=0")
+        page.wait_for_selector("#drawer:not([hidden]) table")
+        assert "goal-driven action" in page.inner_text("#drawer") and "T1005" in page.inner_text("#drawer")
+    finally:
+        call("PUT", "/api/scenario", {"scenario": json.loads(original)})
+
+
+def test_evidence_opened_on_one_run_stays_closed_and_unconfirmed_on_another_run_with_the_same_alert_ids(page, world):
+    a = world["saved"]
+    b = saved_run_with_alerts(world["path"], run_id="run-20261201-000000-bbbb")
+    page.goto(world["base"] + "/#behavior")
+    page.wait_for_selector("#b-run")
+    page.select_option("#b-run", a["run_id"])
+    page.wait_for_selector("#alerts tr[data-alert]")
+    w1 = page.query_selector("#alerts tr[data-alert]:has-text('self-harm')").get_attribute("data-alert")
+    page.click(f"button.show-evidence[data-alert='{w1}']")
+    page.click(f"#ev-{w1} button")
+    page.wait_for_selector(f"#ev-{w1} [data-evidence]")
+    page.select_option("#b-run", b["run_id"])
+    page.wait_for_selector(f"button.show-evidence[data-alert='{w1}']")
+    assert page.get_attribute(f"#ev-{w1}", "hidden") is not None  # run B's alert starts closed, though run A's alert has the same id
+    page.click(f"button.show-evidence[data-alert='{w1}']")
+    assert "simulated" in page.inner_text(f"#ev-{w1}") and page.query_selector(f"#ev-{w1} [data-evidence]") is None  # and still asks for the second click
 
 
 def test_run_screens_carry_the_banner_and_item_markings(page, world):

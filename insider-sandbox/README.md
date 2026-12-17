@@ -149,7 +149,7 @@ no turning, and a scripted profile can start its saved steps on a later attack d
 as well as the key and spend limit (see below), or the cap could not hold. One run is live at a time. A run that dies with an error ends as failed with a short reason; its controls are refused.
 A run lives in `<scenario>.runs/<run-id>/` (`run.db` events, `scenario.yaml` the frozen copy, `run.json`, and `reviews.json` for alert reviews), so a finished run replays from
 saved events with no model. The live view has a simulated clock, one lane per agent with attack steps (technique chips, ATT&CK and ATLAS) and alert badges, kind and person
-filters, an event drawer (typed text of chat, search, print and draft events, the agent's transcript step, detail JSON), plots, the planned, seen and detected attack trace, and CSV export of the
+filters, an event drawer (typed text of chat, search and draft events, and the recorded detail of a print, the agent's transcript step, detail JSON), plots, the planned, seen and detected attack trace, and CSV export of the
 filtered events (the export uses the table's search, scrub position, kinds and lane selection). Pause, Resume and Stop take effect at the next tick, and the spend cap and real-time limit are checked at the same boundary, so a run can overshoot either
 by one tick of calls. Stressor sliders, custom stressors, Reset and the monitoring notice unlock only while paused; each change is a numbered patch and a timeline event. A paused edit cannot change the spend cap, real-time limit or models. The view shows ground truth (the attacker, hidden stress), so it is an operator view, not a defender feed.
 
@@ -158,7 +158,7 @@ Welfare alerts (W1, W3) show their evidence only after a second click that says 
 Behavior analytics switched on in the new-run form.
 
 The server adds `GET /api/runs`, `/api/runs/form`, `/api/runs/<id>`, `/events` (read in pages, `since` and `limit`), `/event?id=<event id>`, `/trace`, `/behavior`, `/export.csv` and `POST /api/runs`, `/api/runs/<id>/{pause,resume,stop,edit}` and `/alerts/<id>/review`.
-The page polls once a second while a run is active and stops when it ends. A print event opens with its recorded detail only; typed text is shown for drafts, chat and search, from the typed-text record.
+The Runs screen polls once a second and Behavior every three seconds while a run is active, and both stop when it ends. A print event opens with its recorded detail only; typed text is shown for drafts, chat and search, from the typed-text record.
 `tests/test_ui_runs_server.py` runs without a browser as part of plain `pytest`; the browser journeys in `tests/test_ui_runs_e2e.py` need Chrome and run with `pytest -m ui`.
 
 ## Commands

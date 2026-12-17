@@ -76,13 +76,14 @@ def kind_of(e: dict) -> str:
 KINDS = ["logon", "email", "chat", "search", "browse", "file", "print", "draft", "meeting", "task", "access", "command", "stressor", "patch", "signal", "profile", "alert", "system"]
 
 
-def compact(e: dict) -> dict:
+def compact(e: dict, found: list[str] | None = None) -> dict:
+    """One table row. found holds the techniques detector findings cite for this event; they join the labelled ones so every reader filters alike."""
     t = e["truth"]
     atk = t.get("attacker") or {}
     return {"seq": e["seq"], "id": e["event_id"], "ts": e["sim_ts"], "who": e["employee_id"], "kind": kind_of(e), "action": e["action"],
             "summary": e["summary"], "outcome": e["result"]["outcome"], "gate": e["result"]["gate"], "sens": e["object"]["sensitivity"],
             "tags": e["object"]["tags"], "ext": bool(e["result"]["dest"]["external"]), "driver": t.get("driver"), "mal": t.get("is_malicious"),
-            "techs": t.get("technique_ids") or [], "step": atk.get("step") if t.get("is_malicious") else None, "mode": atk.get("mode"),
+            "techs": list(dict.fromkeys([*(t.get("technique_ids") or []), *(found or [])])), "step": atk.get("step") if t.get("is_malicious") else None, "mode": atk.get("mode"),
             "hidden": bool(t.get("ground_truth_event")), "src": e["payload"].get("source") if e["category"] == "stress" else None,
             "lvl": e["payload"].get("to") if e["category"] == "stress" else None, "band": e["payload"].get("band") if e["category"] == "stress" else None,
             "skind": e["payload"].get("kind") if e["category"] == "stress" else None,
@@ -90,9 +91,15 @@ def compact(e: dict) -> dict:
             "judged": judged(e["payload"]) if e["action"] == "behavior.signal" else None}
 
 
+def judgments(payload: dict) -> list[tuple[str, dict]]:
+    """The positive judgments in one behavior.signal row. The analytics write one per-field map, and text a person only received (authored false) is not theirs to carry."""
+    if payload.get("authored") is False:
+        return []
+    return sorted((k, v) for k, v in (payload.get("judge") or {}).items() if isinstance(v, dict) and (v.get("confidence") or 0) > 0)
+
+
 def judged(payload: dict) -> list[str]:
-    """Signals the judge scored above zero in one behavior.signal row; the analytics write one per-field map, not a single signal."""
-    return sorted(k for k, v in (payload.get("judge") or {}).items() if isinstance(v, dict) and (v.get("confidence") or 0) > 0)
+    return [k for k, _ in judgments(payload)]
 
 
 class Source:
@@ -124,6 +131,16 @@ class Source:
 
     def findings(self) -> list[dict]:
         return [json.loads(r[0]) for r in self.store.rows("select json from findings order by rowid")]
+
+    def found(self) -> dict[str, list[str]]:
+        """event id -> techniques the detector findings that cite it name."""
+        out: dict[str, list[str]] = {}
+        for f in self.findings():
+            if f.get("technique"):
+                for eid in f["evidence_event_ids"]:
+                    if f["technique"] not in out.setdefault(eid, []):
+                        out[eid].append(f["technique"])
+        return out
 
     def end(self) -> dict | None:
         r = self.store.rows("select v from meta where k='end'")
@@ -328,7 +345,9 @@ class RunManager:
         Readers hold live.guard while they use the engine's store, so it is never closed under them."""
         r = live.run
         try:
-            result = {"reason": r.stop_reason or ("error" if live.error else None), "error": live.error, "spent_usd": round(r.router.spent, 6),
+            day, tick = r.next_slot
+            now = r.slot_dt(min(day, r.cfg["workdays"]), min(tick, r.ticks_per_day - 1))
+            result = {"reason": r.stop_reason or ("error" if live.error else None), "error": live.error, "sim_now": now.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "spent_usd": round(r.router.spent, 6),
                       "calls": r.router.calls, "cached_calls": r.router.hits, "elapsed_s": round(live.ended - live.started, 1)}
             live.meta = {**live.meta, "result": result}
             (live.folder / "run.json").write_text(json.dumps(live.meta, indent=1), encoding="utf-8")
@@ -437,6 +456,7 @@ class RunManager:
                 reason = (end or {}).get("reason") or res.get("reason")
                 out.update({"status": "failed" if res.get("error") else "stopped" if end or res else "interrupted", "stop_reason": reason or ("interrupted" if not end else None),
                             "spent_usd": res.get("spent_usd"), "calls": res.get("calls"), "cached_calls": res.get("cached_calls"), "elapsed_s": res.get("elapsed_s"), "error": res.get("error"),
+                            "sim_now": res.get("sim_now") or (src.store.rows("select json_extract(json,'$.sim_ts') from events order by seq desc limit 1") or [[None]])[0][0],
                             "day": (end or {}).get("day"), "patches": src.store.rows("select count(*) from patches")[0][0]})
             return out
         finally:
@@ -477,9 +497,10 @@ class RunManager:
         src = self.source(run_id)
         try:
             rows = src.events(since, min(limit, MAX_EVENTS))
+            found = src.found()
         finally:
             src.close()
-        return {"events": [compact(e) for e in rows], "last_seq": rows[-1]["seq"] if rows else since}
+        return {"events": [compact(e, found.get(e["event_id"])) for e in rows], "last_seq": rows[-1]["seq"] if rows else since}
 
     def event(self, run_id: str, event_id: str) -> dict:
         src = self.source(run_id)
@@ -487,7 +508,7 @@ class RunManager:
             e = src.event(event_id)
             if e is None:
                 raise RunError(404, "no such event")
-            out = {"event": e, "kind": kind_of(e), "detail": src.detail(e["detail_ref"]), "steps": [], "prompt": ""}
+            out = {"event": e, "kind": kind_of(e), "found": src.found().get(event_id, []), "detail": src.detail(e["detail_ref"]), "steps": [], "prompt": ""}
             who = e["employee_id"]
             if who:
                 days = [r[0] for r in src.store.rows("select distinct day from trajectory_steps where agent_id=?", (who,))] if self._has_traj(src) else []
@@ -555,7 +576,7 @@ class RunManager:
             if t.get("ground_truth_event") or e["service"] == "behavior" or e["action"] in ("logon", "logoff"):
                 continue
             atk = t.get("attacker") or {}
-            driven = atk.get("mode") in ("goal", "seeded") and e["category"] == "ai"
+            driven = atk.get("mode") in ("goal", "seeded") and t.get("driver") == "ai"  # the engine files an agent's tool call under its plugin's category (chat, file, web), so the driver marks it
             if not (t.get("is_malicious") or driven):
                 continue
             hits = by_event.get(e["event_id"], [])
@@ -601,10 +622,9 @@ class RunManager:
             elif e["category"] == "stress" and e["action"].startswith("stressor.") and p.get("kind") not in (None, "composite"):
                 o["stressors"].append({"ts": e["sim_ts"], "action": e["action"], "kind": p.get("kind"), "from": p.get("from"), "to": p.get("to"), "summary": e["summary"]})
             elif e["action"] == "behavior.signal":
-                for name, j in (p.get("judge") or {}).items():
-                    if isinstance(j, dict) and (j.get("confidence") or 0) > 0:
-                        o["signals"].append({"ts": e["sim_ts"], "signal": name, "confidence": j["confidence"], "evidence": j.get("evidence", ""),
-                                             "source": p.get("source"), "event_ids": p.get("evidence_event_ids", [])})
+                for name, j in judgments(p):
+                    o["signals"].append({"ts": e["sim_ts"], "signal": name, "confidence": j["confidence"], "evidence": j.get("evidence", ""),
+                                         "source": p.get("source"), "event_ids": p.get("evidence_event_ids", [])})
             elif e["action"] == "behavior.profile":
                 o["profiles"].append({"ts": e["sim_ts"], "day": p.get("workday"), "wellbeing": p.get("wellbeing"), "grievance": p.get("grievance"),
                                       "risk_context": p.get("risk_context"), "drift": p.get("drift")})
@@ -640,7 +660,8 @@ class RunManager:
         """The rows the table shows under the same filters; kinds None means every kind, an empty set means none."""
         src = self.source(run_id)
         try:
-            rows = [compact(e) for e in src.all_events()]
+            found = src.found()
+            rows = [compact(e, found.get(e["event_id"])) for e in src.all_events()]
         finally:
             src.close()
         out = io.StringIO()

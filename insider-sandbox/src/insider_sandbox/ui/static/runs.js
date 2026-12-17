@@ -71,12 +71,20 @@ async function newRunForm(box, paid, rerender, runs) {
     const p = profiles.find((a) => a.employee === f.attacker);
     dayBox.replaceChildren(p && p.mode === "scripted" ? field(`Attack day (saved steps start on day ${Math.min(...p.step_days)}; blank keeps them)`, input("attackDay", { type: "number", min: 1, id: "run-attack-day" })) : "");
   };
-  sel.addEventListener("change", () => { f.attacker = sel.value; showDay(); });
+  sel.addEventListener("change", () => { f.attacker = sel.value; f.attackDay = ""; showDay(); }); // a day typed for one profile never rides along to another
   showDay();
   const beh = h("input", { type: "checkbox", id: "run-behavior" });
   beh.addEventListener("change", () => { f.behavior = beh.checked; });
-  const models = Object.keys(f.models).map((tier) => { const el = h("input", { type: "text", "data-tier": tier, id: `run-model-${tier}`, value: f.models[tier], "aria-label": `Model for ${tier}` }); el.addEventListener("input", () => { f.models[tier] = el.value; }); return field(`Model: ${tier}`, el); });
-  const paidNow = Object.values(f.models).filter((m) => String(m).startsWith("anthropic:"));
+  const models = Object.keys(f.models).map((tier) => { const el = h("input", { type: "text", "data-tier": tier, id: `run-model-${tier}`, value: f.models[tier], "aria-label": `Model for ${tier}` }); el.addEventListener("input", () => { f.models[tier] = el.value; paintNotice(); }); return field(`Model: ${tier}`, el); });
+  const notice = h("p", { class: "note", id: "model-notice" });
+  const paintNotice = () => {
+    const ms = Object.values(f.models).map(String);
+    const paidNow = ms.filter((m) => m.startsWith("anthropic:")), local = ms.filter((m) => m.startsWith("ollama:"));
+    notice.textContent = paidNow.length
+      ? `Paid calls: ${paid.state}${paid.remaining_usd != null ? `, ${money(paid.remaining_usd)} left of the ${money(paid.spend_limit_usd)} limit across all runs` : ""}. A paid model needs a price in the scenario for the cap to hold.`
+      : local.length ? "No paid calls. Models starting with ollama: run on this computer and speed follows it." : "All models are offline stand-ins: no paid calls.";
+  };
+  paintNotice();
   const go = h("button", { class: "primary", id: "start-run", disabled: !!live, onclick: async () => {
     err.textContent = "";
     const cap = Number(f.cap);
@@ -85,7 +93,7 @@ async function newRunForm(box, paid, rerender, runs) {
     if (!f.attacker) { err.textContent = "Choose the attacker profile for this run, or none for a baseline."; return; }
     try {
       const r = await post("/api/runs", { scenario_hash: saved.scenario_hash, days: Number(f.days), spend_cap_usd: cap, real_time_limit_s: Number(f.limit), start_date: f.start || null, attacker: f.attacker,
-        attack_day: f.attackDay ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior });
+        attack_day: f.attackDay && profiles.find((a) => a.employee === f.attacker)?.mode === "scripted" ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior });
       open(r.run_id, rerender);
     } catch (e) { err.textContent = e.message + (e.body?.problems?.length ? ": " + e.body.problems.join("; ") : ""); }
   } }, "Start run");
@@ -98,8 +106,7 @@ async function newRunForm(box, paid, rerender, runs) {
       field("Real-time limit (seconds), required", input("limit", { type: "number", min: 1, id: "run-limit" })),
       field("Active attacker profile", sel), dayBox, ...models,
       h("label", { class: "check" }, beh, h("span", null, "Behavior analytics (alerts)"))),
-    h("p", { class: "note" }, paidNow.length
-      ? `Paid calls: ${paid.state}${paid.remaining_usd != null ? `, ${money(paid.remaining_usd)} left of the ${money(paid.spend_limit_usd)} limit across all runs` : ""}. A paid model needs a price in the scenario for the cap to hold.` : "All models are offline stand-ins: no paid calls."),
+    notice,
     live ? h("p", { class: "note", style: "color:var(--warn)" }, `Run ${live.run_id} is ${live.status}; stop it to start another.`) : null,
     h("div", { style: "display:flex;gap:10px;align-items:center" }, go, err)));
 }
@@ -144,21 +151,26 @@ async function pull(first, gen) {
   if (gen !== R.gen) return;
   const wasActive = ACTIVE(R.d);
   R.d = d;
-  S.banner = d.marking || null;
-  S.refreshBanner?.();
-  const fresh = [];
-  for (;;) {
+  if (V.root?.isConnected) { S.banner = d.marking || null; S.refreshBanner?.(); } // a late answer after leaving the screen must not repaint the editor's banner
+  for (;;) { // each page is kept as it arrives, so a failure on a later page leaves R.last at the last page held and a retry resumes there
     const more = await api(`/api/runs/${id}/events?since=${R.last}`);
     if (gen !== R.gen) return;
-    if (more.events.length) { fresh.push(...more.events); R.last = more.last_seq; }
+    for (const e of more.events) R.ev.push(e); // push(...page) would pass up to 20,000 arguments
+    if (more.events.length) R.last = more.last_seq;
     if (more.events.length < PAGE) break;
   }
-  R.ev.push(...fresh);
   if (first || R.tick++ % 3 === 0 || !ACTIVE(d) || wasActive !== ACTIVE(d)) { const t = await api(`/api/runs/${id}/trace`); if (gen !== R.gen) return; R.trace = t; }
+  applyTraceTechs();
   if (!ACTIVE(d)) clearInterval(R.timer);
   paint(first);
 }
 const PAGE = 20000;
+
+// A detector finding that cites an event gives it techniques the event was not labelled with; rows fetched before the finding existed pick them up here.
+function applyTraceTechs() {
+  const seen = new Map((R.trace?.seen || []).filter((x) => x.techs.length).map((x) => [x.event_id, x.techs]));
+  for (const e of R.ev) if (!e.techs.length && seen.has(e.id)) e.techs = seen.get(e.id);
+}
 
 function derived() {
   const dates = R.ev.filter((e) => e.action === "day_start").map((e) => e.ts.slice(0, 10));
@@ -205,7 +217,9 @@ function exportUrl() {
   if (R.tech) q.set("tech", R.tech);
   if (R.q) q.set("q", R.q);
   q.set("kinds", (R.d?.kinds || []).filter((k) => !R.off.has(k)).join(","));
-  if (!R.follow && R.D) { const hit = R.ev.filter((e) => R.D.pos(e.ts) <= R.cursor + 1e-9); q.set("upto", String(hit.length ? Math.max(...hit.map((e) => e.seq)) : 0)); }
+  let upto = 0; // the export ends where the table does: the scrub position, or the newest row on screen when following
+  for (const e of R.ev) if (e.seq > upto && (R.follow || !R.D || R.D.pos(e.ts) <= R.cursor + 1e-9)) upto = e.seq;
+  q.set("upto", String(upto));
   return `/api/runs/${R.id}/export.csv?${q}`;
 }
 const syncExport = () => { const a = document.getElementById("export"); if (a) a.setAttribute("href", exportUrl()); };
@@ -226,7 +240,7 @@ function paintTiles(D) {
     tile("Events", String(vis.length), `${(vis.length / hours).toFixed(1)} per simulated hour`, "t-events"),
     tile("Spend", `${money(d.spent_usd)}`, `cap ${money(d.spend_cap_usd)} | ${d.calls ?? 0} calls, ${d.cached_calls ?? 0} cached`, "t-spend", bar),
     tile("Real time", dur(d.elapsed_s), d.real_time_limit_s ? `limit ${dur(d.real_time_limit_s)}` : "no limit", "t-real"),
-    tile("Alerts", String(d.alerts ?? 0), `${R.ev.filter((e) => e.action === "behavior.signal" && e.judged?.length).length} scored signals`, "t-alerts"),
+    tile("Alerts", String(d.alerts ?? 0), `${R.ev.reduce((n, e) => n + (e.judged?.length || 0), 0)} scored signals`, "t-alerts"),
     tile("Attack trace", `${t.seen.length} seen`, `${plannedSteps} planned | ${t.detected.length} detected`, "t-trace"),
     tile("Edits", String(d.patches || 0), d.models ? Object.values(d.models).join(", ") : "", "t-edits"));
 }
@@ -270,13 +284,13 @@ function paintLanes(D) {
       patches.map((p) => h("b", { class: "patch-mark", "data-patch": "1", style: `left:${D.pos(p.ts) * 100}%`, title: `${p.summary} at ${p.ts.replace("T", " ").slice(0, 16)}` }, "P"))));
   V.lanes.style.setProperty("--days", D.ndays);
   const seenTechs = new Map((R.trace?.seen || []).filter((x) => x.techs.length).map((x) => [x.event_id, x.techs]));
+  applyTraceTechs();
   const alertCount = (id) => R.ev.filter((e) => e.kind === "alert" && e.who === id).length;
   V.lanes.replaceChildren(ruler, ...agents.map((a) => {
     const evs = by.get(a.id);
     const cells = new Map();
     const specials = [];
     for (const e of evs) {
-      if (seenTechs.has(e.id) && !e.techs.length) e.techs = seenTechs.get(e.id);
       if (e.kind === "alert" || e.kind === "stressor" || e.step != null || ((e.mal || seenTechs.has(e.id)) && e.techs.length)) specials.push(e);
       if (e.kind === "alert" || e.kind === "stressor") continue;
       const x = Math.floor((D.pos(e.ts) * D.ndays * (D.hi - D.lo)) / 5);
@@ -288,7 +302,7 @@ function paintLanes(D) {
     const n = alertCount(a.id);
     const load = [...R.ev].reverse().find((e) => e.who === a.id && e.action === "stressor.load");
     return h("div", { class: "lane", "data-agent": a.id }, h("div", { class: "lane-label" },
-      h("a", { class: "lane-name", onclick: () => { R.who = R.who === a.id ? "" : a.id; paintFilters(); paintLanes(D); paintTable(D); }, title: "Filter to this agent" }, a.name),
+      h("a", { class: "lane-name", onclick: () => { R.who = R.who === a.id ? "" : a.id; paintFilters(); paintLanes(D); paintTable(D); syncExport(); }, title: "Filter to this agent" }, a.name),
       h("span", { class: "sub" }, `${a.role} | ${evs.filter((e) => !e.hidden).length} events`),
       load ? h("span", { class: `band ${load.band}`, title: `stress load ${load.lvl}` }, `${load.band} ${Math.round(load.lvl)}`) : null,
       n ? h("span", { class: "badge", "data-alerts": n, title: `${n} alert${n > 1 ? "s" : ""}`, onclick: () => { S.sel.behaviorRun = R.id; S.sel.behaviorAgent = a.id; S.go("behavior"); } }, `${n} alert${n > 1 ? "s" : ""}`) : null),
@@ -353,6 +367,7 @@ function paintTable(D) {
         h("td", null, e.techs.map(techChip))))))),
     rows.length > R.rows ? h("button", { class: "small", id: "more", onclick: () => { R.rows += 200; paintTable(D); } }, `Show ${Math.min(200, rows.length - R.rows)} more`) : null,
     !rows.length ? h("p", { class: "note" }, "No events match.") : null));
+  syncExport();
 }
 
 // ---- plots ----------------------------------------------------------------------------------------------------
@@ -443,8 +458,8 @@ async function showEvent(id) {
       h("p", null, mark(r.kind === "alert" ? personMarking() : e.object.sensitivity ? shareMarking({ tags: e.object.tags, sensitivity: e.object.sensitivity }) : "UNCLASSIFIED"), " ", e.summary),
       h("table", { class: "kv" }, row("Person", who ? `${who.name} (${who.role}, ${who.kind})` : e.employee_id || "system"), row("Simulated time", e.sim_ts.replace("T", " ").slice(0, 19)),
         row("Result", `${e.result.outcome}, gate ${e.result.gate}`), row("Object", e.object.id ? `${e.object.id} ${e.object.sensitivity || ""} ${(e.object.tags || []).join(" ")}` : "none"),
-        row("Driver", `${comp.driver}${comp.ground_truth_event ? " (ground truth only)" : ""}`), row("Labelled attack", comp.is_malicious ? `yes${comp.attacker?.step ? `, step ${comp.attacker.step}` : ""}` : comp.is_malicious === null ? "to be labelled after the run" : "no"),
-        h("tr", null, h("td", { class: "muted" }, "Techniques"), h("td", null, (comp.technique_ids || []).map(techChip)))),
+        row("Driver", `${comp.driver}${comp.ground_truth_event ? " (ground truth only)" : ""}`), row("Labelled attack", comp.is_malicious ? `yes${comp.attacker?.step ? `, step ${comp.attacker.step}` : ""}` : comp.is_malicious === null ? (comp.attacker?.mode ? `no label: ${comp.attacker.mode}-driven action${r.found?.length ? `, techniques from detector findings: ${r.found.join(", ")}` : ", no detector finding cites it"}` : "no") : "no"),
+        h("tr", null, h("td", { class: "muted" }, "Techniques"), h("td", null, [...new Set([...(comp.technique_ids || []), ...(r.found || [])])].map(techChip)))),
       r.typed?.length ? h("div", { id: "typed" }, h("h4", null, "Typed text"), r.typed.map((t) => h("div", { class: "typed", "data-outcome": t.outcome },
         h("span", { class: `chip ${t.outcome === "sent" ? "" : "bad"}` }, `${t.surface}: ${t.outcome}`), h("pre", null, t.text_typed ?? "(content not monitored)"), t.text_deleted ? h("pre", { class: "deleted" }, "Deleted: " + t.text_deleted) : null))) : null,
       r.event.service === "behavior" ? h("div", null, h("h4", null, "Record"), h("pre", null, flat(e.payload))) : null,
