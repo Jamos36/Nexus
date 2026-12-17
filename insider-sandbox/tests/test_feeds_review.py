@@ -483,6 +483,25 @@ def test_two_requests_that_could_each_be_the_transfer_stay_apart_until_unique_ev
     assert sorted(e["source"]["feed"] for e in res.all_events()) == ["dlp.events", "proxy.access", "proxy.access"] and not any("sources" in e["source"] for e in res.all_events())
 
 
+def _dlp_with_posts(tmp_path, dlp_time, posts):
+    proxy, _, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\sokafor")
+    proxy[1].write_text("".join(squid(t, "https://file-drop.example/up", user="-", ip=ip, method="POST") + chr(10) for t, ip in posts))
+    dlp[1].write_text(json.dumps({**json.loads(dlp[1].read_text()), "time": dlp_time}) + chr(10))
+    return [proxy, dlp]
+
+
+def test_requests_an_equal_distance_either_side_of_the_upload_both_stay_apart(org, tmp_path):
+    """Each is within the window of the upload but not of the other, so a match on the destination must look at both, whichever is read first."""
+    res = run(_dlp_with_posts(tmp_path, "2026-03-02T15:02:00Z", [("2026-03-02T15:00:20Z", "10.10.7.40"), ("2026-03-02T15:03:40Z", "10.10.7.40")]), org)
+    assert len(res.all_events()) == 3 and not any("sources" in e["source"] for e in res.all_events())
+
+
+def test_another_employees_request_does_not_block_the_upload_matching_the_only_request_that_could_be_it(org, tmp_path):
+    res = run(_dlp_with_posts(tmp_path, "2026-03-02T15:02:00Z", [("2026-03-02T15:02:05Z", "10.10.7.40"), ("2026-03-02T15:02:10Z", "10.10.5.21")]), org)
+    merged = [e for e in res.all_events() if "sources" in e["source"]]
+    assert len(res.all_events()) == 2 and [e["employee_id"] for e in merged] == ["e_eng1"]
+
+
 @pytest.mark.parametrize("content", [False, True])
 def test_a_query_string_merged_into_an_upload_is_content_in_the_combined_event(org, tmp_path, content):
     proxy, uam, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost")

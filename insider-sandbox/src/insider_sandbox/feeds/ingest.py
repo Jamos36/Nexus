@@ -235,11 +235,7 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
     A draft that fits several groups joins them only when those groups are also one act with each other (the proxy's request and the file's upload,
     linked by the DLP row that saw both); when they contradict each other the draft is ambiguous evidence and stays on its own."""
     ordered = sorted(scored, key=lambda t: (t[0].ts, t[0].feed, t[0].raw_ref))
-    carriers: dict[str, list[Draft]] = defaultdict(list)  # every draft by each key it carries, so a match can be checked against drafts still to come
-    for d, _, _ in ordered:
-        for k in (d.merge_key, *d.alt_keys):
-            if k:
-                carriers[k].append(d)
+    carriers = _Carriers(ordered)
     groups: list[_Group] = []
     open_by_key: dict[str, list[_Group]] = defaultdict(list)
     for d, res, behind in ordered:
@@ -275,24 +271,43 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
     return [g for g in groups if g.alive]
 
 
-def _contested(g: _Group, side: list[Draft], keys, carriers: dict[str, list[Draft]]) -> bool:
+class _Carriers:
+    """Every draft by each key it carries, in time order with cached times, so a match can be checked against drafts that have not been read yet."""
+
+    def __init__(self, ordered: list[tuple[Draft, Resolution, bool]]) -> None:
+        self.who = {id(d): r for d, r, _ in ordered}
+        self.at = {id(d): parse_iso(d.ts).timestamp() for d, _, _ in ordered}
+        self.times: dict[str, list[float]] = defaultdict(list)
+        self.drafts: dict[str, list[Draft]] = defaultdict(list)
+        for d, _, _ in ordered:  # already in time order
+            for k in {k for k in (d.merge_key, *d.alt_keys) if k}:
+                self.times[k].append(self.at[id(d)])
+                self.drafts[k].append(d)
+
+    def near(self, key: str, moment: float) -> list[Draft]:
+        lo, hi = bisect_left(self.times[key], moment - MERGE_WINDOW_SECONDS), bisect_right(self.times[key], moment + MERGE_WINDOW_SECONDS)
+        return self.drafts[key][lo:hi]
+
+
+def _contested(g: _Group, side: list[Draft], keys, carriers: _Carriers) -> bool:
     """Whether a match on a key is one of several the evidence allows, counting drafts that have not been read yet.
 
-    A destination is shared by every request to it. When the key is not the one both sides name for the act (the file and PC), another draft in the window
-    from the feed on either side could equally be this act, so the match waits for evidence that is unique: otherwise a request that arrives between two
-    others would take the transfer only because it was read first."""
+    A destination is shared by every request to it. When the key is not the one both sides name for the act (the file and PC), another draft that could be
+    this act's counterpart - from the feed of one side, near a record of the other, and not naming someone else - makes the match wait for evidence that is
+    unique. Each side is checked against the other's records, so a request an equal distance before and after does not depend on which was read first."""
     own = {id(x) for x in (*g.drafts, *side)}
-    feeds = {x.feed for x in (*g.drafts, *side)}
     for k in keys:
         if k in g.primary and any(k == x.merge_key for x in side):
             continue
-        at = parse_iso(side[-1].ts)
-        if any(id(x) not in own and x.feed in feeds and abs((parse_iso(x.ts) - at).total_seconds()) <= MERGE_WINDOW_SECONDS for x in carriers[k]):
-            return True
+        for mine, other in ((side, g.drafts), (g.drafts, side)):
+            feeds, theirs = {x.feed for x in mine}, _profile(other, [carriers.who[id(x)] for x in other] if other is side else g.people)
+            for y in other:
+                if any(id(x) not in own and x.feed in feeds and _same_act(_profile([x], [carriers.who[id(x)]]), theirs) for x in carriers.near(k, carriers.at[id(y)])):
+                    return True
     return False
 
 
-def _link(home: _Group, at, open_by_key: dict[str, list[_Group]], carriers: dict[str, list[Draft]]) -> None:
+def _link(home: _Group, at, open_by_key: dict[str, list[_Group]], carriers: _Carriers) -> None:
     """Join the groups that share a key with this one once a new draft has made them fit.
 
     A draft is matched only on its own keys, but an unresolved DLP row sits in a bucket of the destination too. When the file upload later proves who it was,
