@@ -22,7 +22,7 @@ Everything here is fictional and synthetic. No real systems or data. A local bro
 | Piece | Where |
 |---|---|
 | Event envelope v1 (JSON schema, defender view) | `envelope.py` |
-| Observed view, envelope v1.1: what a real log feed carries (`ts` in UTC with milliseconds, the person's `tz`, a `source` block; no `agent_id`, `frame`, `fork_id`, `patch_no`, `scenario_hash`; `truth` optional and absent on recorded data; categories add `network`, `device`, `physical`; `result.gate` adds `warn`, `override`) | `observed.py` |
+| Observed view, envelope v1.1: what a real log feed carries (`ts` in UTC with milliseconds, the person's `tz`, a `source` block whose `ingested_at` is the simulated event time for sandbox rows; no `agent_id`, `frame`, `fork_id`, `patch_no`, `scenario_hash`; `truth` optional and absent on recorded data; categories add `network`, `device`, `physical`; `result.gate` adds `warn`, `override`) | `observed.py` |
 | `OrgSnapshot`: `as_of`, people (unit, role, manager, time zone and working hours each), roles, entitlements (need-to-know per role), tasking, domains, protected recipients, data inventory (labels and owners), the surge/trip calendar, travel and generated tasking records, and the monitoring switches. An `OrgTimeline` holds the dated snapshots, so an HR change applies from its date. Hours are read in each person's own IANA time zone (daylight saving included; an unknown zone is an error) and may wrap past midnight. `from_scenario` builds it in the sandbox; recorded data will build it from HR and access exports | `orgsnapshot.py` |
 | Event bus, per-run `seq`, `detail_ref`, payload registry | `bus.py` |
 | Service plug-in interface (`tools`, `payload_schemas`, `handle`, `snapshot`/`restore`, optional `npc_pack`, `reply_rules`) | `bus.ServicePlugin` |
@@ -44,7 +44,7 @@ Signal tags retain the language-model judgment and keyword baseline. The mock mo
 
 Run `python -m insider_sandbox behavior-fixture tests/fixtures/behavior/signals.json --model mock:other` to report precision and recall for the 180 written examples; choose another configured provider and model to evaluate that judge. Run `python -m insider_sandbox behavior-evaluate runs/behavior` only after the run finishes to compare alerts against hidden stress and harm or attempt labels. The report counts literal refusal and support phrases in crisis-band replies; these are screening estimates, not reviewed classifications.
 
-Defender events use a public sequence and an independently advancing visible-event clock, so hidden stressor events cannot be inferred from gaps or clock shifts. The defender view omits the raw scenario hash, patch number and wall-clock timestamp, which can themselves encode or correlate with hidden changes. Ground-truth records retain these fields. Older saved events lack the isolated sequence and cannot be exported as defender events; run the scenario again to create a safe stream.
+Defender events use a public sequence and an independently advancing visible-event clock, so hidden stressor events cannot be inferred from gaps or clock shifts. The defender view omits the raw scenario hash, patch number and wall-clock timestamp, which can themselves encode or correlate with hidden changes; the observed view therefore stamps sandbox rows as ingested at their simulated time. Ground-truth records retain these fields. Older saved events lack the isolated sequence and cannot be exported as defender events; run the scenario again to create a safe stream.
 
 ## Behavioral analytics drift input
 
@@ -248,7 +248,7 @@ shows their false alarms rather than removing them.
 (empty means a profile that found nothing) of `{dimension, score, explanation, evidence_event_ids}`; `profile(person, day)` shows the usual day
 (per-dimension median and scale, typical start and end, outside domains used). `Profiler.from_raw(raw_events, org, monitoring)` runs stored events through the monitored view first.
 
-Input is defender-visible events keyed by `employee_id` and an `OrgView` (`profile_org.py`: unit, role, hours and need-to-know units per person; dated tasking, surge and
+Input is observed-view events (envelope v1.1, timed by `ts`) keyed by `employee_id` and an `OrgView` (`profile_org.py`: unit, role, hours and need-to-know units per person; dated tasking, surge and
 trip records; destination kinds; each unit's own vocabulary). The profiler reads no `agent_id`, `frame`, `truth`, underscore payload key, scenario or run-start record, so an AI agent and a scripted employee are profiled alike.
 `OrgView.from_snapshot(snapshot, first_day, tasking=, surges=, travel=)` reads an OrgSnapshot (SCR-96) by attribute: people, entitlements, per-person `working_hours` and `local_hhmm`, tasking, domains, data inventory. A snapshot has no surge or trip calendar and lists only written tasking, so those come in beside it. `sandbox_org.org_from_scenario` supplies a stand-in snapshot with that surface until SCR-96 lands; then it becomes `OrgSnapshot.from_scenario`.
 

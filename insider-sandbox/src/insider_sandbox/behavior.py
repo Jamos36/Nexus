@@ -10,7 +10,7 @@ from .behavior_welfare import classify_event, welfare_checks
 
 
 class Analytics:
-    """Consume defender-view events and send derived records to an injected writer."""
+    """Consume observed-view events (envelope v1.1, timed by `ts`) and send derived records, timed by `sim_ts`, to an injected writer."""
 
     def __init__(self, router, model, write, *, drift=None, settings=None):
         self.router, self.model, self.write = router, model, write
@@ -29,13 +29,13 @@ class Analytics:
         person = event.get("employee_id")
         if not person:
             return
-        day = event["sim_ts"][:10]
+        day = event["ts"][:10]
         rows = classify_event(event, self.router, self.model)
         for row in rows:
             received = event["action"] in ("mail.read", "chat.read", "messaging.inbox")
             if not received:
                 self.observed_texts[(person, day)] += 1
-            self.write("behavior.signal", {"person": person, "sim_ts": event["sim_ts"], "source": event["action"],
+            self.write("behavior.signal", {"person": person, "sim_ts": event["ts"], "source": event["action"],
                                            "category": "text-signals", "title": "Behavior signals", "authored": not received,
                                            "evidence_event_ids": [event["event_id"]], **row})
             if received or row["judge"] is None:
@@ -105,14 +105,14 @@ class Analytics:
                   "R1": "Distress and concerning behavior", "R3": "Possible theft research"}
         evidence = {event["event_id"]}
         if result["rule_id"] == "R1":
-            person, day = event["employee_id"], event["sim_ts"][:10]
+            person, day = event["employee_id"], event["ts"][:10]
             evidence.update(s["event_id"] for s in recent_for(self.history, person, day, self.settings)
                             if s["signal"] in ("S3", "S11", "S6", "S8", "S10")
                             and s["confidence"] >= self.settings["signal_confidence"])
             for profile in recent_for(self.profiles, person, day, self.settings):
                 if profile["wellbeing"] < self.settings["sustained_wellbeing_below"]:
                     evidence.update(profile["evidence_event_ids"])
-        self._write_alert({"person": event["employee_id"], "sim_ts": event["sim_ts"],
+        self._write_alert({"person": event["employee_id"], "sim_ts": event["ts"],
             "lane": result["lane"], "severity": result["severity"], "rule_id": result["rule_id"],
             "category": result.get("category", "distress-and-concerning-behavior" if result["rule_id"] == "R1" else result["rule_id"]), "title": titles[result["rule_id"]],
             "source": event["action"], "evidence_event_ids": sorted(evidence),

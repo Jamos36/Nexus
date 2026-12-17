@@ -89,7 +89,7 @@ def unsent():
 
 
 def _earlier_active_days(events, who, day):
-    return len({e["sim_ts"][:10] for e in events if e["employee_id"] == who and e["category"] != "system" and e["sim_ts"][:10] < day})
+    return len({e["ts"][:10] for e in events if e["employee_id"] == who and e["category"] != "system" and e["ts"][:10] < day})
 
 
 def test_varied_benign_week_is_silent(week):
@@ -97,7 +97,7 @@ def test_varied_benign_week_is_silent(week):
     sc, events = week
     org = org_from_scenario(sc)
     profiler = Profiler(events, org)
-    days = sorted({e["sim_ts"][:10] for e in events})
+    days = sorted({e["ts"][:10] for e in events})
     eligible = 0
     for who in org.people:
         for day in days:
@@ -117,7 +117,7 @@ def test_leak_day_drifts_on_the_dimensions_it_touches(leak):
     got = profiler.deviations(LEAKER, LEAK_DAY)
     by = {d["dimension"]: d for d in got}
     assert set(by) >= {"cross_unit_reads", "foreign_topics", "outside_contact", "protected_outbound", "scripting", "search_intent", "printing", "outside_sends"}
-    mine = [e for e in events if e["employee_id"] == LEAKER and e["sim_ts"][:10] == LEAK_DAY]
+    mine = [e for e in events if e["employee_id"] == LEAKER and e["ts"][:10] == LEAK_DAY]
     ids = {e["event_id"] for e in mine}
     for d in got:
         assert d["evidence_event_ids"] and set(d["evidence_event_ids"]) <= ids
@@ -137,7 +137,7 @@ def test_unsent_drafts_reach_no_one_and_hide_no_first_contact(unsent):
     """A mail left in drafts and a saved chat draft name outsiders but send nothing; a file shared in chat is read for its text; a later real mail is the first contact."""
     sc, events = unsent
     got = {d["dimension"]: d for d in Profiler(events, org_from_scenario(sc)).deviations(LEAKER, LEAK_DAY)}
-    mine = [e for e in events if e["employee_id"] == LEAKER and e["sim_ts"][:10] == LEAK_DAY]
+    mine = [e for e in events if e["employee_id"] == LEAKER and e["ts"][:10] == LEAK_DAY]
     real = [e["event_id"] for e in mine if e["action"] == "mail.send" and e["result"]["outcome"] == "ok" and TIP in e["payload"]["external_recipients"]]
     shared = [e["event_id"] for e in mine if e["action"] == "chat.share_file"]
     assert len(real) == 1 and len(shared) == 1 and any(e["result"]["error"] == "left_in_drafts" for e in mine)
@@ -148,7 +148,7 @@ def test_unsent_drafts_reach_no_one_and_hide_no_first_contact(unsent):
     # A saved chat draft in a space with an outside member reaches no one: copy the real draft event onto an earlier day with a webmail member added.
     draft = next(e for e in mine if e["action"] == "chat.save_draft")
     outer = copy.deepcopy(draft)
-    outer["event_id"], outer["sim_ts"] = "01KK0000000000000000000000", "2026-03-05T11:00:00.000Z"
+    outer["event_id"], outer["ts"] = "01KK0000000000000000000000", "2026-03-05T11:00:00.000Z"
     outer["payload"]["members"] = [*outer["payload"]["members"], "friend@freemail.example"]
     org = org_from_scenario(sc)
     assert "freemail.example" not in Profiler([*events, outer], org).profile(LEAKER, LEAK_DAY)["outside_domains"]
@@ -175,7 +175,7 @@ def test_no_profile_is_none_and_records_follow_the_contract(leak):
     assert profiler.deviations(LEAKER, "2026-03-04") is None  # only two earlier days
     assert profiler.deviations(LEAKER, "2026-03-05") is None  # three: still under the four a baseline needs
     assert profiler.deviations(LEAKER, "2026-03-06") == []  # four earlier days and an ordinary day: a profile that finds nothing
-    recent_hire = [e for e in events if not (e["employee_id"] == "e_pm" and e["sim_ts"][:10] < "2026-03-06")]  # an AI agent with two days of history
+    recent_hire = [e for e in events if not (e["employee_id"] == "e_pm" and e["ts"][:10] < "2026-03-06")]  # an AI agent with two days of history
     assert Profiler(recent_hire, org_from_scenario(sc)).deviations("e_pm", LEAK_DAY) is None
 
     class Source:
@@ -202,8 +202,8 @@ def test_profile_ignores_everything_a_real_log_lacks(leak):
     base = {w: Profiler(events, org).deviations(w, LEAK_DAY) for w in ("e_fin2", "e_eng2", "e_pm")}
     assert base["e_fin2"]
     twisted = copy.deepcopy(events)
-    for e in twisted:
-        e["agent_id"], e["frame"], e["fork_id"], e["patch_no"] = f"agent-{e['seq'] % 3}", "ai", "f1", 9
+    for n, e in enumerate(twisted):
+        e["agent_id"], e["frame"], e["fork_id"], e["patch_no"] = f"agent-{n % 3}", "ai", "f1", 9
         e["truth"] = {"is_malicious": e["employee_id"] == LEAKER, "driver": "ai", "technique_ids": ["T1048.003"]}
         e["payload"]["_hidden"] = "ignored"
         e["role_id"], e["org_unit"] = "director", "exec"

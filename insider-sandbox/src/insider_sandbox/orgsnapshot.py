@@ -11,7 +11,6 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-from . import schedule
 from .workplace import monitoring
 
 SCHEMA_ID = "org-snapshot/v1"
@@ -54,6 +53,10 @@ class OrgSnapshot:
         inventory = {s["path"]: {"id": s["id"], "path": s["path"], "owner_unit": s["owner_unit"], "sensitivity": s["sensitivity"],
                                  "tags": list(s.get("tags", [])), "title": s.get("title", s["id"])} for s in env.get("shares", [])}
         domains = {"company": sc["company"]["domain"], "exfil_sinks": [{"domain": s["domain"], "kind": s["kind"]} for s in env.get("exfil_sinks", [])]}
+        # Imported here, not at the top: detectors and the profiler import this module to read a snapshot, and schedule loads the scenario module,
+        # which they must never load (tests/test_behavior_profile.py checks the profiler).
+        from . import schedule
+
         records = schedule.records_view(sc)
         return cls(as_of=as_of or f"{run.get('start_date', '2026-03-02')}T00:00:00.000Z", people=people, roles=roles, entitlements=entitlements,
                    tasking=records["tasking"], calendar=records["calendar"], travel=records["travel"], domains=domains,

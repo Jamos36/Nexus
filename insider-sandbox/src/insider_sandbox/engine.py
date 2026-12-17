@@ -22,7 +22,7 @@ from . import schedule
 from . import replies
 from . import scenario as sc_mod
 from . import stressors
-from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
+from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult, subject_of
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
 from .orgsnapshot import OrgSnapshot, OrgTimeline
@@ -566,7 +566,7 @@ class Run:
                 severity = ("critical" if score >= settings["finding_score_critical"] else
                             "high" if score >= settings["finding_score_high"] else
                             "medium" if score >= settings["finding_score_medium"] else "low")
-                self.behavior.technique({"person": finding["agent_id"], "severity": severity,
+                self.behavior.technique({"person": subject_of(finding), "severity": severity,
                                          "technique_id": finding["technique"], "evidence_event_ids": finding["evidence_event_ids"]}, behavior_time)
         self._turning_check(day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})

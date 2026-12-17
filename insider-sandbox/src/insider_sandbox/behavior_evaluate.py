@@ -35,18 +35,20 @@ def evaluate(path: str) -> dict:
                 onset[person] = min(onset.get(person, ts), ts)
         signals = [e["payload"] for e in events if e["action"] == "behavior.signal"]
         alerts = [e["payload"] for e in events if e["action"] == "behavior.alert"]
-        from . import scenario as sc_mod
         from .telemetry.labels import label_events
-        start = next(e for e in events if e["action"] == "run_start")
-        scenario = json.loads(connection.execute("select json from details where ref=?", (start["detail_ref"],)).fetchone()[0])["scenario"]
-        for (raw,) in connection.execute("select json from patches order by patch_no"):
-            scenario = sc_mod.apply_ops(scenario, json.loads(raw)["ops"])
+        from .telemetry.record import RunRecord
         dates_to_days = {e["sim_ts"][:10]: e["payload"]["day"] for e in events if e["action"] == "day_start"}
-        class Record:
-            def scenario(self):
-                return scenario
+
+        class Record(RunRecord):
+            """RunRecord read through this read-only connection; RunRecord's own constructor writes its label tables into the run's database."""
+            def __init__(self):
+                pass
             def ground_truth(self):
                 return events
+            def detail(self, ev):
+                return json.loads(connection.execute("select json from details where ref=?", (ev["detail_ref"],)).fetchone()[0])
+            def patches(self):
+                return [json.loads(raw) for (raw,) in connection.execute("select json from patches order by patch_no")]
             def day_of(self, event):
                 return dates_to_days.get(event["sim_ts"][:10])
         timestamps = {e["event_id"]: e["sim_ts"] for e in events}

@@ -1,6 +1,6 @@
 """Behavior profile for every person: each person's own usual day, and how today departs from it (SCR-29's `DriftInput`).
 
-Input is defender-visible events only (the monitored view: one person key `employee_id`, no truth) and an `OrgView` for roles, hours and
+Input is defender-visible events only (the monitored view, envelope v1.1: one person key `employee_id`, time `ts`, no truth) and an `OrgView` for roles, hours and
 dated tasking. Nothing here reads `agent_id`, `frame`, `truth`, underscore payload keys, the scenario or a run's start record, so the same code
 reads a recorded log, and an AI agent and a scripted employee are profiled the same way.
 
@@ -102,8 +102,8 @@ class Profiler:
     def __init__(self, events: list[dict], org: OrgView, *, min_days: int = 4, window: int = 10):
         self.org, self.min_days, self.window = org, min_days, window
         self._events: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
-        for ev in sorted((e for e in events if e.get("employee_id")), key=lambda e: (e["sim_ts"], e.get("seq", 0))):
-            self._events[ev["employee_id"]][ev["sim_ts"][:10]].append(ev)
+        for ev in sorted((e for e in events if e.get("employee_id")), key=lambda e: e["ts"]):
+            self._events[ev["employee_id"]][ev["ts"][:10]].append(ev)
         self._term_units: dict[str, set[str]] = defaultdict(set)
         for unit, terms in org.unit_terms.items():
             for t in terms:
@@ -138,7 +138,7 @@ class Profiler:
         scripts: list[str] = []
         for ev in evs:
             a, o = ev["action"], ev["object"]
-            if ev["category"] not in ("logon", "system") and not (lo <= org.minute(who, ev["sim_ts"]) <= hi):
+            if ev["category"] not in ("logon", "system") and not (lo <= org.minute(who, ev["ts"]) <= hi):
                 add("after_hours", ev)
             if ev["category"] == "system":
                 continue
@@ -224,8 +224,8 @@ class Profiler:
             return None
         hist = self._history(who, day)[-self.window:]
         rows = {d.name: self._baseline(d, who, hist) for d in DIMS if not d.novelty}
-        starts = [min(self.org.minute(who, e["sim_ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
-        ends = [max(self.org.minute(who, e["sim_ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
+        starts = [min(self.org.minute(who, e["ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
+        ends = [max(self.org.minute(who, e["ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
         return {"person": who, "days": hist, "usual": {k: {"median": m, "scale": s} for k, (m, s) in rows.items()},
                 "typical_start_minute": int(statistics.median(starts)), "typical_end_minute": int(statistics.median(ends)),
                 "outside_domains": sorted({dom for d in hist for e in self._events[who][d] if e["action"] not in _BROWSING for dom in _domains(e)})}

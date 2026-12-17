@@ -60,7 +60,7 @@ class OrgView:
                    tasking=tuple({"assignee": t["assignee"], "from": dated(t["from_day"]), "to": dated(t["to_day"]), "access_units": tuple(t.get("units", ()))} for t in records),
                    surges=tuple({"units": tuple(c["units"]), "from": dated(c["from_day"]), "to": dated(c["to_day"])} for c in surges),
                    travel=tuple({"person": t["employee"], "from": dated(t["from_day"]), "to": dated(t["to_day"])} for t in travel),
-                   destination_kinds=outside.kinds_for({"environment": {"exfil_sinks": snap.domains.get("exfil_sinks", [])}}),
+                   destination_kinds=outside.kinds_for(snap),
                    unit_terms={u: frozenset(t) for u, t in terms.items()}, local_hhmm=getattr(snap, "local_hhmm", None))
 
     def minute(self, who: str, ts: str) -> int:

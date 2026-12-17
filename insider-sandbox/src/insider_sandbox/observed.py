@@ -106,5 +106,7 @@ def to_observed(ev: dict, org=None) -> dict:
         "service": ev["service"], "category": ev["category"], "action": ev["action"], "summary": ev["summary"],
         "detail_ref": ev["detail_ref"], "data_component": ev["data_component"],
         "object": ev["object"], "payload": ev["payload"], "result": ev["result"],
-        "source": {"feed": "sandbox", "raw_ref": ev["detail_ref"], "ingested_at": ev["wall_ts"], "adapter_version": ADAPTER_VERSION, "identity_confidence": 1.0},
+        # The sandbox feed is read the moment an event happens, on the simulated clock. The host's wall clock stays out: it would show the time a
+        # paused edit or a hidden stressor's model call took, and the defender view drops it for that reason.
+        "source": {"feed": "sandbox", "raw_ref": ev["detail_ref"], "ingested_at": ev["sim_ts"], "adapter_version": ADAPTER_VERSION, "identity_confidence": 1.0},
     }

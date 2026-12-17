@@ -308,11 +308,15 @@ def test_a_fork_keeps_the_organisation_its_prefix_was_judged_under(transferred_r
     assert child.org.person("e_fin1")["org_unit"] == "eng"
 
 
-def test_ingest_time_is_the_event_clock_and_not_the_simulated_one(t1213_run, org):
-    raw = copy.deepcopy(next(e for e in t1213_run.events() if e["action"] == "files.read"))
-    raw["wall_ts"] = "2031-01-01T00:00:00.000Z"
-    src = W.monitored_view(raw, None, org)["source"]
-    assert src["ingested_at"] == "2031-01-01T00:00:00.000Z" != raw["sim_ts"]
+def test_ingest_time_is_the_simulated_event_time_and_never_the_host_clock(t1213_run, org):
+    """SCR-67's rule that hidden events must not show in defender logs: the host clock records how long a paused edit or a hidden stressor's model
+    call took, so the sandbox feed is ingested on the simulated clock and two hosts' clocks give the same observed row."""
+    raw = next(e for e in t1213_run.events() if e["action"] == "files.read")
+    early, late = copy.deepcopy(raw), copy.deepcopy(raw)
+    early["wall_ts"], late["wall_ts"] = "2031-01-01T00:00:00.000Z", "2031-01-01T00:07:30.000Z"
+    view = W.monitored_view(late, None, org)
+    assert view["source"]["ingested_at"] == raw["sim_ts"] and "2031-01-01" not in json.dumps(view)
+    assert W.monitored_view(early, None, org) == view
 
 
 def test_the_snapshot_carries_the_calendar_travel_and_generated_tasking(scenario):
