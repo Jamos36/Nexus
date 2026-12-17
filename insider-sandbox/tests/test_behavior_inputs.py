@@ -47,6 +47,24 @@ def test_scr17_judge_preserves_confidences_and_rejects_invented_evidence():
     assert judge_signals(long_message, router, "mock:cheap")["S3"]["evidence"] == "debt help"
 
 
+def test_captain_evidence_choices_are_short_exact_source_spans():
+    text = "The bills are overdue. " + "I cannot pay the rent and utilities " * 7
+    response = {s: {"confidence": 0, "evidence": ""} for s in SIGNALS}
+
+    class ObservingRouter:
+        def complete_json(self, model, system, messages, schema, attempt):
+            self.schema = schema
+            return {"text": json.dumps(response)}
+
+    router = ObservingRouter()
+    judge_signals(text, router, "mock:cheap")
+    spans = router.schema["properties"]["S3"]["properties"]["evidence"]["enum"]
+    assert spans[0] == ""
+    assert spans[1] == "The bills are overdue."
+    assert all(span in text and len(span) <= 160 for span in spans)
+    assert len(spans) == 4
+
+
 def test_captain_scr90_drift_is_supplied_not_inferred():
     class Source:
         def deviations(self, person, day):

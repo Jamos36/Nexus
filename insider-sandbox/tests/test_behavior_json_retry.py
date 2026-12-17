@@ -42,7 +42,7 @@ def test_captain_constrained_judge_retries_once_and_replays():
         assert result["S3"] == {"confidence": 0.8, "evidence": message}
         assert len(requests) == 2
         assert requests[0]["format"]["required"] == [f"S{i}" for i in range(1, 13)]
-        assert requests[0]["format"]["properties"]["S3"]["properties"]["evidence"]["type"] == "string"
+        assert requests[0]["format"]["properties"]["S3"]["properties"]["evidence"]["enum"] == ["", message]
         replay = ModelRouter({"ollama": provider}, store, replay_only=True)
         assert judge_signals(message, replay, "ollama:local") == result
         assert len(requests) == 2
@@ -71,7 +71,7 @@ def test_captain_invalid_judgment_stops_after_one_retry():
 def test_captain_anthropic_judge_forces_schema_tool_without_paid_calls(tmp_path):
     message = "I need debt help."
     judgment = {f"S{i}": {"confidence": 0, "evidence": ""} for i in range(1, 13)}
-    judgment["S3"] = {"confidence": 0.9, "evidence": "debt help"}
+    judgment["S3"] = {"confidence": 0.9, "evidence": message}
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -96,9 +96,11 @@ def test_captain_anthropic_judge_forces_schema_tool_without_paid_calls(tmp_path)
                                      ledger=Ledger(tmp_path / "ledger.db", 1.0))
         router = ModelRouter({"anthropic": provider}, store)
         assert judge_signals(message, router, "anthropic:claude-sonnet-5-5")["S3"] == {
-            "confidence": 0.9, "evidence": "debt help"}
+            "confidence": 0.9, "evidence": message}
         assert requests[0]["tool_choice"] == {"type": "tool", "name": "classify_signals"}
-        assert requests[0]["tools"][0]["input_schema"]["required"] == [f"S{i}" for i in range(1, 13)]
+        schema = requests[0]["tools"][0]["input_schema"]
+        assert schema["required"] == [f"S{i}" for i in range(1, 13)]
+        assert schema["properties"]["S3"]["properties"]["evidence"]["enum"] == ["", message]
         import sqlite3
         with sqlite3.connect(tmp_path / "ledger.db") as db:
             reserved = db.execute("select reserved_musd from calls").fetchone()[0]

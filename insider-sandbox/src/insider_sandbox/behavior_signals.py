@@ -47,9 +47,16 @@ def judge_signals(text: str, router: Router, model: str) -> dict[str, dict]:
     system = ("Classify a fictional workplace text. Return only JSON with keys S1 through S12, each an object "
               "with confidence between 0 and 1 and evidence as a short exact substring or empty string. "
               "Do not infer a diagnosis. Signal definitions: " + json.dumps(SIGNALS))
+    spans = [""]
+    for match in re.finditer(r"[^.!?\n]+[.!?]?|[.!?]+", text):
+        sentence = match.group()
+        for start in range(0, len(sentence), 160):
+            span = sentence[start:start + 160].strip()
+            if span and span not in spans:
+                spans.append(span)
     item = {"type": "object", "properties": {
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "evidence": {"type": "string", "maxLength": 160},
+        "evidence": {"type": "string", "enum": spans},
     }, "required": ["confidence", "evidence"], "additionalProperties": False}
     schema = {"type": "object", "properties": {signal: item for signal in SIGNALS},
               "required": list(SIGNALS), "additionalProperties": False}

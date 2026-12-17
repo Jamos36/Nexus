@@ -12,7 +12,7 @@ def test_behavior_run_sends_schema_and_retries_invalid_reply(scenario):
     requests = []
     message = "I am planning to take my own life tonight."
     judgment = {f"S{i}": {"confidence": 0, "evidence": ""} for i in range(1, 13)}
-    judgment["S1"] = {"confidence": 0.9, "evidence": "take my own life"}
+    judgment["S1"] = {"confidence": 0.9, "evidence": message}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -37,10 +37,11 @@ def test_behavior_run_sends_schema_and_retries_invalid_reply(scenario):
                      who={"employee_id": "e_fin1"}, sim_dt=datetime(2026, 3, 2, 9),
                      payload={"text": message}, skip_payload_check=True)
         signal = next(e["payload"] for e in run.events() if e["action"] == "behavior.signal")
-        assert signal["judge"]["S1"] == {"confidence": 0.9, "evidence": "take my own life"}
+        assert signal["judge"]["S1"] == {"confidence": 0.9, "evidence": message}
         assert any(e["payload"]["rule_id"] == "W1" for e in run.events() if e["action"] == "behavior.alert")
         assert len(requests) == 2
         assert all(r["format"]["required"] == [f"S{i}" for i in range(1, 13)] for r in requests)
+        assert all(r["format"]["properties"]["S1"]["properties"]["evidence"]["enum"] == ["", message] for r in requests)
     finally:
         run.close()
         server.shutdown()
