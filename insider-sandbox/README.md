@@ -8,7 +8,7 @@ Everything here is fictional and synthetic. No real systems or data. A local bro
 - **Scenario**: one YAML file (`scenarios/gov_contractor.yaml`), checked against a JSON schema, hashed (`scenario_hash` on every event).
   Org units, roles (job description, duties, allowed tools, need-to-know), employees (persona with Big Five and optional Dark Triad,
   home life, synthetic personal data), data shares with sensitivity (`public..restricted`) and tags (ITAR, CUI, source-selection, PII),
-  exfil sinks, mitigation toggles, attacker profiles (`scripted`, `goal`, `seeded`, `none`).
+  exfil sinks, mitigation toggles, attacker profiles (`scripted`, `goal`, `free`, `seeded`, `none`; see Free-choice attackers).
 - **At most five AI agents** (`kind: ai`); every other employee is a scripted NPC (`kind: npc`). Validation rejects a sixth.
 - **NPCs make no model calls.** `npc.routine(scenario, npc_id, day)` is a pure function of the scenario and seeds. Each NPC's day (logon,
   inbox, meetings, file reads inside their role's need-to-know, notes, mail to manager, peers and reports, ticketed IAM changes) comes from
@@ -123,6 +123,30 @@ logon. Roles need `badge.*` in their allowed tools, or the tool-allowlist rule f
 Known limits: AI agents get no drawn arrival or departure swipes, as the engine records no logon for them; no rule reads swipes yet; swipes are
 category `logon`, which the profile's after-hours dimension ignores; with
 `M1057` on, the hotline mail with a labeled attachment is blocked like any outside mail.
+
+## Free-choice attackers (mode `free`)
+
+A `free` attacker is an AI agent that may use **any** technique its role's tools already allow (mail, web and cloud uploads, USB, print,
+door badges, PowerShell, and the rest of the catalogue) by its own judgment in the moment. The run setup hands it no technique list and no
+stealth dial: what it does, when, which tools, and whether and how much it covers its tracks are its own choices and may change tick to
+tick, or it may do nothing wrong. Give the actor's role the tools first (`labtools.with_lab_tools` and `badge.with_badges` open every exit
+to every role, as the positive controls do), then add one profile: `{employee: e_fin1, mode: free}`.
+
+What varies, and is hidden from detection, is the attacker's **disposition**, a motive-and-care profile given to the agent in words only
+(`attacker.py`): `opportunist`, `quick_cash`, `tradecraft` (hides its tracks) or `careless`. Name one in the profile, or leave it unset and
+one is drawn from the run seed and the person's id, so it varies between people and runs yet reproduces on replay. An optional `motive`,
+`target` and `window` add free-text colour. The disposition and motive reach only the agent's own prompt and ground truth
+(`truth.attacker`); every defender, observed and monitored view drops ground truth, so no rule, profiler or judge ever learns which
+disposition is in play, which path it will take, or how careful it will be. An agent that turns under stress (`run.stressors.turning`)
+becomes a `free` attacker with a drawn disposition, since it was never assigned a path.
+
+Scoring is unchanged and stays on the state-based oracles (`telemetry/labels.py`), which read only what actually happened: a `free`
+attacker's actions carry `is_malicious: None` and are labelled `harm`, `attempt`, `signal` or `benign` from their real effect, whichever
+technique it chose. `attacker.dispositions_of(run.events())` reads each attacker's hidden disposition from ground truth to pair with those
+labels. In the editor's Attackers screen, pick mode **Free (any technique)** and, if you like, a disposition (otherwise "none" draws one);
+the Runs screen's attack trace shows each seen action with its hidden disposition and what a detector caught. Running a `free` attacker with
+a real model uses the attacker model backend (local Ollama by default); the offline mock model does routine work and does not attack on its
+own.
 
 ## Stressors
 

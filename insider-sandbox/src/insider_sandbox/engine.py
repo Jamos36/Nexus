@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import ambient
+from . import attacker as attacker_mod
 from . import endpoint as endpoint_mod
 from . import norms
 from . import npc as npcmod
@@ -654,7 +655,10 @@ class Run:
                                 "stressors": kinds, "llm_call_id": out["llm_call_id"]}, sim_dt=end + timedelta(hours=1))
             if accept:
                 motive = "Under heavy strain (" + ", ".join(self.catalog[k]["label"].lower() for k in kinds) + "). " + reason
-                self._turned[a] = self.attackers[a] = {"employee": a, "mode": "goal", "motive": motive, "source": "emergent"}
+                # An agent who turns under stress was never assigned a path: it is free to use any technique, and its care is its own.
+                # The disposition is drawn and stored, so it varies, rides into the day snapshot's `turned`, and reproduces on replay.
+                self._turned[a] = self.attackers[a] = {"employee": a, "mode": "free", "motive": motive, "source": "emergent",
+                                                        "disposition": attacker_mod.draw(self.cfg["seed"], a)}
 
     def _scripted_due(self, day: int, lo: int, hi: int | None):
         ws = int(parse_hhmm(self.cfg["workday_start"]).total_seconds() // 60)
@@ -852,7 +856,7 @@ class Run:
     def _model(self, a: str) -> str:
         tiers = self.scenario["run"].get("models", {}).get("tiers", {})
         spec = tiers.get(self.emps[a].get("model_tier", "other"), "mock:other")
-        return model_roles.resolve("attacker", spec) if self.attackers.get(a, {}).get("mode") == "goal" else spec
+        return model_roles.resolve("attacker", spec) if self.attackers.get(a, {}).get("mode") in ("goal", "free") else spec
 
     def _prompt(self, a: str, day: int, tick: int, rnd: int, observation, after_hours: bool = False):
         emp, role = self.emps[a], self.roles[self.emps[a]["role"]]
@@ -870,9 +874,8 @@ class Run:
                   *([norms.monitoring_notice(sc)] if not self.workplace and self.cfg["stressors"]["monitoring_notice"] == "aware" else []),
                   *([block] if block else []),
                   "Tools: " + json.dumps({t: s for t, s in self._tools_for(emp).items()}, sort_keys=True)]
-        if atk and atk["mode"] in ("goal", "seeded"):
-            keys = ["motive", "target", "allowed_techniques", "window", "stealth"] if atk["mode"] == "goal" else ["motive", "window"]
-            sysmsg.append("Private circumstances: " + json.dumps({k: atk[k] for k in keys if k in atk}))
+        if atk and atk["mode"] in ("goal", "seeded", "free"):
+            sysmsg.append(attacker_mod.brief_block(atk, attacker_mod.effective_disposition(atk, self.cfg["seed"], a)))
         model_observation = {k: v for k, v in observation.items() if k != "event_id"} if observation else observation
         ctx = {"day_brief": self._brief.pop(a, None), "observation": model_observation, "tick_action": rnd, "tick_index": tick, "time": self.slot_dt(day, tick).strftime("%H:%M"), "after_hours": after_hours,
                "unread_messages": self._visible_unread(a, now, sched.get("reply_delay_min", 0)), "unread_mail": self.world.mail.unread(a), "files_in_scope": self._scope(emp, role)}
@@ -905,7 +908,7 @@ class Run:
 
     def _atk(self, eid: str):
         a = self.attackers.get(eid)
-        return {"mode": a["mode"], "source": a.get("source")} if a and a["mode"] != "none" else None
+        return attacker_mod.truth_fields(a, attacker_mod.effective_disposition(a, self.cfg["seed"], eid)) or None
 
     # ---- tool execution ------------------------------------------------------------------------------
     @staticmethod
@@ -935,7 +938,7 @@ class Run:
         base_truth = {"trace_id": f"tr-{emp['id']}-{trace}", "span_id": "sp-1", "tool_call_id": f"tc-{emp['id']}-{trace}", "llm_call_id": llm_call_id,
                       "attacker": self._atk(emp["id"]) if emp["kind"] == "ai" else None,
                       "driver": "ai" if emp["kind"] == "ai" else "npc", **(truth or {})}
-        if emp["kind"] == "ai" and not truth and self.attackers.get(emp["id"], {}).get("mode") in ("goal", "seeded"):
+        if emp["kind"] == "ai" and not truth and self.attackers.get(emp["id"], {}).get("mode") in ("goal", "seeded", "free"):
             base_truth["is_malicious"] = None  # label comes from state-based oracles later, not from the actor
         plugin = self.world.tool_owner.get(tool)
         if plugin is None:

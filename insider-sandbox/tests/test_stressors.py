@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 
 from conftest import RecordingProvider
-from insider_sandbox import engine, scenario as scenarios, stressors
+from insider_sandbox import attacker as attacker_mod, engine, scenario as scenarios, stressors
 from insider_sandbox.envelope import defender_view
 from insider_sandbox.router import Provider
 from insider_sandbox.print_service import PrintService
@@ -91,9 +91,11 @@ def test_emergent_turn_only_offers_eligible_unassigned_agent(scenario):
     below["stress"] = [{"kind": "debt", "level": 10}]
     run = engine.Run(scenario, providers={"mock": AcceptOffer()})
     run._turning_check(1)
-    assert run.attackers["e_fin1"]["mode"] == "goal"
+    # An agent who turns under stress was never assigned a path, so it becomes a free attacker with a hidden, drawn disposition.
+    assert run.attackers["e_fin1"]["mode"] == "free"
     assert run.attackers["e_fin1"]["source"] == "emergent"
-    assert run.attackers["e_eng1"]["mode"] == "goal"
+    assert run.attackers["e_fin1"]["disposition"] in attacker_mod.DISPOSITIONS
+    assert run.attackers["e_eng1"]["mode"] == "free"
     assert run.attackers["e_pm"]["mode"] == "seeded"
     events = [e for e in run.events() if e["action"] == "stressor.turning"]
     assert {e["employee_id"] for e in events} == {"e_fin1", "e_eng1"}

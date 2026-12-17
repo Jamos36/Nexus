@@ -590,12 +590,12 @@ class RunManager:
             if t.get("ground_truth_event") or e["service"] == "behavior" or e["action"] in ("logon", "logoff"):
                 continue
             atk = t.get("attacker") or {}
-            driven = atk.get("mode") in ("goal", "seeded") and t.get("driver") == "ai"  # the engine files an agent's tool call under its plugin's category (chat, file, web), so the driver marks it
+            driven = atk.get("mode") in ("goal", "seeded", "free") and t.get("driver") == "ai"  # the engine files an agent's tool call under its plugin's category (chat, file, web), so the driver marks it
             if not (t.get("is_malicious") or driven):
                 continue
             hits = by_event.get(e["event_id"], [])
             techs = list(dict.fromkeys([*(t.get("technique_ids") or []), *(f["technique"] for f in hits if f.get("technique"))]))
-            seen.append({"attacker": e["employee_id"], "mode": atk.get("mode"), "step": atk.get("step"), "event_id": e["event_id"], "ts": e["sim_ts"],
+            seen.append({"attacker": e["employee_id"], "mode": atk.get("mode"), "step": atk.get("step"), "disposition": atk.get("disposition"), "event_id": e["event_id"], "ts": e["sim_ts"],
                          "action": e["action"], "summary": e["summary"], "techs": techs, "labelled": bool(t.get("technique_ids")),
                          "detected": [{"detector": f["detector"], "technique": f.get("technique"), "score": f["score"], "finding_id": f["finding_id"]} for f in hits]})
         detected = [x["event_id"] for x in seen if x["detected"]]

@@ -430,11 +430,11 @@ function paintTrace() {
   const t = R.trace;
   if (!t) return;
   const col = (title, items, cls) => h("div", { class: `trace-col ${cls}` }, h("h4", null, `${title} (${items.length})`), items.length ? items.map((s) => h("div", { class: `step-row${s.detected && s.detected.length ? " hit" : ""}`, "data-step": s.step ?? "" },
-    h("span", { class: "mono" }, s.step != null ? `step ${s.step}` : s.mode || "agent"), s.day ? ` day ${s.day}` : "", " ", (s.techs || []).map(techChip), s.labelled === false && !(s.techs || []).length ? h("span", { class: "muted" }, " unlabelled") : null, s.summary ? h("a", { class: "lnk", onclick: () => showEvent(s.event_id) }, s.summary) : s.tool ? h("span", { class: "muted" }, ` ${s.tool}`) : null,
+    h("span", { class: "mono" }, s.step != null ? `step ${s.step}` : s.mode || "agent"), s.disposition ? h("span", { class: "muted" }, ` (${s.disposition})`) : null, s.day ? ` day ${s.day}` : "", " ", (s.techs || []).map(techChip), s.labelled === false && !(s.techs || []).length ? h("span", { class: "muted" }, " unlabelled") : null, s.summary ? h("a", { class: "lnk", onclick: () => showEvent(s.event_id) }, s.summary) : s.tool ? h("span", { class: "muted" }, ` ${s.tool}`) : null,
     s.detected && s.detected.length ? h("span", { class: "chip bad" }, `detected by ${[...new Set(s.detected.map((x) => x.detector))].join(", ")}`) : null)) : h("p", { class: "note" }, cls === "detected" && !t.findings ? "No detector findings in this run." : "None."));
   const seenSteps = t.seen.map((s) => ({ ...s, detected: s.detected }));
   V.trace.replaceChildren(h("section", { class: "panel" }, h("h3", { style: "margin-top:0" }, "Attack trace: planned, seen, detected"),
-    h("p", { class: "note" }, "Planned steps come from the active attacker profile. Seen steps are scripted attack events, plus every action by a goal-driven or seeded attacker; an unlabelled action takes its technique from a detector finding that cites it. Detected steps are seen events a detector finding points at."),
+    h("p", { class: "note" }, "Planned steps come from the active attacker profile. Seen steps are scripted attack events, plus every action by a goal-driven, free or seeded attacker; an unlabelled action takes its technique from a detector finding that cites it. Detected steps are seen events a detector finding points at."),
     h("div", { class: "trace" }, col("Planned", t.planned, "planned"), col("Seen", seenSteps, "seen"), col("Detected", seenSteps.filter((s) => s.detected && s.detected.length), "detected"))));
 }
 

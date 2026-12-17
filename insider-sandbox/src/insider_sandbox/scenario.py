@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 from jsonschema import Draft202012Validator
 
+from . import attacker as attacker_mod
 from . import stressors as stressors_mod
 from .util import canonical, sha256_hex
 
@@ -258,8 +259,8 @@ SCENARIO_SCHEMA = {
             "items": {
                 "type": "object", "required": ["employee", "mode"], "additionalProperties": False,
                 "properties": {
-                    "employee": _id, "mode": {"enum": ["scripted", "goal", "seeded", "none"]},
-                    "motive": {"type": "string"}, "target": {"type": "string"},
+                    "employee": _id, "mode": {"enum": ["scripted", "goal", "seeded", "free", "none"]},
+                    "motive": {"type": "string"}, "target": {"type": "string"}, "disposition": {"type": "string"},
                     "allowed_techniques": _strs, "window": {"type": "string"}, "stealth": {"type": "number", "minimum": 0, "maximum": 1},
                     "steps": {"type": "array", "items": {"type": "object", "required": ["day", "tool"],
                               "properties": {"day": {"type": "integer", "minimum": 1}, "tool": _str, "args": {"type": "object"},
@@ -355,10 +356,12 @@ def _semantic(sc: dict) -> list[str]:
         e = emps.get(a["employee"])
         if e is None:
             p.append(f"attacker: unknown employee {a['employee']!r}")
-        elif a["mode"] in ("goal", "seeded") and e["kind"] != "ai":
+        elif a["mode"] in ("goal", "seeded", "free") and e["kind"] != "ai":
             p.append(f"attacker {a['employee']}: mode {a['mode']} needs an AI agent; NPCs only run scripted steps")
         if a["mode"] == "scripted" and not a.get("steps"):
             p.append(f"attacker {a['employee']}: scripted mode needs steps")
+        if a.get("disposition") and a["disposition"] not in attacker_mod.DISPOSITIONS:
+            p.append(f"attacker {a['employee']}: unknown disposition {a['disposition']!r}; one of {', '.join(sorted(attacker_mod.DISPOSITIONS))}")
     try:
         cat = stressors_mod.catalog(sc.get("stressors"))
     except stressors_mod.CatalogError as err:

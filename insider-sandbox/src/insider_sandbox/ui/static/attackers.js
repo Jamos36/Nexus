@@ -6,7 +6,13 @@ import { chip, picker } from "./ttp.js";
 
 const MODES = [
   { value: "scripted", label: "Scripted steps" }, { value: "goal", label: "Goal-driven" },
+  { value: "free", label: "Free (any technique)" },
   { value: "seeded", label: "Seeded (stress-driven)" }, { value: "none", label: "None (control agent)" }];
+
+// Hidden motive-and-care profiles for a free or goal attacker. Left unset (none), one is drawn from the run seed, so it varies and is unknown to the setup.
+const DISPOSITIONS = [
+  { value: "opportunist", label: "Opportunist" }, { value: "quick_cash", label: "Quick cash" },
+  { value: "tradecraft", label: "Tradecraft (hides tracks)" }, { value: "careless", label: "Careless" }];
 
 // Tool a Chimera step most likely means, by its ATT&CK tactic. The author reviews every imported step.
 const TACTIC_TOOL = { "Initial Access": "logon", Collection: "files.read", Exfiltration: "web.upload", Discovery: "files.list", Execution: "files.write" };
@@ -57,11 +63,13 @@ export function render(root, { rerender }) {
       select("Employee", a, "employee", sc.employees.filter((e) => e.id === a.employee || !used.has(e.id)).map((e) => ({ value: e.id, label: `${e.name} (${e.kind === "ai" ? "AI" : "NPC"})` })), { onchange: () => { S.sel.attacker = a.employee; rerender(); } }),
       select("Mode", a, "mode", MODES, { onchange: rerender }),
       text("Motive", a, "motive", { optional: true, area: true, cls: "full" }), text("Target", a, "target", { optional: true }),
-      text("When", a, "window", { optional: true }), num("Stealth (0-1)", a, "stealth", { min: 0, max: 1, step: 0.1, optional: true })),
+      text("When", a, "window", { optional: true }),
+      ["free", "goal"].includes(a.mode) ? select("Disposition", a, "disposition", DISPOSITIONS, { optional: true }) : num("Stealth (0-1)", a, "stealth", { min: 0, max: 1, step: 0.1, optional: true })),
     a.mode === "none" ? h("p", { class: "note" }, "This employee acts normally; the profile marks them as a control.") : null,
     a.mode === "goal" ? h("p", { class: "note" }, "A goal-driven attacker plans its own path from the motive and target, using only the allowed techniques below. The trace shows what it did.") : null,
+    a.mode === "free" ? h("p", { class: "note" }, "A free attacker may use any technique its role's tools allow and chooses its path, timing and track-covering in the moment. Its motive and care come from a disposition the setup cannot read: leave the disposition unset and one is drawn from the run seed, so it varies and stays hidden. Keep the motive and target blank to leave it fully open. The trace shows what it actually did; ground-truth labels score it.") : null,
     a.mode === "seeded" ? h("p", { class: "note" }, "Seeded: the agent receives the motive and window only; stress and opportunity decide whether it acts.") : null,
-    sc.employees.find((e) => e.id === a.employee)?.kind === "npc" && (a.mode === "goal" || a.mode === "seeded") ? h("p", { class: "status-bad" }, "Only AI agents can be goal-driven or seeded; scripted NPCs run scripted steps.") : null,
+    sc.employees.find((e) => e.id === a.employee)?.kind === "npc" && ["goal", "seeded", "free"].includes(a.mode) ? h("p", { class: "status-bad" }, "Only AI agents can be goal-driven, free or seeded; scripted NPCs run scripted steps.") : null,
     ["goal", "seeded"].includes(a.mode) || (a.allowed_techniques || []).length ? h("div", null, h("h3", null, "Allowed techniques"),
       h("div", null, (a.allowed_techniques || []).map((id) => chip(id, () => { a.allowed_techniques = a.allowed_techniques.filter((x) => x !== id); if (!a.allowed_techniques.length) delete a.allowed_techniques; touch(); rerender(); })))) : null,
     a.mode === "scripted" ? stepsEditor(a, pickedStep, rerender) : null,
@@ -69,8 +77,8 @@ export function render(root, { rerender }) {
     h("div", { style: "margin-top:10px" }, h("button", { class: "danger", id: "remove-attacker", onclick: () => { list.splice(i, 1); touch(); rerender(); } }, "Remove profile")));
 
   const side = h("section", { class: "panel" }, h("h3", { style: "margin-top:0" }, "Pick a technique"),
-    h("p", { class: "note" }, a?.mode === "scripted" ? "Add puts it on the selected step." : "Add puts it on the allowed list."),
-    picker({ pickLabel: "Add", max: 40, onPick: !a ? null : (id) => {
+    h("p", { class: "note" }, a?.mode === "free" ? "A free attacker has no technique list: it may use any technique its tools allow." : a?.mode === "scripted" ? "Add puts it on the selected step." : "Add puts it on the allowed list."),
+    picker({ pickLabel: "Add", max: 40, onPick: !a || a.mode === "free" ? null : (id) => {
       if (a.mode === "scripted" && a.steps?.length) { const st = a.steps[Math.min(pickedStep.n, a.steps.length - 1)]; const t = (st.technique_ids ??= []); if (!t.includes(id)) t.push(id); }
       else { const t = (a.allowed_techniques ??= []); if (!t.includes(id)) t.push(id); }
       touch(); S.sel.step = pickedStep.n; rerender();
