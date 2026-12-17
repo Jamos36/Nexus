@@ -225,6 +225,28 @@ python -m insider_sandbox detect benign --days 10    # varied benign run: spread
 Known limits: only the volume of NPC routines, hours and logons vary; the mix of work kinds does not change by day. Plug-in pack tasks start inside their own window (09:00-17:00 unless the pack says otherwise) and are skipped on a day that misses it; a follow-up can land a few minutes after the window. The 21 rules are unchanged, so the report
 shows their false alarms rather than removing them.
 
+## Behavior profiles (SCR-90)
+
+`profiler.Profiler(events, org)` gives every person a profile built from their own earlier days and implements SCR-29's `behavior_drift.DriftInput`:
+`deviations(person, ISO day)` returns `None` when there is no profile (unknown person, or fewer than four earlier days with activity), otherwise a list
+(empty means a profile that found nothing) of `{dimension, score, explanation, evidence_event_ids}`; `profile(person, day)` shows the usual day
+(per-dimension median and scale, typical start and end, outside domains used). `Profiler.from_raw(raw_events, org, monitoring)` runs stored events through the monitored view first.
+
+Input is defender-visible events keyed by `employee_id` and an `OrgView` (`profile_org.py`: unit, role, hours and need-to-know units per person; dated tasking, surge and
+trip records; destination kinds; each unit's own vocabulary). The profiler reads no `agent_id`, `frame`, `truth`, underscore payload key, scenario or run-start record, so an AI agent and a scripted employee are profiled alike.
+`OrgView.from_snapshot(snapshot, first_day, tasking=, surges=, travel=)` reads an OrgSnapshot (SCR-96) by attribute: people, entitlements, per-person `working_hours` and `local_hhmm`, tasking, domains, data inventory. A snapshot has no surge or trip calendar and lists only written tasking, so those come in beside it. `sandbox_org.org_from_scenario` supplies a stand-in snapshot with that surface until SCR-96 lands; then it becomes `OrgSnapshot.from_scenario`.
+
+Each of 13 dimensions turns a day's value into `(value - median of earlier days) / max(1.4826 x MAD, floor)` and reports it at its threshold (`profiler.DIMS`): `activity_volume`,
+`after_hours` (person's own hours plus 45 minutes), `cross_unit_reads` (non-public files whose owner unit is outside the person's need-to-know and tasked units), `protected_handling`,
+`foreign_topics` (chat and mail text using another unit's own file vocabulary), `outside_contact` and `new_workstation` (first use ever, so the baseline is always zero),
+`outside_sends`, `protected_outbound`, `printing` (pages), `scripting` (shell commands; the explanation names encoded, hidden, scan and web-request markers), `search_intent`
+(a fixed lexicon about reporters, anonymity, removing markings) and `privilege_changes`. Only upward departures count.
+Approval lowers expectations and is shown in the explanation: tasking removes exactly the units it names from the cross-unit and topic dimensions and halves volume, protected and print scores;
+an announced surge divides volume, sends and print scores by 2 and after-hours by 3; a recorded trip halves after-hours and mutes `new_workstation`.
+
+Known limits: the baseline is only ten days and a robust median, so the first week of a new person has no profile; a first-ever visit to a legitimate partner or unlisted destination with
+protected content raises `outside_contact` once; AI agents run by the mock model have little history; command text, process and network records stay for the endpoint part (SCR-82 endpoint-sim).
+
 ## Print service (`print_service.py`)
 
 `PrintService(scenario)` is a plug-in (pass it in `extra_plugins`) offering `print.list_printers`, `print.print_document`, `print.job_status`,
