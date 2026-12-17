@@ -34,8 +34,8 @@ def apply_resume(run, resume: dict) -> None:
     prefix = [json.loads(r[0]) for r in src.rows("select json from events where seq<=? order by seq", (seq,))]
     refs = {event["detail_ref"] for event in prefix}
     for ref in refs:
-        for r in src.rows("select ref, json from details where ref=?", (ref,)):
-            db.execute("insert into details values(?,?)", r)
+        for r in src.rows("select ref, json, ts from details where ref=?", (ref,)):
+            db.execute("insert into details(ref, json, ts) values(?,?,?)", r)
     ids = {event["event_id"] for event in prefix}
     tables = {r[0] for r in src.rows("select name from sqlite_master where type='table'")}
     if "ground_truth" in tables:

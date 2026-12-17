@@ -42,7 +42,7 @@ def workplace_plugins(scenario: dict, get_router) -> list:
 
 def monitoring_notice(scenario: dict) -> str:
     """Logon notice, true to the toggles in force: it names exactly the layers that are on."""
-    mon = W.monitoring(scenario)
+    mon = W.effective_monitoring(W.monitoring(scenario))  # metadata-only mode records no typed text, so the notice may not claim it
     layers = ["who you contact, when, and which files, pages and printers you use"]
     if mon["monitor_content"]:
         layers.append("what you type and send: chat messages, email text, drafts you delete, search words and the names of documents you print")

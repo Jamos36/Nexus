@@ -44,15 +44,23 @@ class Pseudonymizer:
         return "person-" + hmac.new(self._key, person_id.encode(), hashlib.sha256).hexdigest()[:8]
 
 
+def _latest(org_source):
+    org = org_source()
+    return org.latest if hasattr(org, "latest") else org
+
+
 class CaseBook:
-    """Cases kept in the run's store. A case names one person, a reason and who opened it."""
+    """Cases kept in the run's store. A case names one person, a reason and who opened it.
 
-    def __init__(self, store, clock: Callable[[], str] = _now):
-        self.store, self.clock = store, clock
+    `org_source` returns the run's own organisation: who may open or close a case comes from its roles and never from the caller, so a caller cannot
+    grant itself the right by passing a roster of its own."""
 
-    def open(self, org, opened_by: str, person_id: str, reason: str) -> str:
-        role = org.person(opened_by).get("role_id")
-        if role not in org.case_roles:
+    def __init__(self, store, org_source: Callable[[], object], clock: Callable[[], str] = _now):
+        self.store, self.org_source, self.clock = store, org_source, clock
+
+    def open(self, opened_by: str, person_id: str, reason: str) -> str:
+        org = _latest(self.org_source)
+        if org.person(opened_by).get("role_id") not in org.case_roles:
             raise CaseError(f"{opened_by} may not open a case")
         if not reason or not reason.strip():
             raise CaseError("a case needs a recorded reason")
@@ -64,7 +72,8 @@ class CaseBook:
                        (case_id, person_id, reason.strip(), opened_by, at))
         return case_id
 
-    def close(self, org, closed_by: str, case_id: str) -> None:
+    def close(self, closed_by: str, case_id: str) -> None:
+        org = _latest(self.org_source)
         if org.person(closed_by).get("role_id") not in org.case_roles:
             raise CaseError(f"{closed_by} may not close a case")
         self.store.put("update cases set closed_at=?, closed_by=? where case_id=? and closed_at is null", (self.clock(), closed_by, case_id))
@@ -83,39 +92,71 @@ def _local(name: str) -> str:
 
 class AnalystView:
     """Findings, profiles and events as an analyst sees them: every person's id, name, account, workstation and mail address replaced by their alias,
-    in the fields that name a person and inside any text, unless a case is open for that person."""
+    in the fields that name a person and inside any text, unless a case is open for that person.
 
-    def __init__(self, org, pseudonyms: Pseudonymizer, cases: CaseBook | None = None):
-        self.org, self.pseud, self.cases = org, pseudonyms, cases
-        self._names: dict[str, list[str]] = {}
-        for pid, p in org.people.items():
-            toks = {pid, p.get("account") or "", p.get("workstation_id") or "", p.get("name") or "", f"{_local(p['name'])}@" if p.get("name") else ""}
-            self._names[pid] = sorted((t for t in toks if t), key=len, reverse=True)
+    `org_source` returns the run's own organisation, every snapshot of it, so a person who left or moved is still hidden. A raw event (one carrying ground
+    truth) and a sealed event are refused: an analyst reads events through `monitored_view`, and sealed ones only through counsel's lane."""
 
-    def _hidden(self) -> list[str]:
-        shown = self.cases.open_persons() if self.cases else set()
-        return [p for p in self.org.people if p not in shown]
+    def __init__(self, org_source: Callable[[], object], pseudonyms: Pseudonymizer, cases: CaseBook | None = None, sealed_ids: Callable[[], set] | None = None):
+        self.org_source, self.pseud, self.cases, self.sealed_ids = org_source, pseudonyms, cases, sealed_ids
 
-    def _text(self, text: str, hidden: list[str]) -> str:
-        for pid in hidden:
-            alias = self.pseud.alias(pid)
-            for tok in self._names[pid]:
-                if tok.endswith("@"):
-                    text = re.sub(re.escape(tok), alias + "@", text, flags=re.I)
-                else:
-                    text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])", alias, text, flags=re.I)
-        return text
+    def _people(self) -> dict[str, list[str]]:
+        org = self.org_source()
+        snaps = org.snapshots if hasattr(org, "snapshots") else [org]
+        names: dict[str, set[str]] = {}
+        for snap in snaps:
+            for pid, p in snap.people.items():
+                names.setdefault(pid, set()).update({pid, p.get("account") or "", p.get("workstation_id") or "", p.get("name") or "",
+                                                     f"{_local(p['name'])}@" if p.get("name") else ""})
+        return {pid: sorted((t for t in toks if t), key=len, reverse=True) for pid, toks in names.items()}
 
     def render(self, obj):
         """A deep copy of a finding, profile, deviation or event with each hidden person replaced."""
-        hidden = self._hidden()
-        return self._walk(obj, hidden)
+        shown = self.cases.open_persons() if self.cases else set()
+        self._refuse(obj)
+        return self._walk(obj, self._pattern(shown))
 
-    def _walk(self, node, hidden):
+    def _pattern(self, shown: set[str]):
+        """One pattern for every hidden person's tokens, longest first so a full name wins over its parts, and the alias each token stands for."""
+        alias, words, locals_ = {}, [], []
+        for pid, toks in self._people().items():
+            if pid in shown:
+                continue
+            for tok in toks:
+                (locals_ if tok.endswith("@") else words).append(tok)
+                alias[tok.lower()] = self.pseud.alias(pid) + ("@" if tok.endswith("@") else "")
+        if not alias:
+            return None
+        words.sort(key=len, reverse=True)
+        locals_.sort(key=len, reverse=True)
+        parts = [rf"(?<![A-Za-z0-9_])(?:{'|'.join(map(re.escape, words))})(?![A-Za-z0-9_])"] if words else []
+        parts += [re.escape(t) for t in locals_]
+        return re.compile("|".join(parts), re.I), alias
+
+    def _refuse(self, node) -> None:
         if isinstance(node, dict):
-            return {self._text(k, hidden) if isinstance(k, str) else k: self._walk(v, hidden) for k, v in node.items()}
+            if "truth" in node and "event_id" in node:
+                raise ValueError("a raw event carries ground truth; read it through monitored_view")
+            if self.sealed_ids and node.get("event_id") in self.sealed_ids():
+                raise PermissionError("a sealed event is only read through counsel's lane")
+            for v in node.values():
+                self._refuse(v)
+        elif isinstance(node, list):
+            for v in node:
+                self._refuse(v)
+
+    @staticmethod
+    def _text(text: str, pattern) -> str:
+        if pattern is None:
+            return text
+        rx, alias = pattern
+        return rx.sub(lambda m: alias[m.group(0).lower()], text)
+
+    def _walk(self, node, pattern):
+        if isinstance(node, dict):
+            return {self._text(k, pattern) if isinstance(k, str) else k: self._walk(v, pattern) for k, v in node.items()}
         if isinstance(node, list):
-            return [self._walk(v, hidden) for v in node]
+            return [self._walk(v, pattern) for v in node]
         if isinstance(node, str):
-            return self._text(node, hidden)
+            return self._text(node, pattern)
         return node

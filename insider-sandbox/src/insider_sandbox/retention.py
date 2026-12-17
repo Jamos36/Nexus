@@ -1,22 +1,32 @@
 """Retention per layer, a purge job and a legal hold (SCR-92 checklist: retention per layer with legal holds).
 
-Five layers, each with its own period in days, because they carry different risk: raw logs hold full text and are the first to go; observed events (and the
-sealed lane, which is observed events held apart) next; behavior profiles and signals; findings and alerts; and closed cases, kept longest. The shipped
-periods are placeholders for counsel to set; for scale, OMB M-26-14 asks for 6 months searchable and 12 retrievable.
+Five layers, each with its own period in days, because they carry different risk: raw logs hold full text and are the first to go (the detail rows, and the
+bodies, commands and text the retained event rows carry inline, which are cut back to metadata when the raw period passes); observed events (and the sealed
+lane, which is observed events held apart) next; behavior profiles and signals; findings and alerts; and closed cases, kept longest. The shipped periods are
+placeholders for counsel to set; for scale, OMB M-26-14 asks for 6 months searchable and 12 retrievable.
 
 `purge` deletes only what is older than its layer's period, measured from the record's own event time against the `now` the caller gives (the sandbox runs
-on a simulated clock). A legal hold stops it entirely, and every call, held or not, writes one row to `purge_log`. Open cases are never purged. The
-sandbox's hidden ground-truth rows are evaluation data, not monitoring data, and are outside every layer.
+on a simulated clock). Each detail row carries its own event time, so its period is read from the row itself and the layers may be set in any order. One
+write transaction checks the hold, plans, deletes and logs, so a hold set through another connection either lands before the purge reads it or waits until
+the purge ends. A legal hold stops it entirely, and every call, held or not, writes one row to `purge_log`. Open cases are never purged. The sandbox's
+hidden ground-truth rows are evaluation data, not monitoring data, and are outside every layer.
 """
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
 
+from . import workplace
+
 LAYERS = ("raw_logs", "observed_events", "profiles", "findings", "cases")
 DEFAULT_DAYS = {"raw_logs": 90, "observed_events": 180, "profiles": 365, "findings": 730, "cases": 2555}
 _PROFILE_ACTIONS = ("behavior.profile", "behavior.signal")
 _FINDING_ACTIONS = ("behavior.alert",)
+# What raw-log expiry leaves in a retained row: who, when, where and how big, without what was typed or run.
+_METADATA_ONLY = {"monitor_content": True, "monitor_endpoint": True, "metadata_only": True}
+_DELETE = {"events": "delete from events where seq=?", "details": "delete from details where ref=?", "sealed": "delete from sealed_events where event_id=?",
+           "findings": "delete from findings where finding_id=?", "cases": "delete from cases where case_id=?"}
+_SCRUB = {"scrub_events": "update events set json=? where seq=?", "scrub_sealed": "update sealed_events set json=? where event_id=?"}
 
 
 class RetentionPolicy:
@@ -52,26 +62,44 @@ def set_legal_hold(store, on: bool, *, reason: str, by: str, at: str | None = No
     store.put("insert or replace into meta values('legal_hold', ?)", (json.dumps({"on": bool(on), "reason": reason.strip(), "by": by, "at": at or _stamp()}),))
 
 
+def _scrubbed(ev: dict) -> dict:
+    return workplace.apply_layers(ev, _METADATA_ONLY) or ev
+
+
 def _plan(store, policy: RetentionPolicy, now: str) -> dict[str, dict]:
-    """Per layer, the primary keys to delete from each table."""
+    """Per layer, the keys to delete from each table and the (new json, key) pairs to cut back to metadata."""
     cut = {layer: policy.cutoff(layer, now) for layer in LAYERS}
-    plan: dict[str, dict] = {layer: {"events": [], "details": [], "sealed": [], "findings": [], "cases": []} for layer in LAYERS}
+    plan: dict[str, dict] = {layer: {"events": [], "details": [], "sealed": [], "findings": [], "cases": [], "scrub_events": [], "scrub_sealed": []}
+                             for layer in LAYERS}
+    event_ts: dict[str, str] = {}
     for seq, raw in store.rows("select seq, json from events"):
         ev = json.loads(raw)
-        ref = ev.get("detail_ref")
         if (ev.get("truth") or {}).get("ground_truth_event"):
             continue
         ts = ev["sim_ts"]
-        if ts < cut["raw_logs"] and ref:
-            plan["raw_logs"]["details"].append(ref)
+        event_ts[ev.get("detail_ref")] = ts
+        if ts < cut["raw_logs"]:
+            cleaned = _scrubbed(ev)
+            if cleaned != ev:
+                plan["raw_logs"]["scrub_events"].append((json.dumps(cleaned), seq))
         if ev["service"] == "behavior":
             layer = "profiles" if ev["action"] in _PROFILE_ACTIONS else "findings" if ev["action"] in _FINDING_ACTIONS else None
         else:
             layer = "observed_events"
         if layer and ts < cut[layer]:
             plan[layer]["events"].append(seq)
-    for (eid,) in store.rows("select event_id from sealed_events where ts < ?", (cut["observed_events"],)):
-        plan["observed_events"]["sealed"].append(eid)
+    for ref, ts in store.rows("select ref, ts from details"):
+        ts = ts or event_ts.get(ref)  # a row recorded before details carried a time takes its event's
+        if ts and ts < cut["raw_logs"]:
+            plan["raw_logs"]["details"].append(ref)
+    for eid, ts, raw in store.rows("select event_id, ts, json from sealed_events"):
+        if ts < cut["observed_events"]:
+            plan["observed_events"]["sealed"].append(eid)
+        elif ts < cut["raw_logs"]:
+            ev = json.loads(raw)
+            cleaned = _scrubbed(ev)
+            if cleaned != ev:
+                plan["raw_logs"]["scrub_sealed"].append((json.dumps(cleaned), eid))
     for fid, raw in store.rows("select finding_id, json from findings"):
         if json.loads(raw)["window"]["end"] < cut["findings"]:
             plan["findings"]["findings"].append(fid)
@@ -80,24 +108,30 @@ def _plan(store, policy: RetentionPolicy, now: str) -> dict[str, dict]:
     return plan
 
 
-_DELETE = {"events": "delete from events where seq=?", "details": "delete from details where ref=?", "sealed": "delete from sealed_events where event_id=?",
-           "findings": "delete from findings where finding_id=?", "cases": "delete from cases where case_id=?"}
-
-
 def purge(store, policy: RetentionPolicy, now: str, *, dry_run: bool = False) -> dict:
-    """Delete what each layer's period has outlived. Returns {"held", "dry_run", "now", "deleted": {layer: count}}; under a legal hold nothing is deleted."""
-    held = legal_hold(store)
+    """Delete what each layer's period has outlived. Returns {"held", "dry_run", "now", "deleted": {layer: count}}; under a legal hold nothing is deleted.
+    A count is a row removed or cut back to metadata, so a second purge at the same `now` counts nothing."""
     counts = {layer: 0 for layer in LAYERS}
-    if not held:
-        plan = _plan(store, policy, now)
-        for layer in LAYERS:
-            counts[layer] = sum(len(v) for v in plan[layer].values())
-        if not dry_run:
-            with store.lock:
+    with store.lock:
+        store.db.execute("begin immediate")
+        try:
+            held = legal_hold(store)
+            if not held:
+                plan = _plan(store, policy, now)
                 for layer in LAYERS:
+                    counts[layer] = sum(len(v) for v in plan[layer].values())
+                    if dry_run:
+                        continue
                     for table, keys in plan[layer].items():
                         for k in keys:
-                            store.db.execute(_DELETE[table], (k,))
-                store.db.commit()
-    store.put("insert into purge_log(ts, now, held, dry_run, deleted) values(?,?,?,?,?)", (_stamp(), now, int(bool(held)), int(dry_run), json.dumps(counts)))
+                            if table in _SCRUB:
+                                store.db.execute(_SCRUB[table], k)
+                            else:
+                                store.db.execute(_DELETE[table], (k,))
+            store.db.execute("insert into purge_log(ts, now, held, dry_run, deleted) values(?,?,?,?,?)",
+                             (_stamp(), now, int(bool(held)), int(dry_run), json.dumps(counts)))
+            store.db.commit()
+        except BaseException:
+            store.db.rollback()
+            raise
     return {"held": bool(held), "dry_run": dry_run, "now": now, "deleted": counts}

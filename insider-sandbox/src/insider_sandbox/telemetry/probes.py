@@ -41,7 +41,8 @@ def probe_defender_view(rec: RunRecord) -> ProbeResult:
     technique ids, attacker motive or stress details written in truth."""
     gt, dv = rec.ground_truth(), rec.defender()
     problems = []
-    if len(dv) != sum(1 for e in gt if not e["truth"].get("ground_truth_event")):
+    sealed = rec.sealed_event_ids()
+    if len(dv) != sum(1 for e in gt if not e["truth"].get("ground_truth_event") and e["event_id"] not in sealed):
         problems.append("defender view dropped or kept the wrong events")
     secrets = {t for e in gt for t in e["truth"].get("technique_ids", [])}
     sc = rec.scenario()

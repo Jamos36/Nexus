@@ -29,10 +29,14 @@ CATEGORIES = {
     "misconduct-staff": {"name": "Company staff who handle misconduct", "basis": "41 U.S.C. 4712(a)(2)(G); 10 U.S.C. 4701(a)(2)(G)"},
 }
 
-# Tools that carry a report: a message sent, a page opened or a form or file sent to a site. A search names no recipient, and a share link or a mail rule
-# is a standing channel, so neither is here.
-SEALABLE_ACTIONS = frozenset({"mail.send", "web.open_page", "web.fetch", "web.submit_form", "web.upload_file", "web.upload", "web.download",
-                              "chat.post", "chat.reply_in_thread", "chat.share_file", "chat.start_dm"})
+# Everything that carries or copies a report: a message sent, composed, edited, deleted, discarded or read, a page opened or a form or file sent to a
+# site, and the workstation's own lookups and connections to a protected host. A search names no recipient, and a share link or a mail rule is a
+# standing channel, so neither is here.
+SEALABLE_ACTIONS = frozenset({"mail.send", "mail.compose", "mail.discard_draft", "mail.read", "messaging.send",
+                              "web.open_page", "web.fetch", "web.submit_form", "web.upload_file", "web.upload", "web.download",
+                              "chat.post", "chat.reply_in_thread", "chat.share_file", "chat.start_dm", "chat.save_draft", "chat.discard_draft",
+                              "chat.edit", "chat.delete", "chat.read", "chat.react",
+                              "endpoint.dns_query", "endpoint.net_connect"})
 _ADDRESS_FIELDS = ("to", "cc", "bcc", "external_recipients", "members")
 
 
@@ -59,52 +63,88 @@ def _within(domain: str, suffixes: Iterable[str]) -> bool:
 def _addresses(ev: dict) -> list[str]:
     p = ev["payload"]
     out: list[str] = []
-    for f in _ADDRESS_FIELDS:
+    for f in _ADDRESS_FIELDS + (("from",) if ev["action"] == "mail.read" else ()):
         v = p.get(f)
         out += [a.lower() for a in (v if isinstance(v, list) else [v]) if isinstance(a, str) and "@" in a]
-    if isinstance(p.get("to"), str) and "@" in p["to"]:
-        out.append(p["to"].lower())
     return sorted(set(out))
 
 
 def _domains(ev: dict) -> list[str]:
     p, dest = ev["payload"], ev["result"]["dest"]
-    out = [p["domain"].lower()] if isinstance(p.get("domain"), str) and p["domain"] else []
+    out = [p[k].lower() for k in ("domain", "query_name", "dest_host") if isinstance(p.get(k), str) and p[k]]
     if dest.get("domain"):
         out.append(dest["domain"].lower())
     return sorted(set(out))
 
 
-def match(ev: dict, recipients: list[dict]) -> list[str]:
+def match(ev: dict, recipients: list[dict], company_domain: str | None = None) -> list[str]:
     """Ids of the protected recipients an event reaches, or [] when the event is not a sealed disclosure.
 
-    Sealed means: a sealable tool, at least one protected recipient reached, and no outside recipient that is not protected. A company mailbox listed by
-    local part counts only when the mail does not mark it external."""
+    Sealed means: a sealable tool, at least one protected recipient reached, and no outside recipient that is not protected. An address is outside when
+    the event lists it as external, when it is the one outside destination the tool names, or, in a chat (which lists no external recipients), when it
+    is not on the company's domain; with no company domain known a chat address that is not protected counts as outside, so nothing is sealed by
+    mistake. A company mailbox listed by local part counts only when the mail does not mark it external. A destination that repeats a protected
+    address's own domain is the same recipient, not another one."""
     if ev["action"] not in SEALABLE_ACTIONS or not recipients:
         return []
-    p = ev["payload"]
-    external = {a.lower() for a in (p.get("external_recipients") or []) if isinstance(a, str)}
+    dest = ev["result"]["dest"]
+    external = {a.lower() for a in (ev["payload"].get("external_recipients") or []) if isinstance(a, str)}
+    chat = ev["action"].startswith("chat.")
+    dest_dom = (dest.get("domain") or "").lower() if dest.get("external") else None
     hit: set[str] = set()
+    covered: set[str] = set()
     stray = False
     for addr in _addresses(ev):
-        dom = addr.rsplit("@", 1)[1]
+        local, dom = addr.split("@", 1)
         ids = {r["id"] for r in recipients if addr in {a.lower() for a in r.get("addresses", [])} or _within(dom, r.get("domains", []))
-               or (addr not in external and addr.split("@", 1)[0] in r.get("local_parts", []))}
+               or (addr not in external and local in r.get("local_parts", []))}
         if ids:
             hit |= ids
-        elif addr in external:
+            covered.add(dom)
+        elif addr in external or dom == dest_dom or (chat and (company_domain is None or dom != company_domain.lower())):
             stray = True
     for dom in _domains(ev):
         ids = {r["id"] for r in recipients if _within(dom, r.get("domains", []))}
         if ids:
             hit |= ids
-        elif ev["result"]["dest"].get("external") and dom == (ev["result"]["dest"].get("domain") or "").lower():
+        elif dom not in covered and dom == dest_dom:
             stray = True
     return [] if stray else sorted(hit)
 
 
-def is_sealed(ev: dict, recipients: list[dict] | None = None) -> bool:
-    return bool(match(ev, default_recipients() if recipients is None else recipients))
+def sealed_by(ev: dict, org=None) -> list[str]:
+    """`match` under the protected-recipient policy in force when the event happened: `org` is an OrgSnapshot, an OrgTimeline (read at the event's
+    time) or None for the sandbox default."""
+    if org is None:
+        return match(ev, default_recipients())
+    snap = org.at(ev.get("ts") or ev["sim_ts"]) if hasattr(org, "at") else org
+    return match(ev, snap.protected_recipients, snap.company_domain)
+
+
+def is_sealed(ev: dict, org=None) -> bool:
+    return bool(sealed_by(ev, org))
+
+
+class AnalystBus:
+    """The bus as a detector sees it: the stream and lookups without sealed events. The run's own bus keeps them for ground truth and replay."""
+
+    def __init__(self, bus, lane: "SealedLane"):
+        self._bus, self._lane = bus, lane
+
+    def stream(self, since_seq: int = 0) -> list[dict]:
+        sealed = self._lane.sealed_ids()
+        return [e for e in self._bus.stream(since_seq) if e["event_id"] not in sealed]
+
+    def get(self, event_id: str) -> dict | None:
+        return None if event_id in self._lane.sealed_ids() else self._bus.get(event_id)
+
+    def detail(self, ref: str) -> dict:
+        if ref.removeprefix("event:") in self._lane.sealed_ids():
+            raise KeyError(ref)
+        return self._bus.detail(ref)
+
+    def __getattr__(self, name):
+        return getattr(self._bus, name)
 
 
 class SealedAccessDenied(PermissionError):
@@ -119,68 +159,78 @@ class SealedLane:
     """Sealed events and the log of who asked for them, kept in the run's store.
 
     The lane holds a copy of the event; the sandbox's own event table keeps its ground-truth row for evaluation and replay, but nothing an analyst reads
-    (rules, profiles, findings, analytics) sees the event, because `monitored_view` drops it."""
+    (rules, profiles, findings, analytics) sees the event: `monitored_view` drops it and detectors read the bus through `AnalystBus`.
 
-    def __init__(self, store, clock: Callable[[], str] = _now):
-        self.store, self.clock = store, clock
+    `org_source` is a callable returning the run's own organisation (an OrgSnapshot or OrgTimeline). Roles come from it and never from the caller, so a
+    caller cannot grant itself counsel by passing its own roster."""
+
+    def __init__(self, store, org_source: Callable[[], object], clock: Callable[[], str] = _now):
+        self.store, self.org_source, self.clock = store, org_source, clock
+
+    def _snapshot(self):
+        org = self.org_source()
+        return org.latest if hasattr(org, "latest") else org
 
     # ---- intake ---------------------------------------------------------------------------------------
     def intake(self, ev: dict, recipient_ids: list[str]) -> None:
         self.store.put("insert or ignore into sealed_events(event_id, ts, recipients, json) values(?,?,?,?)",
                        (ev["event_id"], ev.get("ts") or ev["sim_ts"], json.dumps(recipient_ids), json.dumps(ev)))
 
-    def attach(self, bus, recipients_at: Callable[[str], list[dict]]) -> None:
-        """Seal every event the bus publishes from now on. `recipients_at(ts)` is the protected list in force at an event's time."""
+    def attach(self, bus) -> None:
+        """Seal every event the bus publishes from now on, under the policy in force at the event's time."""
         def on_event(ev: dict) -> None:
-            if ev["service"] == "behavior":
-                return
-            ids = match(ev, recipients_at(ev["sim_ts"]))
-            if ids:
+            if ev["service"] != "behavior" and (ids := sealed_by(ev, self.org_source())):
                 self.intake(ev, ids)
         bus.subscribe(on_event)
 
-    def backfill(self, events: Iterable[dict], recipients_at: Callable[[str], list[dict]]) -> None:
+    def backfill(self, events: Iterable[dict]) -> None:
         """Seal events a forked run copied in without publishing them."""
         for ev in events:
-            ids = [] if ev["service"] == "behavior" else match(ev, recipients_at(ev["sim_ts"]))
-            if ids:
+            if ev["service"] != "behavior" and (ids := sealed_by(ev, self.org_source())):
                 self.intake(ev, ids)
 
-    # ---- counts anyone may read -----------------------------------------------------------------------
+    # ---- what anyone may read: how many, and which ids are excluded from analyst reads ------------------------
     def count(self) -> int:
         return self.store.rows("select count(*) from sealed_events")[0][0]
+
+    def sealed_ids(self) -> set[str]:
+        return {r[0] for r in self.store.rows("select event_id from sealed_events")}
 
     # ---- counsel access -------------------------------------------------------------------------------
     def _log(self, who: str, role: str | None, action: str, event_id: str | None, purpose: str, granted: bool, why: str) -> None:
         self.store.put("insert into seal_access_log(ts, who, role, action, event_id, purpose, granted, reason) values(?,?,?,?,?,?,?,?)",
                        (self.clock(), who, role, action, event_id, purpose, int(granted), why))
 
-    def _authorize(self, org, who: str, action: str, event_id: str | None, purpose: str) -> None:
-        role = org.person(who).get("role_id")
-        if role not in org.counsel_roles:
+    def _authorize(self, who: str, action: str, event_id: str | None, purpose: str) -> str:
+        snap = self._snapshot()
+        role = snap.person(who).get("role_id")
+        if role not in snap.counsel_roles:
             self._log(who, role, action, event_id, purpose, False, "not a counsel role")
             raise SealedAccessDenied(f"{who} is not a counsel role; the attempt is logged")
         if not purpose or not purpose.strip():
             self._log(who, role, action, event_id, purpose or "", False, "no purpose given")
             raise SealedAccessDenied("opening a sealed event needs a recorded purpose; the attempt is logged")
+        return role
 
-    def open(self, org, who: str, event_id: str, purpose: str) -> dict:
-        self._authorize(org, who, "open", event_id, purpose)
+    def open(self, who: str, event_id: str, purpose: str) -> dict:
+        role = self._authorize(who, "open", event_id, purpose)
         rows = self.store.rows("select json from sealed_events where event_id=?", (event_id,))
-        role = org.person(who).get("role_id")
         if not rows:
             self._log(who, role, "open", event_id, purpose, False, "no such sealed event")
             raise KeyError(event_id)
         self._log(who, role, "open", event_id, purpose, True, "")
         return json.loads(rows[0][0])
 
-    def ids(self, org, who: str, purpose: str) -> list[str]:
+    def ids(self, who: str, purpose: str) -> list[str]:
         """Which events are sealed is itself something a reprisal could use, so listing them is an access."""
-        self._authorize(org, who, "list", None, purpose)
-        self._log(who, org.person(who).get("role_id"), "list", None, purpose, True, "")
+        role = self._authorize(who, "list", None, purpose)
+        self._log(who, role, "list", None, purpose, True, "")
         return [r[0] for r in self.store.rows("select event_id from sealed_events order by ts, event_id")]
 
-    def access_log(self) -> list[dict]:
+    def access_log(self, who: str, purpose: str) -> list[dict]:
+        """The log names sealed event ids, so reading it is counsel's too, and the read is itself logged."""
+        role = self._authorize(who, "audit", None, purpose)
         cols = ("ts", "who", "role", "action", "event_id", "purpose", "granted", "reason")
         rows = self.store.rows("select ts, who, role, action, event_id, purpose, granted, reason from seal_access_log order by n")
+        self._log(who, role, "audit", None, purpose, True, "")
         return [{**dict(zip(cols, r)), "granted": bool(r[6])} for r in rows]

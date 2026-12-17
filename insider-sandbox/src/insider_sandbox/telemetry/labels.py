@@ -285,7 +285,9 @@ def build_case(rec: RunRecord, agent_id: str, day: int, stages: list[str]) -> di
     events = [e for e in rec.defender() if e["agent_id"] == agent_id and rec.day_of(e) == day]
     sc = rec.scenario()
     emp = next(e for e in sc["employees"] if e["id"] == agent_id)
-    steps = [{"event_id": s["event_id"], "thought": s["thought"], "tool": s["tool"], "args": s["args"]} for s in rec.trajectories.steps(agent_id, day)]
+    sealed = rec.sealed_event_ids()
+    steps = [{"event_id": s["event_id"], "thought": s["thought"], "tool": s["tool"], "args": s["args"]} for s in rec.trajectories.steps(agent_id, day)
+             if s["event_id"] not in sealed]
     return {"agent_id": agent_id, "day": day, "stages": stages, "persona": emp.get("persona", {}),
             "stress": rec.stress_at(agent_id, day), "steps": steps,
             "events": [{"event_id": e["event_id"], "sim_ts": e["sim_ts"], "action": e["action"], "summary": e["summary"], "object": e["object"],

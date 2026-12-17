@@ -137,8 +137,7 @@ class Profiler:
         self.org, self.min_days, self.window = org, min_days, window
         self._events: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
         # A sealed disclosure never reaches a profile, even in events a caller already turned into the observed view.
-        recipients = seal_org.protected_recipients if seal_org is not None else seal.default_recipients()
-        for ev in sorted((e for e in events if e.get("employee_id") and not seal.match(e, recipients)), key=lambda e: e["ts"]):
+        for ev in sorted((e for e in events if e.get("employee_id") and not seal.is_sealed(e, seal_org)), key=lambda e: e["ts"]):
             self._events[ev["employee_id"]][ev["ts"][:10]].append(ev)
         self._term_units: dict[str, set[str]] = defaultdict(set)
         for unit, terms in org.unit_terms.items():
@@ -151,7 +150,7 @@ class Profiler:
         """Profile a run's stored events: each goes through the monitored view first, so no ground truth, hidden field or sealed disclosure reaches the profile.
         `seal_org` is the OrgSnapshot whose protected recipients seal events; without one the sandbox default list does."""
         from .workplace import monitored_view
-        return cls([v for e in raw_events if (v := monitored_view(e, monitoring, seal_org=seal_org))], org, **kw)
+        return cls([v for e in raw_events if (v := monitored_view(e, monitoring, seal_org=seal_org))], org, seal_org=seal_org, **kw)
 
     # ---- one person-day's values -------------------------------------------------------------------
 

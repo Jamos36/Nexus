@@ -1,21 +1,19 @@
-"""Intent (SCR-92 part protected-lane; checklist item "pseudonyms until a case opens"): analysts see people under stable pseudonyms by default; opening a
-case, with a recorded reason and by a role that may open one, shows that person and nobody else."""
+"""Intent (SCR-92 part protected-lane; checklist item "pseudonyms until a case opens"): analysts see people under stable pseudonyms by default, on the surfaces a
+run actually gives them; opening a case, with a recorded reason and by a role that may open one, shows that person and nobody else."""
 import json
 import re
-from pathlib import Path
 
 import pytest
 
-from insider_sandbox import scenario as sc_mod, templates as T
+from conftest import company_with_counsel
+from insider_sandbox import templates as T
+from insider_sandbox.bus import Store
 from insider_sandbox.orgsnapshot import OrgSnapshot
-from insider_sandbox.privacy import AnalystView, CaseBook, CaseError, Pseudonymizer
-from insider_sandbox.profiler import Profiler
-from insider_sandbox.sandbox_org import org_from_scenario
-from insider_sandbox.workplace import monitored_view
+from insider_sandbox.privacy import CaseError, Pseudonymizer
 
-ROOT = Path(__file__).resolve().parents[1]
-BASE = sc_mod.load(ROOT / "scenarios" / "gov_contractor.yaml")
-INSIDER = "e_fin2"
+BASE = company_with_counsel()
+ACTOR = INSIDER = T.TEMPLATES["leak-to-media"]["actor"]
+OTHER = "e_eng2"
 
 
 @pytest.fixture(scope="module")
@@ -24,20 +22,10 @@ def run():
 
 
 @pytest.fixture
-def org():
-    d = OrgSnapshot.from_scenario(BASE).to_dict()
-    for who, role in (("e_counsel", "counsel"), ("e_analyst", "security-analyst")):
-        d["people"][who] = {"id": who, "name": who.title(), "org_unit": "legal", "role_id": role, "manager": None, "account": who, "workstation_id": f"ws-{who}",
-                            "tz": "UTC", "workday": {"start": "09:00", "end": "17:00"}}
-    return OrgSnapshot.from_dict(d)
-
-
-@pytest.fixture
-def case_book(run):
-    """A case book on a copy of the run's store, so a test's cases do not leak into the next."""
-    from insider_sandbox.bus import Store
-    store = Store()
-    return CaseBook(store, clock=lambda: "2026-03-02T18:00:00.000Z"), Pseudonymizer("fixed-test-key")
+def fresh_cases(run):
+    """The run's analyst surface with no case open: a test's cases are removed again so the next test starts hidden."""
+    yield run
+    run.store.put("delete from cases")
 
 
 def _identifiers(org, who):
@@ -45,25 +33,28 @@ def _identifiers(org, who):
     return {who, p["name"], p["account"], p["workstation_id"], re.sub(r"[^a-z0-9]+", ".", p["name"].lower()).strip(".") + "@"}
 
 
-def _corpus(run, org):
-    """What an analyst is shown today: every finding, every monitored event and the insider's profile."""
-    events = [v for e in run.events() if (v := monitored_view(e, org.monitoring, org))]
-    day = events[0]["ts"][:10]
-    return {"findings": run.findings.all(), "events": events, "profile": Profiler(events, org_from_scenario(run.scenario)).profile(INSIDER, day)}
+def _named(shown, org, who):
+    return [t for t in _identifiers(org, who) if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t)}(?![A-Za-z0-9_])", shown, re.I)]
 
 
-def test_the_corpus_names_people_before_pseudonyms(run, org):
-    text = json.dumps(_corpus(run, org))
-    assert INSIDER in text and org.people[INSIDER]["name"] in text
+def _surfaces(run):
+    """What a run hands an analyst: its events, its findings and its CERT-style exports."""
+    return {"events": json.dumps(run.analyst_events()), "findings": json.dumps(run.analyst_findings()), "csv": json.dumps(run.analyst_csvs())}
 
 
-def test_by_default_no_person_is_named_anywhere_in_what_an_analyst_sees(run, org, case_book):
-    cases, pseud = case_book
-    shown = json.dumps(AnalystView(org, pseud, cases).render(_corpus(run, org)))
-    for who in org.people:
-        for token in _identifiers(org, who):
-            assert re.search(rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])", shown, re.I) is None, (who, token)
-    assert pseud.alias(INSIDER) in shown
+def test_the_evaluations_own_read_names_people_before_pseudonyms(run):
+    org = OrgSnapshot.from_scenario(BASE)
+    assert run.findings.all() and _named(json.dumps(run.findings.all()), org, ACTOR)
+
+
+def test_by_default_no_person_is_named_on_any_surface_an_analyst_reads(fresh_cases):
+    run, org = fresh_cases, OrgSnapshot.from_scenario(BASE)
+    for name, shown in _surfaces(run).items():
+        assert shown.strip("{}[]\"") != ""
+        for who in org.people:
+            assert _named(shown, org, who) == [], (name, who)
+    alias = run.analyst.pseud.alias(ACTOR)
+    assert alias in _surfaces(run)["findings"] and alias in _surfaces(run)["events"]
 
 
 def test_an_alias_is_stable_per_person_distinct_between_people_and_changes_with_the_key():
@@ -72,36 +63,57 @@ def test_an_alias_is_stable_per_person_distinct_between_people_and_changes_with_
     assert a.alias("e_fin2") != b.alias("e_fin2") and re.fullmatch(r"person-[0-9a-f]{8}", a.alias("e_fin2"))
 
 
-def test_opening_a_case_shows_that_person_and_no_one_else(run, org, case_book):
-    cases, pseud = case_book
-    view = AnalystView(org, pseud, cases)
-    cases.open(org, "e_counsel", INSIDER, "tip reviewed by counsel, matter 14")
-    shown = json.dumps(view.render(_corpus(run, org)))
-    assert INSIDER in shown and pseud.alias(INSIDER) not in shown
-    other = "e_eng2"
-    assert other not in shown and pseud.alias(other) in shown
+def test_opening_a_case_shows_that_person_and_no_one_else(fresh_cases):
+    run, org = fresh_cases, OrgSnapshot.from_scenario(BASE)
+    run.cases.open("e_counsel", INSIDER, "tip reviewed by counsel, matter 14")
+    surfaces = _surfaces(run)
+    shown = "".join(surfaces.values())
+    assert _named(shown, org, INSIDER) and run.analyst.pseud.alias(INSIDER) not in shown
+    assert _named(shown, org, OTHER) == [] and run.analyst.pseud.alias(OTHER) in surfaces["events"]
 
 
-def test_closing_the_case_hides_the_person_again(run, org, case_book):
-    cases, pseud = case_book
-    cid = cases.open(org, "e_counsel", INSIDER, "tip reviewed")
-    cases.close(org, "e_counsel", cid)
-    assert INSIDER not in json.dumps(AnalystView(org, pseud, cases).render(_corpus(run, org)))
+def test_closing_the_case_hides_the_person_again(fresh_cases):
+    run, org = fresh_cases, OrgSnapshot.from_scenario(BASE)
+    cid = run.cases.open("e_counsel", INSIDER, "tip reviewed")
+    run.cases.close("e_counsel", cid)
+    assert _named("".join(_surfaces(run).values()), org, INSIDER) == []
 
 
-def test_a_case_needs_a_role_that_may_open_one_a_reason_and_a_real_person(org, case_book):
-    cases, _ = case_book
+def test_a_case_needs_a_role_that_may_open_one_a_reason_and_a_real_person(fresh_cases):
+    run = fresh_cases
     with pytest.raises(CaseError):
-        cases.open(org, "e_analyst", INSIDER, "just looking")
+        run.cases.open("e_ethics", INSIDER, "just looking")  # support staff
     with pytest.raises(CaseError):
-        cases.open(org, "e_counsel", INSIDER, "   ")
+        run.cases.open(INSIDER, INSIDER, "opening a case on myself")
+    with pytest.raises(CaseError):
+        run.cases.open("e_counsel", INSIDER, "   ")
     with pytest.raises(KeyError):
-        cases.open(org, "e_counsel", "e_nobody", "reason")
-    assert cases.all() == []
+        run.cases.open("e_counsel", "e_nobody", "reason")
+    assert run.cases.all() == []
 
 
-def test_the_key_is_kept_in_the_store_so_one_store_gives_one_alias(run):
-    from insider_sandbox.bus import Store
+def test_roles_come_from_the_runs_own_organisation_not_from_the_caller(fresh_cases):
+    run = fresh_cases
+    with pytest.raises(TypeError):
+        run.cases.open(OrgSnapshot.from_scenario(BASE), "e_counsel", INSIDER, "own roster")
+    with pytest.raises(TypeError):
+        run.cases.close(OrgSnapshot.from_scenario(BASE), "e_counsel", "case-x")
+
+
+def test_the_view_refuses_a_raw_event_and_a_sealed_one(run):
+    org_hotline = T.run(BASE, "hotline-report", "scripted", run_id="pseud-hotline")
+    raw = org_hotline.events()[0]
+    with pytest.raises(ValueError):
+        org_hotline.analyst.render(raw)
+    sealed = next(e for e in org_hotline.events() if e["event_id"] in org_hotline.sealed.sealed_ids())
+    with pytest.raises(ValueError):  # a raw sealed event carries truth, so the first refusal fires; a view of one would be the second
+        org_hotline.analyst.render(sealed)
+    from insider_sandbox.envelope import defender_view
+    with pytest.raises(PermissionError):
+        org_hotline.analyst.render(defender_view(sealed))
+
+
+def test_the_key_is_kept_in_the_store_so_one_store_gives_one_alias():
     store = Store()
     assert Pseudonymizer.for_store(store).alias(INSIDER) == Pseudonymizer.for_store(store).alias(INSIDER)
     assert Pseudonymizer.for_store(store).alias(INSIDER) != Pseudonymizer.for_store(Store()).alias(INSIDER)

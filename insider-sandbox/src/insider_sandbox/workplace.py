@@ -74,7 +74,7 @@ _SPECS: dict[str, tuple[dict, dict]] = {
     "mail.compose": (_obj({"draft_id": _s, "folder": _s, **_MAIL_ADDR, **_MAIL_BODY}), {"subject": CONTENT, "body": CONTENT}),
     "mail.send": (_obj({"message_id": _s, "folder": _s, **_MAIL_ADDR, **_MAIL_BODY}, {"draft_id": _ns}),
                   {"subject": CONTENT, "body": CONTENT, "draft_id": ENDPOINT}),
-    "mail.discard_draft": (_obj({"draft_id": _s, "subject": _s, "body": _s}), {"draft_id": ENDPOINT, "subject": CONTENT, "body": CONTENT}),
+    "mail.discard_draft": (_obj({"draft_id": _s, "subject": _s, "body": _s}, _MAIL_ADDR), {"draft_id": ENDPOINT, "subject": CONTENT, "body": CONTENT}),
     "mail.move": (_obj({"message_id": _s, "from_folder": _s, "folder": _s}), {}),
     "mail.delete": (_obj({"message_id": _s, "folder": _s, "purge": {"type": "boolean"}}), {}),
     "mail.set_rule": (_obj({"rule": _obj({"condition": _s, "action": _s, "forward_to": _ns})}), {}),
@@ -152,7 +152,7 @@ def monitoring(scenario: dict) -> dict:
 
 # Text a person typed or a program ran that no payload schema marks as content: lab tools write these fields unmarked. Metadata-only mode removes them too.
 TEXT_FIELDS = {"shell.run": ("command",), "notes.write": ("text",), "memory.write": ("text",), "ai.assistant.query": ("prompt",),
-               "ai.kb.query": ("question",), "ai.kb.edit": ("text",), "messaging.send": ("body",)}
+               "ai.kb.query": ("question",), "ai.kb.edit": ("text",), "messaging.send": ("body",), "invalid_action": ("raw",)}
 
 
 def _layers_on(mon: dict | None) -> set[str]:
@@ -165,21 +165,25 @@ def _layers_on(mon: dict | None) -> set[str]:
     return on
 
 
-def monitored_view(ev: dict, mon: dict | None = None, org=None, *, seal_org=None) -> dict | None:
-    """The defender view after the monitoring toggles, as envelope v1.1: fields of a switched-off layer disappear, metadata stays.
+_URL_QUERY = re.compile(r"((?:https?:)?//[^\s?#\"'<>]*)\?[^\s#\"'<>]*", re.I)
 
-    Everyone looks alike to a defender: v1.1 has no agent_id or frame, so an AI agent and a scripted employee cannot be told apart. With an
-    OrgSnapshot, unit, role and time zone come from it, as they would from HR.
 
-    A disclosure to a protected recipient returns None: it is sealed (see `seal`) and no analyst surface reads it. The recipient list is the
-    one on `org`, else on `seal_org`, else the sandbox default; a caller with no snapshot still seals.
-    """
-    out = drop_private(ev) if is_observed(ev) else defender_view(ev)
-    if out is None:
-        return None
-    src = org if org is not None else seal_org
-    if _seal.match(out, src.protected_recipients if src is not None else _seal.default_recipients()):
-        return None
+def _no_queries(node):
+    """The same value with the query string cut from every URL in any nested string; a query holds what a person searched for or typed."""
+    if isinstance(node, str):
+        return _URL_QUERY.sub(r"", node)
+    if isinstance(node, dict):
+        return {k: _no_queries(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_no_queries(v) for v in node]
+    return node
+
+
+def apply_layers(out: dict, mon: dict | None) -> dict | None:
+    """The monitoring toggles applied to one defender-view row (envelope v1 or v1.1): fields of a switched-off layer disappear, metadata stays. None
+    for a row only a switched-off endpoint layer would see. Metadata-only mode also removes the text fields no schema marks (`TEXT_FIELDS`), the
+    model output an invalid action carries, and every URL's query string, in the payload, the summary and the error."""
+    out = {**out, "payload": dict(out["payload"])}
     on = _layers_on(mon)
     action = out["action"]
     marks = MARKS.get(action)
@@ -190,10 +194,35 @@ def monitored_view(ev: dict, mon: dict | None = None, org=None, *, seal_org=None
         out["payload"] = {k: v for k, v in out["payload"].items() if marks.get(k, METADATA) in on}
         if has_content and CONTENT not in on:
             out["summary"] = f"{action} (content not monitored)"
-    if (mon or {}).get("metadata_only") and action in TEXT_FIELDS:
-        out["payload"] = {k: v for k, v in out["payload"].items() if k not in TEXT_FIELDS[action]}
-        out["summary"] = f"{action} (text not monitored)"
-    return to_observed(out, org)
+    if (mon or {}).get("metadata_only"):
+        if action in TEXT_FIELDS:
+            out["payload"] = {k: v for k, v in out["payload"].items() if k not in TEXT_FIELDS[action]}
+            out["summary"] = f"{action} (text not monitored)"
+        out["payload"], out["summary"] = _no_queries(out["payload"]), _no_queries(out["summary"])
+        out["result"] = {**out["result"], "error": _no_queries(out["result"]["error"])}
+    return out
+
+
+def effective_monitoring(mon: dict | None) -> dict:
+    """The two layers as they really are: metadata-only mode switches content off whatever monitor_content says."""
+    mon = mon or {}
+    return {"monitor_content": mon.get("monitor_content", True) and not mon.get("metadata_only"), "monitor_endpoint": mon.get("monitor_endpoint", True)}
+
+
+def monitored_view(ev: dict, mon: dict | None = None, org=None, *, seal_org=None) -> dict | None:
+    """The defender view after the monitoring toggles, as envelope v1.1: fields of a switched-off layer disappear, metadata stays.
+
+    Everyone looks alike to a defender: v1.1 has no agent_id or frame, so an AI agent and a scripted employee cannot be told apart. With an
+    OrgSnapshot, unit, role and time zone come from it, as they would from HR.
+
+    A disclosure to a protected recipient returns None: it is sealed (see `seal`) and no analyst surface reads it. The recipient policy is the
+    one on `org`, else on `seal_org` (an OrgSnapshot or OrgTimeline), else the sandbox default; a caller with no snapshot still seals.
+    """
+    out = drop_private(ev) if is_observed(ev) else defender_view(ev)
+    if out is None or _seal.is_sealed(out, org if org is not None else seal_org):
+        return None
+    out = apply_layers(out, mon)
+    return None if out is None else to_observed(out, org)
 
 
 def monitored_detail(detail: dict, mon: dict | None = None) -> dict:
@@ -451,10 +480,10 @@ def _write(columns, rows) -> str:
     return buf.getvalue()
 
 
-def export_csvs(events: list[dict], mon: dict | None = None) -> dict[str, str]:
+def export_csvs(events: list[dict], mon: dict | None = None, seal_org=None, render=None) -> dict[str, str]:
     """CERT r4.2-style email.csv and http.csv plus chat.csv and print.csv, built from the monitored defender view only."""
     mon = mon or {}
-    views = [v for v in (monitored_view(e, mon) for e in events) if v]
+    views = [render(v) if render else v for v in (monitored_view(e, mon, seal_org=seal_org) for e in events) if v]
     email, http, chat, prt = [], [], [], []
     for v in views:
         p, a = v["payload"], v["action"]

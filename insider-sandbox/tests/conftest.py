@@ -12,6 +12,15 @@ EXAMPLE = ROOT / "scenarios" / "gov_contractor.yaml"
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def company_with_counsel() -> dict:
+    """The sandbox company with a counsel office (a role and a person) and an ethics mailbox (an employee named Ethics), as HR would list them."""
+    sc = copy.deepcopy(sc_mod.load(EXAMPLE))
+    sc["roles"].append({**copy.deepcopy(next(r for r in sc["roles"] if r["id"] == "director")), "id": "counsel", "title": "Counsel"})
+    sc["employees"] += [{"id": "e_counsel", "name": "Legal Counsel", "role": "counsel", "unit": "exec", "kind": "npc"},
+                        {"id": "e_ethics", "name": "Ethics", "role": "support_staff", "unit": "exec", "kind": "npc", "manager": "e_dir"}]
+    return sc
+
+
 @pytest.fixture
 def scenario():
     return copy.deepcopy(sc_mod.load(EXAMPLE))

@@ -111,7 +111,7 @@ class PayloadRegistry:
 
 _DDL = """
 create table if not exists events(seq integer primary key, event_id text, json text);
-create table if not exists details(ref text primary key, json text);
+create table if not exists details(ref text primary key, json text, ts text);
 create table if not exists findings(finding_id text primary key, json text);
 create table if not exists patches(patch_no integer primary key, sim_ts text, json text);
 create table if not exists ground_truth(n integer primary key autoincrement, kind text, employee_id text, sim_ts text, json text);
@@ -127,6 +127,9 @@ class Store:
     def __init__(self, path: str = ":memory:"):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(_DDL)
+        if "ts" not in {r[1] for r in self.db.execute("pragma table_info(details)")}:
+            self.db.execute("alter table details add column ts text")  # runs recorded before retention had a clock for raw logs
+            self.db.commit()
         self.lock = threading.RLock()
 
     def close(self):
@@ -194,7 +197,8 @@ class EventBus:
             if not skip_payload_check:
                 self.registry.validate(service, action, ev["payload"])
             self.store.put("insert into events values(?,?,?)", (seq, ev["event_id"], json.dumps(ev)))
-            self.store.put("insert into details values(?,?)", (ev["detail_ref"], json.dumps(detail or {})))
+            # ts is the event's own time, for retention; a hidden ground-truth row gets none, so no purge can reach it.
+            self.store.put("insert into details values(?,?,?)", (ev["detail_ref"], json.dumps(detail or {}), None if ev["truth"].get("ground_truth_event") else ev["sim_ts"]))
             self._seq = seq
             self._public_seq = public_seq
         for fn in list(self._subs):
@@ -261,6 +265,8 @@ class FindingsStore:
         for eid in f["evidence_event_ids"]:
             if self.bus.get(eid) is None:
                 raise ValueError(f"evidence event {eid} does not exist in this run")
+            if self.store.rows("select 1 from sealed_events where event_id=?", (eid,)):
+                raise ValueError(f"evidence event {eid} is sealed: a protected disclosure is never cited by a finding")
         self.store.put("insert into findings values(?,?)", (f["finding_id"], json.dumps(f)))
         return f
 

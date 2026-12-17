@@ -1,6 +1,8 @@
 """Intent (SCR-92 part protected-lane; checklist item "retention per layer with legal holds"): raw logs, observed events, profiles, findings and cases each
 have their own retention period; a purge job deletes only what a layer's period has outlived; a legal hold stops it; every purge call is logged."""
 import json
+import sqlite3
+import threading
 from datetime import datetime
 
 import pytest
@@ -17,6 +19,7 @@ WHEN = {"A": datetime(2026, 5, 28, 9), "B": datetime(2026, 5, 20, 9), "C": datet
 HOTLINE_MAIL = {"to": ["tips@oig-hotline.example"], "external_recipients": ["tips@oig-hotline.example"], "subject": "report", "body": "overbilling",
                 "attachments": []}
 TEXT = "I am struggling with debt."
+BODY = "overbilling"
 
 
 @pytest.fixture
@@ -43,46 +46,72 @@ def run(scenario):
 def _state(run):
     rows = [json.loads(r[0]) for r in run.store.rows("select json from events order by seq")]
     real = [e for e in rows if not e["truth"].get("ground_truth_event")]
+    sealed = [json.loads(r[0]) for r in run.store.rows("select json from sealed_events")]
 
     def day(e):
         return e["sim_ts"][5:10]
     return {"observed": sorted({day(e) for e in real if e["service"] != "behavior"}),
             "profiles": sorted({day(e) for e in real if e["action"] in ("behavior.profile", "behavior.signal")}),
             "alerts": sorted({day(e) for e in real if e["action"] == "behavior.alert"}),
-            "details": len(run.store.rows("select ref from details")), "sealed": sorted(r[0][5:10] for r in run.store.rows("select ts from sealed_events")),
+            "details": sorted({r[0][5:10] for r in run.store.rows("select ts from details where ts is not null")}),
+            "sealed": sorted(r[0][5:10] for r in run.store.rows("select ts from sealed_events")),
+            # The days on which a retained row still carries what was typed or sent, inline in its payload or summary.
+            "text": sorted({day(e) for e in [*real, *sealed] if TEXT in json.dumps(e) or BODY in json.dumps(e)}),
             "findings": sorted(json.loads(r[0])["window"]["end"][5:10] for r in run.store.rows("select json from findings")),
             "cases": sorted(r[0] for r in run.store.rows("select case_id from cases")),
-            "truth": len(run.store.rows("select n from ground_truth")), "hidden": len(rows) - len(real)}
+            "truth": len(run.store.rows("select n from ground_truth")), "hidden": len(rows) - len(real),
+            "hidden_details": len(run.store.rows("select ref from details where ts is null"))}
 
 
 def test_each_layer_loses_only_what_its_own_period_has_outlived(run):
     before = _state(run)
     assert before["observed"] == ["03-02", "04-10", "05-20", "05-28"] and before["sealed"] == before["observed"]
-    assert before["profiles"] == before["observed"] and before["alerts"] == before["observed"]
+    assert before["profiles"] == before["observed"] and before["alerts"] == before["observed"] and before["text"] == before["observed"]
     out = retention.purge(run.store, RetentionPolicy(DAYS), NOW)
     after = _state(run)
     assert out["held"] is False
     assert after["observed"] == ["05-20", "05-28"] and after["sealed"] == ["05-20", "05-28"]
     assert after["profiles"] == ["04-10", "05-20", "05-28"] and after["alerts"] == ["04-10", "05-20", "05-28"]
     assert after["findings"] == ["04-10"] and after["cases"] == ["new-closed", "still-open"]
-    assert (after["truth"], after["hidden"]) == (before["truth"], before["hidden"])
+    assert (after["truth"], after["hidden"], after["hidden_details"]) == (before["truth"], before["hidden"], before["hidden_details"])
     assert out["deleted"]["cases"] == 1 and out["deleted"]["findings"] == 1 + before["alerts"].count("03-02")
 
 
-def test_raw_logs_go_before_the_events_they_describe(run):
+def test_raw_expiry_removes_what_was_typed_from_retained_rows_and_the_sealed_copy_not_just_the_detail_row(run):
+    """The chat text and the mail body sit in the event rows and the sealed copy, and not only in the detail row: at the raw period they go from all three,
+    while the rows stay (who, when, where, how big) until the observed period."""
     retention.purge(run.store, RetentionPolicy(DAYS), NOW)
+    after = _state(run)
+    assert after["text"] == ["05-28"] and after["observed"] == ["05-20", "05-28"] and after["details"] == ["05-28"]
+    kept = run.bus.get(run.ev["B"]["event_id"])
+    assert kept["employee_id"] == "e_fin1" and kept["action"] == "chat.post" and kept["sim_ts"] == run.ev["B"]["sim_ts"] and TEXT not in json.dumps(kept)
     with pytest.raises(KeyError):
         run.bus.detail(run.ev["B"]["detail_ref"])
-    assert run.bus.get(run.ev["B"]["event_id"]) is not None
-    assert run.bus.detail(run.ev["A"]["detail_ref"])["text"] == TEXT
+    assert run.bus.detail(run.ev["A"]["detail_ref"])["text"] == TEXT and TEXT in json.dumps(run.bus.get(run.ev["A"]["event_id"]))
 
 
 def test_a_dry_run_reports_what_a_purge_would_delete_and_deletes_nothing(run):
     before = _state(run)
     dry = retention.purge(run.store, RetentionPolicy(DAYS), NOW, dry_run=True)
-    # Two days of a chat and a mail event, plus the two sealed copies of the mails.
     assert _state(run) == before and dry["dry_run"] is True and dry["deleted"]["observed_events"] == 6
     assert retention.purge(run.store, RetentionPolicy(DAYS), NOW)["deleted"] == dry["deleted"]
+
+
+def test_a_second_purge_at_the_same_time_finds_nothing_left_to_delete(run):
+    retention.purge(run.store, RetentionPolicy(DAYS), NOW)
+    again = retention.purge(run.store, RetentionPolicy(DAYS), NOW)
+    assert set(again["deleted"].values()) == {0}
+
+
+def test_layers_set_in_either_order_each_keep_their_own_rows_and_strand_no_detail(run):
+    """Observed events outlive raw logs by default; reverse that and a detail row survives the event it described, then goes on its own age."""
+    reversed_days = {**DAYS, "raw_logs": 60, "observed_events": 5}
+    retention.purge(run.store, RetentionPolicy(reversed_days), NOW)
+    mid = _state(run)
+    assert mid["observed"] == ["05-28"] and mid["details"] == ["04-10", "05-20", "05-28"]  # details of the deleted events remain, each by its own age
+    assert set(retention.purge(run.store, RetentionPolicy(reversed_days), NOW)["deleted"].values()) == {0}
+    later = retention.purge(run.store, RetentionPolicy(reversed_days), "2026-08-01T00:00:00.000Z")
+    assert later["deleted"]["raw_logs"] > 0 and _state(run)["details"] == []
 
 
 def test_a_legal_hold_stops_the_purge_and_lifting_it_lets_the_purge_run(run):
@@ -125,3 +154,37 @@ def test_the_cli_refuses_to_purge_a_held_run_and_purges_it_once_released(scenari
     capsys.readouterr()
     assert main(purge) == 0 and json.loads(capsys.readouterr().out)["deleted"]["observed_events"] == 1
     assert main(["purge", str(tmp_path), "--now", NOW, "--days", "observed_events=0"]) == 2
+
+
+def test_a_hold_set_through_another_connection_while_a_purge_runs_waits_for_it_and_cannot_slip_between_the_check_and_the_deletes(scenario, tmp_path, monkeypatch):
+    """The purge reads the hold, plans and deletes in one write transaction; a hold that arrives from another connection in the middle is held off until the
+    purge has finished, so the purge cannot delete under a hold that was already in force when its deletes ran."""
+    from insider_sandbox.bus import Store
+    run = engine.Run(scenario, run_dir=str(tmp_path), behavior=True)
+    run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, sim_dt=WHEN["D"], payload={"text": "x"},
+                 skip_payload_check=True)
+    other = Store(str(tmp_path / "run.db"))
+    setter = threading.Thread(target=retention.set_legal_hold, args=(other, True), kwargs={"reason": "notice", "by": "e_counsel"})
+    seen = {}
+    real_plan = retention._plan
+
+    def plan_while_a_hold_arrives(store, policy, now):
+        setter.start()
+        setter.join(0.5)
+        seen["waited"] = setter.is_alive()
+        return real_plan(store, policy, now)
+    monkeypatch.setattr(retention, "_plan", plan_while_a_hold_arrives)
+    out = retention.purge(run.store, RetentionPolicy({"observed_events": 20, "raw_logs": 20}), NOW)
+    setter.join(10)
+    assert seen["waited"] is True and out["held"] is False and out["deleted"]["observed_events"] == 1
+    assert retention.legal_hold(run.store)["by"] == "e_counsel"
+    other.close()
+    run.close()
+
+
+def test_a_purge_that_fails_part_way_deletes_nothing_and_logs_nothing(run, monkeypatch):
+    before = _state(run)
+    monkeypatch.setitem(retention._DELETE, "cases", "delete from no_such_table where case_id=?")
+    with pytest.raises(sqlite3.OperationalError):
+        retention.purge(run.store, RetentionPolicy(DAYS), NOW)
+    assert _state(run) == before and run.store.rows("select n from purge_log") == []

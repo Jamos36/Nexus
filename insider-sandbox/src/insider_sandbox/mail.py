@@ -44,6 +44,9 @@ def _rank(att: dict) -> tuple:
     return (bool(att["tags"]), ("public", "internal", "confidential", "restricted").index(att["sensitivity"]))
 
 
+_ADDRESS_KEYS = ("to", "cc", "bcc", "external_recipients")  # a discarded draft names who it was for, so a draft of a protected report is sealed with it
+
+
 class MailService(ServicePlugin):
     name = "mail"
 
@@ -411,7 +414,7 @@ class MailService(ServicePlugin):
             return self._err("mail.discard_draft", {"draft_id": did, "subject": "", "body": ""}, "no_such_draft", f"draft {did} not found")
         del self.boxes[me]["msgs"][did]
         return ToolResult(f"discarded draft '{m['subject'][:40]}'", category="email", object=self._obj(m["attachments"]),
-                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"]},
+                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"], **{k: v for k, v in self._mp(m, "Drafts").items() if k in _ADDRESS_KEYS}},
                           result={"bytes": len(m["body"])}, detail={"content": m["body"]}, data_component="Application Log: Application Log Content")
 
     def _move(self, ctx, me, args):
