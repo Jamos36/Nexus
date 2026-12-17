@@ -31,10 +31,27 @@ def _docstrings(tree: ast.AST) -> set[int]:
     return ids
 
 
+def _dunder(v: str) -> bool:
+    return len(v) > 4 and v.startswith("__") and v.endswith("__")
+
+
+def _is_key(node: ast.AST, parents: dict) -> bool:
+    """Whether a string is used as a mapping key (subscript, .get/.pop/.setdefault argument, `in` test, dict literal key) rather than as a Python name such as `__name__`."""
+    up = parents.get(id(node))
+    if isinstance(up, ast.Subscript) or (isinstance(up, ast.Index) if hasattr(ast, "Index") else False):
+        return True
+    if isinstance(up, ast.Call) and isinstance(up.func, ast.Attribute) and up.func.attr in {"get", "pop", "setdefault", "__getitem__"}:
+        return True
+    if isinstance(up, ast.Compare) and any(isinstance(o, (ast.In, ast.NotIn)) for o in up.ops):
+        return True
+    return isinstance(up, ast.Dict) and node in up.keys
+
+
 def violations(source: str) -> list[str]:
     """Every read of a sim-only field, underscore payload key or forbidden import in a module's source, as 'line: what'."""
     tree = ast.parse(source)
     skip = _docstrings(tree)
+    parents = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
     out = []
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
@@ -42,7 +59,7 @@ def violations(source: str) -> list[str]:
             v = node.value
             if v in SIM_ONLY or v.split(".")[0] in SIM_ONLY and "." in v:
                 out.append(f"{line}: reads {v!r}")
-            elif v.startswith("_") and not (v.startswith("__") and v.endswith("__")) or v.startswith("payload._"):
+            elif v.startswith("_") and (not _dunder(v) or _is_key(node, parents)) or v.startswith("payload._"):
                 out.append(f"{line}: reads underscore-prefixed payload key {v!r}")
         elif isinstance(node, ast.Attribute) and node.attr in SIM_ONLY:
             out.append(f"{line}: reads .{node.attr}")
@@ -69,6 +86,10 @@ def test_guarded_modules_include_the_detectors_and_exclude_only_the_harness():
 @pytest.mark.parametrize("path", guarded_files(), ids=lambda p: p.name)
 def test_guarded_module_reads_only_the_observed_view(path):
     assert violations(path.read_text(encoding="utf-8")) == []
+
+
+def test_a_python_dunder_name_is_not_a_payload_key():
+    assert violations('if __name__ == "__main__": pass') == []
 
 
 def test_a_nested_detection_module_is_guarded(tmp_path):
@@ -99,6 +120,9 @@ def test_a_nested_detection_module_is_guarded(tmp_path):
     ('from insider_sandbox import scenario', "imports"),
     ('from insider_sandbox import workplace, engine as e', "imports"),
     ('ev["payload"]["__private"]', "underscore"),
+    ('ev["payload"]["__private__"]', "underscore"),
+    ('ev["payload"].get("__private__")', "underscore"),
+    ('"__private__" in ev["payload"]', "underscore"),
 ])
 def test_an_added_read_fails_the_guard(added, expect):
     clean = (SRC / "detection" / "rules.py").read_text(encoding="utf-8")

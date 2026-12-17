@@ -88,7 +88,7 @@ def _in_scope(snap, employee_id: str, obj_owner: str, sensitivity: str | None) -
 def label_events(rec: RunRecord) -> list[dict]:
     """State-first event labels from the ground-truth stream and the scenario (shares, roles, workday end)."""
     sc = rec.scenario()
-    emps = {e["id"]: e for e in [*rec.base_scenario()["employees"], *sc["employees"]]}  # simulation-only facts (kind, persona) outlive a leaver; who works where comes from the dated snapshot
+    emps = rec.employees_ever()  # simulation-only facts (kind, persona) outlive a leaver and cover a joiner who left again; who works where comes from the dated snapshot
     honey = {s["path"] for s in sc["environment"]["shares"] if s.get("honeytoken")}
     timeline = rec.org_timeline()  # each person's own shift as HR held it at the event, the same schedule the rules judge by
     domains: dict[int, tuple] = {}

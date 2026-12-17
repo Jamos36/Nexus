@@ -77,6 +77,15 @@ class RunRecord:
     def patches(self) -> list[dict]:
         return [json.loads(r[0]) for r in self.store.rows("select json from patches order by patch_no")]
 
+    def employees_ever(self) -> dict[str, dict]:
+        """Every employee any version of the scenario held, latest entry winning, so a joiner or leaver between two patches is still known to the evaluation."""
+        sc, seen = self.base_scenario(), {}
+        seen.update({e["id"]: e for e in sc["employees"]})
+        for p in self.patches():
+            sc = sc_mod.apply_ops(sc, p["ops"])
+            seen.update({e["id"]: e for e in sc["employees"]})
+        return seen
+
     def scenario(self) -> dict:
         """The scenario as it stands after every patch the record holds."""
         sc = self.base_scenario()

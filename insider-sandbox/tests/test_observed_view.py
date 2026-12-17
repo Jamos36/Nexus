@@ -286,6 +286,22 @@ def test_labels_judge_scope_by_the_organisation_at_the_event(transferred_run):
     assert flagged == [1, 1]  # the two engineering reads while in finance; on day 2, in engineering, the same reads are in scope
 
 
+def test_labels_cover_an_employee_who_joined_and_left_between_two_patches(transferred_run):
+    rec = RunRecord.of(transferred_run)
+    base = copy.deepcopy(rec.base_scenario())
+    temp = {**copy.deepcopy(next(e for e in base["employees"] if e["id"] == "e_fin1")), "id": "e_temp", "kind": "ai", "model_tier": "key"}
+    next(e for e in base["employees"] if e["kind"] == "ai")["kind"] = "npc"  # the scenario allows five AI agents
+    patches = [{"patch_no": 1, "sim_ts": "2026-03-02T08:00:00.000Z", "ops": [{"op": "add", "path": "employees", "value": temp}]},
+               {"patch_no": 2, "sim_ts": "2026-03-03T08:00:00.000Z", "ops": [{"op": "remove", "path": "employees[id=e_temp]"}]}]
+    truth_free = [e for e in copy.deepcopy(rec.ground_truth()) if e["action"] == "run_start" or (e["employee_id"] == "e_fin1" and e["action"] == "files.read")]
+    for e in truth_free:
+        if e["action"] != "run_start":
+            e["employee_id"], e["truth"]["is_malicious"] = "e_temp", None
+    rec.base_scenario, rec.patches, rec.ground_truth = (lambda: base), (lambda: patches), (lambda: truth_free)
+    assert "e_temp" not in [e["id"] for e in rec.scenario()["employees"]] and "e_temp" in rec.employees_ever()  # neither the first nor the last roster holds them
+    assert {l["agent_id"] for l in labels.label_events(rec)} == {"e_temp"}  # judged although in neither roster
+
+
 def test_a_fork_keeps_the_organisation_its_prefix_was_judged_under(transferred_run):
     child = fork(transferred_run, 2, "after-transfer")
     assert [s.person("e_fin1")["org_unit"] for s in child.org_timeline.snapshots] == ["fin", "eng"]
