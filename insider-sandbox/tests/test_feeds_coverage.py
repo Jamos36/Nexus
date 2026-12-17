@@ -1,6 +1,8 @@
-"""Intent (SCR-92 part feed-adapters): a real public sample of each recorded format parses, and each adapter's declared coverage per envelope field
-(full, partial or none) is what the sample shows. Sysmon, PowerShell 4104 and Windows Security are read from unmodified OTRF Security Datasets records
-(MIT licence, see fixtures/feeds/NOTICE.md); the other formats have no public recording, so their samples are written to each product's documented layout."""
+"""Intent (SCR-92 part feed-adapters): each adapter's declared coverage per envelope field (full, partial or none) is what its samples show.
+Sysmon, PowerShell 4104 and Windows Security are read from unmodified OTRF Security Datasets records (MIT licence, see fixtures/feeds/NOTICE.md). The
+other formats are read from files written to each product's documented layout: CERT r4.2 is public but its archive is too large to ship or fetch here, so
+its sample is six invented rows in the published column layout, and the SIEM, mail, proxy, DLP and badge formats have no public recording. Those samples show
+the adapters parse the documented layout, not that a real export parses; a real export of each is the gap the report names."""
 from pathlib import Path
 
 import pytest

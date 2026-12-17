@@ -375,10 +375,10 @@ needed: `ToolResult.system_events`, `ServicePlugin.day_end` and `ServicePlugin.r
 
 ## Recorded feeds (`feeds/`)
 
-`python -m insider_sandbox ingest --org-dir DIR --input FEED=PATH[,tz=Zone][,skew=SECONDS] ... [--lateness-minutes 60] [--out events.jsonl] [--json]` reads recorded logs
+`python -m insider_sandbox ingest --org-dir DIR --input FEED=PATH[,tz=Zone][,skew=SECONDS] ... [--lateness-minutes 60] [--out events.jsonl] [--json]` (`--out` also writes `events.jsonl.lanes.json`, the event ids of each lane) reads recorded logs
 into observed-view events (envelope v1.1) and prints, per feed, how many records it read, its skew, and its declared coverage per envelope field (`full`, `partial` or `none`;
 `!` marks a field where the data showed something else), then the gaps and how each identity was resolved. `--org-dir` holds the CSV/JSON files `OrgSnapshot.from_files` reads:
-`hr` (required), `roles`, `tickets`, `timecards`, `charge_codes`, `ad_groups`, `share_acls`, `data_owners`, `export_roster`, `leases`, `domains.json` (see `feeds/orgfiles.py`).
+`hr` (required), `roles`, `tickets` (with `member` and `group` filled, a ticket approves that one group change),  `timecards`, `charge_codes`, `ad_groups`, `share_acls`, `data_owners`, `export_roster`, `leases`, `domains.json` (see `feeds/orgfiles.py`).
 
 | Feed | Reads | Time in the file |
 |---|---|---|
@@ -394,6 +394,6 @@ into observed-view events (envelope v1.1) and prints, per feed, how many records
 What `ingest` does: shifts a feed by `skew=` and reports each merged feed's measured offset; orders by event time, and puts an event more than `--lateness-minutes` behind its file's
 newest (or received that long after it happened) in a separate late lane; gives each event `event_id` = ULID(time, hash(feed, raw_ref)) so a re-read gives the same ids; merges one act seen by
 several feeds (same merge key, different feeds, 120 s, compatible people) into one event whose `source.sources` cites each feed and record, keeping the strictest gate; keeps events with no
-resolvable person in the unresolved lane; and records a feed silent longer than its expected interval, while others recorded events, as a gap. `IdentityResolver` tries account (1.0),
+resolvable person in the unresolved lane (a name two people share, a shared PC, overlapping leases, or an account HR does not know never falls back to the PC or the address); keeps a monitoring product's own verdicts (`uam.rule_hit`) in a findings lane apart from activity; and records a feed silent longer than its expected interval, while others recorded events, as a gap. `IdentityResolver` tries account (1.0),
 badge and user@host (0.95), alias (0.9), device (0.7), then IP at a time from DHCP leases (0.5); system and machine accounts never resolve. `tests/fixtures/feeds/NOTICE.md` says which samples are
-real recordings (OTRF Security Datasets) and which are written to a product's documented layout.
+real recordings (OTRF Security Datasets) and which are written to a product's documented layout. The proxy log maps a POST to `web.submit_form`, a PUT to `web.upload_file`, a search URL to `web.search`, a file link to `web.download` and any other GET to `web.open_page`; its response size is `payload.response_bytes`, never `result.bytes`.

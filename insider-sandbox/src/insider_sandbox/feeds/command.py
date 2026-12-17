@@ -52,6 +52,9 @@ def format_report(res: IngestResult) -> str:
         lines.append(fld.ljust(22) + "".join(c.ljust(18) for c in cells))
     lines += ["", f"gaps: {len(res.gaps)}"]
     lines += [f"  {g['feed']}: silent {g['start']} to {g['end']} ({g['minutes']} min) while other feeds recorded {g['other_feed_events']} events" for g in res.gaps]
+    lines += [f"warning: {w}" for w in rep.get("warnings", [])]
+    if rep.get("findings"):
+        lines += ["", f"{rep['findings']} vendor findings kept apart from activity"]
     if rep["identity_methods"]:
         lines += ["", "identity routes: " + ", ".join(f"{k} {v}" for k, v in sorted(rep["identity_methods"].items()))]
     return "\n".join(lines)
@@ -66,11 +69,21 @@ def run(org_dir: str, inputs: list[str], as_of: str = DEFAULT_AS_OF, lateness_mi
             print(f"error: unknown feed {', '.join(unknown)}; feeds are {', '.join(sorted(feeds))}", file=sys.stderr)
             return 2
         org = load_dir(org_dir, as_of)
-    except (ValueError, FileNotFoundError) as e:
+    except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    res = ingest(feeds, parsed, IdentityResolver.from_org(org), org, lateness_minutes)
+    try:
+        res = ingest(feeds, parsed, IdentityResolver.from_org(org), org, lateness_minutes)
+    except (ValueError, OSError, KeyError) as e:  # a bad zone name is a KeyError from the time-zone database
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if out:
-        Path(out).write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in res.all_events()), encoding="utf-8")
+        lanes = {"events": res.events, "unresolved": res.unresolved, "late": res.late, "findings": res.findings}
+        try:
+            Path(out).write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in res.all_events()), encoding="utf-8")
+            Path(str(out) + ".lanes.json").write_text(json.dumps({k: [e["event_id"] for e in v] for k, v in lanes.items()}, indent=1), encoding="utf-8")
+        except OSError as e:
+            print(f"error: cannot write {out}: {e}", file=sys.stderr)
+            return 2
     print(json.dumps({**res.report, "gap_list": res.gaps}, indent=1) if as_json else format_report(res))
     return 0

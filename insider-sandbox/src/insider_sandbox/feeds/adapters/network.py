@@ -1,7 +1,7 @@
 """Web proxy access logs (Squid native format), DLP events (JSON lines) and badge readers (PACS, CSV).
 
-Squid native: `time elapsed client code/status bytes method URL user hierarchy/peer type`, time in epoch seconds. `bytes` is the response size, so an
-upload's own size is not known; a request for a site the proxy denied (`TCP_DENIED`) is a blocked event.
+Squid native: `time elapsed client code/status bytes method URL user hierarchy/peer type`, time in epoch seconds. `bytes` is the response size, so it
+is kept as `response_bytes` and an upload's own size stays unknown; a request for a site the proxy denied (`TCP_DENIED`) is a blocked event.
 
 DLP events: one JSON object per line with time, user, device, channel (email, web, usb, print, cloud), action (allowed, warned, blocked, overridden), policy,
 file_path, file_hash, label, tags, destination and size. They name the file and label the policy saw, which no other feed carries.
@@ -19,7 +19,12 @@ from typing import Iterator
 from .windows import _hk
 from ..core import Draft, MapContext, RawRecord, epoch_ms, external
 
-_METHODS_UP = {"POST", "PUT", "PATCH"}
+_SEARCH = re.compile(r"[?&](?:q|query|search|p)=([^&\s]+)", re.I)
+_DOWNLOAD = re.compile(r"\.(?:zip|7z|rar|exe|msi|pdf|docx?|xlsx?|pptx?|csv|iso)(?:\?|$)", re.I)
+
+
+def _base(path: str | None) -> str:
+    return (path or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
 
 
 def _host(url: str) -> str | None:
@@ -32,7 +37,7 @@ class ProxyFeed:
     version = "1"
     expected_interval_minutes = 120
     coverage = {"ts": "full", "person": "full", "account": "partial", "workstation_id": "none", "ip": "full", "object.id": "none",
-                "object.content_hash": "none", "result.bytes": "full", "result.dest": "full", "result.gate": "full", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "full", "result.gate": "full", "payload": "full"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
@@ -48,16 +53,21 @@ class ProxyFeed:
         host = _host(r["url"])
         user = None if r["user"] in ("-", "") else r["user"]
         denied = "DENIED" in code or status in ("403", "407")
-        upload = r["method"].upper() in _METHODS_UP
+        method, search = r["method"].upper(), _SEARCH.search(r["url"])
+        # The proxy sees a method and a URL, not what was sent: a POST is a form submission, a PUT or PATCH an upload, and a GET a page, a search or a download.
+        action = ("web.upload_file" if method in ("PUT", "PATCH") else "web.submit_form" if method == "POST" else "web.search" if search
+                  else "web.download" if _DOWNLOAD.search(r["url"]) else "web.open_page")
+        sends = method in ("POST", "PUT", "PATCH")
         ok = status.isdigit() and int(status) < 400
-        result = {"bytes": int(r["bytes"]), "gate": "block" if denied else "allow", "dest": {"domain": host, "external": external(host, ctx.company_domain)}}
+        result = {"gate": "block" if denied else "allow", "dest": {"domain": host, "external": external(host, ctx.company_domain)}}
         if not ok:
             result.update(outcome="error", error=f"http_{status}" if status.isdigit() and status != "000" else code)
-        return [Draft(ts=epoch_ms(r["time"]), action="web.upload" if upload else "web.fetch", category="web", service="web", ip=r["client"],
+        return [Draft(ts=epoch_ms(r["time"]), action=action, category="web", service="web", ip=r["client"],
                       account=user.rsplit("\\", 1)[-1].lower() if user else None, hints={"account": user, "ip": r["client"]},
                       summary=f"{r['method']} {r['url'][:80]}", data_component="Network Traffic: Network Connection Creation",
-                      result=result,
-                      payload={"url": r["url"], "domain": host, "method": r["method"], "status": status, "cache_code": code})]
+                      result=result, merge_key=f"xfer|{host}" if sends else None,
+                      payload={"url": r["url"], "domain": host, "method": r["method"], "status": status, "cache_code": code,
+                               "response_bytes": int(r["bytes"]), **({"query": search.group(1)} if action == "web.search" else {})})]
 
 
 _CHANNELS = {"email": ("mail.send", "mail", "email"), "web": ("web.upload", "web", "web"), "usb": ("usb.copy", "web", "file"),
@@ -93,12 +103,14 @@ class DlpFeed:
             tags.append(label.upper())
         path, host = r["file_path"], r.get("device")
         dest = r.get("destination")
-        key = {"usb": f"usbcopy|{_hk(host)}|{path.lower()}", "web": f"upload|{_hk(host)}|{path.rsplit(chr(92), 1)[-1].lower()}"}.get(r["channel"])
+        key = {"usb": f"usbcopy|{_hk(host)}|{path.lower()}", "web": f"upload|{_hk(host)}|{_base(path)}",
+               "print": f"print|{_hk(host)}|{_base(path)}"}.get(r["channel"])
+        alt = [f"xfer|{dest.lower()}"] if r["channel"] == "web" and dest else []  # the proxy saw the same upload as a request to the destination
         if r["channel"] == "email" and r.get("subject"):
             key = f"mail|{(r.get('sender') or '').lower()}|{r['subject'].lower()}"
         return [Draft(ts=ts, action=action, category=category, service=service, workstation_id=host, account=r["user"].rsplit("\\", 1)[-1].lower(),
                       hints={"account": r["user"], "device": host}, summary=f"{r['channel']} {r['action']} by policy {r.get('policy')}: {path.rsplit(chr(92), 1)[-1]}",
-                      data_component="File: File Access", merge_key=key,
+                      data_component="File: File Access", merge_key=key, alt_keys=alt,
                       object={"id": path, "type": "file", "content_hash": r.get("file_hash"), "sensitivity": _LABELS.get(label), "tags": tags},
                       result={"gate": _GATES[r["action"]], **({"bytes": int(r["size"])} if r.get("size") is not None else {}),
                               **({"dest": {"domain": dest, "external": external(dest, ctx.company_domain)}} if dest else {})},

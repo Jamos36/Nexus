@@ -31,6 +31,8 @@ class CertFeed:
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
         files = [p / f"{k}.csv" for k in KINDS if (p / f"{k}.csv").exists()] if p.is_dir() else [p]
+        if not files:
+            raise ValueError(f"{p} holds none of {', '.join(k + '.csv' for k in KINDS)}")
         for f in files:
             kind = f.stem.lower()
             if kind not in KINDS:
@@ -65,5 +67,5 @@ class CertFeed:
             return [Draft(**base, action="usb.copy", category="file", service="web", summary=f"copied {r['filename']} to removable media",
                           object={"id": r["filename"], "type": "file"}, payload={"path": r["filename"]})]
         host = _host(r["url"])
-        return [Draft(**base, action="web.fetch", category="web", service="web", summary=f"opened {r['url'][:80]}",
+        return [Draft(**base, action="web.open_page", category="web", service="web", summary=f"opened {r['url'][:80]}",
                       result={"dest": {"domain": host, "external": external(host, ctx.company_domain)}} if host else {}, payload={"url": r["url"], "domain": host})]

@@ -1,9 +1,7 @@
 """Intent (SCR-92 part feed-adapters): ingest reads recorded feeds into envelope v1.1 events: one event per act even when several feeds saw it, ordered by
 event time within the lateness window, with clock skew corrected, silent feeds recorded as gaps and unresolved identities kept in their own lane. The org
 (HR, tasking, access inventory) loads from files, and detectors run over the result as they do over the sandbox."""
-import copy
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -169,7 +167,7 @@ def test_a_feed_silent_while_others_recorded_is_a_gap_and_overnight_quiet_is_not
     ins = [("win.security", F / "security_extra.jsonl"), ("uam.json", F / "uam.jsonl"), ("mail.trace", F / "mail_trace.csv")]
     res = ingest(all_feeds(), ins, IdentityResolver.from_org(org), org)
     # Security wrote an event at 14:50 and the next at 21:30, a 400-minute hole in which the gateway recorded one; UAM is silent in the same stretch.
-    # The gateway's own trace is a batch export with no expected rhythm, so it is never reported.
+    # The gateway's trace is silent after 16:05 too, but nothing else recorded inside that stretch (the 21:30 event ends the span), so it is no gap.
     sec = next(g for g in res.gaps if g["feed"] == "win.security")
     assert (sec["start"], sec["end"]) == ("2026-03-02T14:50:00.000Z", "2026-03-02T21:30:00.000Z") and sec["other_feed_events"] == 1
     assert {g["feed"] for g in res.gaps} == {"uam.json", "win.security"}
@@ -205,7 +203,7 @@ def test_cert_r42_csvs_ingest_for_their_own_company():
     cert_org = load_dir(F / "org_cert", AS_OF)
     res = ingest(all_feeds(), [FeedInput("cert.r42", F / "cert", tz="America/New_York")], IdentityResolver.from_org(cert_org), cert_org)
     assert [(e["ts"], e["action"]) for e in res.events] == [
-        ("2026-03-02T12:12:38.000Z", "logon"), ("2026-03-02T16:30:00.000Z", "web.fetch"), ("2026-03-02T17:01:00.000Z", "endpoint.removable_mount"),
+        ("2026-03-02T12:12:38.000Z", "logon"), ("2026-03-02T16:30:00.000Z", "web.open_page"), ("2026-03-02T17:01:00.000Z", "endpoint.removable_mount"),
         ("2026-03-02T17:10:00.000Z", "usb.copy"), ("2026-03-02T18:03:44.000Z", "mail.send"), ("2026-03-02T22:40:02.000Z", "logoff")]
     mail = next(e for e in res.events if e["action"] == "mail.send")
     assert mail["result"]["dest"] == {"domain": "rivalcorp.com", "external": True} and mail["employee_id"] == "e_c1"  # the bcc is the outside recipient

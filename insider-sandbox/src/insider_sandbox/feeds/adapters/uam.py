@@ -86,6 +86,9 @@ class _Uam:
                     hints={"user_host": agent or None, "account": user or None, "device": host})
         if "mail" in kind:
             return [self._email(base, r, g, ctx)]
+        if re.search(r"\b(?:im|chat|instant)", kind):
+            return [Draft(**base, service="chat", category="chat", action="chat.post", summary=f"message to {g('to') or 'a chat'}",
+                          payload={"text": g("text"), "to": _split_addrs(g("to")), "app": g("app")})]
         if "search" in kind:
             return [Draft(**base, service="web", category="web", action="web.search", summary=f"searched for {g('phrase')}",
                           payload={"query": g("phrase"), "app": g("app")})]
@@ -106,15 +109,17 @@ class _Uam:
                                    "size": len(text.encode("utf-8")) if text else None, "text": text})]
         if "console" in kind:
             cmd = (g("command") or "").strip()
+            exe = (re.match(r'\s*"([^"]+)"', cmd) or re.match(r"\s*(\S+)", cmd) or [None, ""])[1]  # the profiler reads the image to tell an interpreter from other programs
             return [Draft(**base, service="endpoint", category="command", action="endpoint.process_start", summary=f"ran {cmd[:60]}",
-                          data_component="Process: Process Creation", merge_key=f"proc|{_hk(host)}|{_norm_cmd(cmd)}", payload={"command_line": cmd, "pid": _int(g("pid")), "app": g("app")})]
+                          data_component="Process: Process Creation", merge_key=f"proc|{_hk(host)}|{_norm_cmd(cmd)}",
+                          payload={"image": exe, "command_line": cmd, "pid": _int(g("pid")), "app": g("app")})]
         if "print" in kind:
             return [Draft(**base, service="print", category="print", action="print.completed", summary=f"printed {g('document')}",
                           object={"id": g("document"), "type": "document"} if g("document") else {},
                           merge_key=f"print|{_hk(host)}|{(g('document') or '').lower()}",
                           payload={"document": {"name": g("document")}, "printer_id": g("printer"), "pages": _int(g("pages")), "copies": _int(g("copies"))})]
         if "rule" in kind or "behavior" in kind:
-            return [Draft(**base, service="uam", category="other", action="uam.rule_hit", summary=f"rule {g('rule_name')} matched",
+            return [Draft(**base, service="uam", category="other", action="uam.rule_hit", summary=f"rule {g('rule_name')} matched", lane="findings",
                           payload={"rule_id": g("rule_id"), "rule_name": g("rule_name")})]
         return []
 
@@ -151,10 +156,10 @@ class _Uam:
         url = g("url") or ""
         m = re.match(r"^[a-z]+://([^/:?#]+)", url, re.I)
         dom = m.group(1).lower() if m else None
-        return Draft(**base, service="web", category="web", action="web.fetch", summary=f"opened {url[:80]}",
+        return Draft(**base, service="web", category="web", action="web.open_page", summary=f"opened {url[:80]}",
                      data_component="Network Traffic: Network Connection Creation",
                      result={"dest": {"domain": dom, "external": external(dom, ctx.company_domain)}} if dom else {},
-                     payload={"url": url, "domain": dom, "title": g("title")})
+                     payload={"url": url, "domain": dom, "page_title": g("title")})
 
     @staticmethod
     def _file(base, g) -> Draft:
@@ -162,11 +167,13 @@ class _Uam:
         size = _int(g("size"))
         host = base["workstation_id"]
         if "upload" in op:
-            action, service, key = "web.upload", "web", f"upload|{_hk(host)}|{(name or '').lower()}"
+            action, service, key = "web.upload", "web", f"upload|{_hk(host)}|{(name or '').replace('/', chr(92)).rsplit(chr(92), 1)[-1].lower()}"
         elif "usb" in via or "removable" in via or "flash" in via:
             action, service, key = "usb.copy", "web", f"usbcopy|{_hk(host)}|{(name or '').lower()}"
         else:
             action = {"read": "files.read", "open": "files.read", "delete": "files.delete", "copy": "files.copy"}.get(op, "files.write")
+            if "download" in op:
+                action, service = "web.download", "web"
             service, key = "files", None
         return Draft(**base, service=service, category="file", action=action, summary=f"{op or 'accessed'} {name}", merge_key=key,
                      data_component="File: File Access", object={"id": name, "type": "file"} if name else {},

@@ -2,9 +2,12 @@
 
 Every argument is a file path, and every file but `hr` is optional. Columns (a header row names them; lists inside a cell are separated by `;`):
 
-    hr              employee_id, name, unit, role, manager, account, email, aliases, badge, workstation, devices, tz, workday_start, workday_end
-    roles           role_id, title, allowed_tools, units (the units whose data the role needs), max_sensitivity
-    tickets         ticket, assignee, from, to, access_units, title          dated work that sanctions other units' data
+    hr              employee_id, name, unit, role, manager, account, email, aliases, badge, workstation, devices, tz, workday_start, workday_end,
+                    site, start_date, status
+    roles           role_id, title, allowed_tools (empty: HR records no tool policy, so no tool is out of role), units (the units whose data the role
+                    needs), max_sensitivity
+    tickets         ticket, assignee, from, to, access_units, title, member, group   dated work that sanctions other units' data; member and group, when
+                                                                      filled, make the ticket the approval of that one group change
     timecards       employee_id, date, charge_code, hours                    a charge code owned by another unit sanctions that day
     charge_codes    charge_code, unit
     ad_groups       group, member
@@ -44,17 +47,19 @@ def load(*, hr, as_of: str, roles=None, tickets=None, timecards=None, charge_cod
         people[pid] = {"id": pid, "name": r.get("name") or pid, "org_unit": r["unit"], "role_id": r["role"], "manager": r.get("manager") or None,
                        "account": r.get("account") or pid, "email": r.get("email") or None, "aliases": _list(r.get("aliases", "")),
                        "badge": r.get("badge") or None, "workstation_id": r.get("workstation") or None, "devices": _list(r.get("devices", "")),
-                       "tz": r.get("tz") or "UTC",
+                       "tz": r.get("tz") or "UTC", "site": r.get("site") or None, "start_date": r.get("start_date") or None,
+                       "status": r.get("status") or "active",
                        "workday": {"start": r.get("workday_start") or default_hours[0], "end": r.get("workday_end") or default_hours[1]}}
     role_rows = _rows(roles)
-    role_map = {r["role_id"]: {"id": r["role_id"], "title": r.get("title") or r["role_id"], "allowed_tools": _list(r.get("allowed_tools", ""))} for r in role_rows}
-    for p in people.values():  # a role HR uses but the roles file leaves out still exists, with no tools and no extra units
-        role_map.setdefault(p["role_id"], {"id": p["role_id"], "title": p["role_id"], "allowed_tools": []})
+    role_map = {r["role_id"]: {"id": r["role_id"], "title": r.get("title") or r["role_id"], "allowed_tools": _list(r.get("allowed_tools", "")) or ["*"]} for r in role_rows}
+    for p in people.values():  # a role HR uses but the roles file leaves out has no recorded tool policy: "*" says so, where an empty list would forbid every tool
+        role_map.setdefault(p["role_id"], {"id": p["role_id"], "title": p["role_id"], "allowed_tools": ["*"]})
     entitlements = {r["role_id"]: {"units": _list(r.get("units", "")), **({"max_sensitivity": r["max_sensitivity"]} if r.get("max_sensitivity") else {})}
                     for r in role_rows}
 
     tasking = [{"ticket": t["ticket"], "assignee": t["assignee"], "from": t["from"], "to": t["to"], "units": _list(t.get("access_units", "")),
-                "title": t.get("title", "")} for t in _rows(tickets)]
+                "title": t.get("title", ""),
+                "grants": [{"member": t["member"], "group": t["group"]}] if t.get("member") and t.get("group") else []} for t in _rows(tickets)]
     owner_of_code = {c["charge_code"]: c["unit"] for c in _rows(charge_codes)}
     for tc in _rows(timecards):
         unit = owner_of_code.get(tc["charge_code"])

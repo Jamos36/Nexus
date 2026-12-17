@@ -93,6 +93,11 @@ class _WinFeed:
     def wants(self, rec: dict) -> bool:
         raise NotImplementedError
 
+    def receipt(self, rec: RawRecord, ctx: MapContext) -> str | None:
+        """When the collector got the record (`EventReceivedTime`), read in the zone the event times use."""
+        v = rec.data.get("EventReceivedTime")
+        return _event_time({"EventTime": v}, ctx) if v else None
+
 
 def _img(path: str | None) -> str:
     return (path or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
@@ -125,9 +130,19 @@ class SysmonFeed(_WinFeed):
     def wants(self, rec):
         return _channel(rec) == _SYSMON and int(rec["EventID"]) in self.EIDS
 
+    def read(self, path) -> Iterator[RawRecord]:
+        """Only process creation and a few other events name the user; a record of the same ProcessGuid that names none ran as that user, not as
+        whoever sits at the PC, so a SYSTEM process's file writes and lookups are not charged to the workstation's owner."""
+        recs = [(ref, rec) for ref, rec in read_events(path) if self.wants(rec)]
+        owner = {r["ProcessGuid"]: u for _, r in recs if r.get("ProcessGuid") and (u := _clean(r.get("User")))}
+        for ref, rec in recs:
+            if not _clean(rec.get("User")) and rec.get("ProcessGuid") in owner:
+                rec = {**rec, "_guid_user": owner[rec["ProcessGuid"]]}
+            yield RawRecord(ref, rec)
+
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r, host, eid = rec.data, rec.data.get("Hostname"), int(rec.data["EventID"])
-        user = _clean(r.get("User"))
+        user = _clean(r.get("User")) or r.get("_guid_user")
         if eid == 24 and not user and (m := re.match(r"user:\s*(\S+)", r.get("ClientInfo") or "")):
             user = m.group(1)
         base = dict(ts=_event_time(r, ctx), service="endpoint", workstation_id=host, account=_bare(user), hints={"account": user, "device": host})
@@ -173,24 +188,36 @@ class PowerShellFeed(_WinFeed):
         return _channel(rec) == _PS and int(rec["EventID"]) == 4104
 
     def read(self, path) -> Iterator[RawRecord]:
-        parts: dict[tuple, list[tuple[str, dict]]] = {}
+        blocks: dict[tuple, dict] = {}
+        done: set[tuple] = set()
         for ref, rec in read_events(path):
             if not self.wants(rec):
                 continue
             key = (rec.get("Hostname"), rec.get("ScriptBlockId"))
-            parts.setdefault(key, []).append((ref, rec))
-            if len(parts[key]) >= int(rec.get("MessageTotal") or 1):
-                yield self._join(parts.pop(key))
-        for chunk in parts.values():  # the rest of the script never arrived: keep what did
-            yield self._join(chunk)
+            if key in done:  # a repeat of a part of a script already assembled is not a new script
+                continue
+            blk = blocks.setdefault(key, {"seen": [], "by_number": {}, "conflict": False})
+            n, text = int(rec.get("MessageNumber") or 1), rec.get("ScriptBlockText") or ""
+            blk["seen"].append(ref)
+            if n in blk["by_number"] and blk["by_number"][n][1].get("ScriptBlockText") != rec.get("ScriptBlockText"):
+                blk["conflict"] = True  # one part number with two different texts: which belongs is unknown, so the first stands and the script says so
+            blk["by_number"].setdefault(n, (ref, rec))
+            if len(blk["by_number"]) >= int(rec.get("MessageTotal") or 1):
+                done.add(key)
+                yield self._join(blocks.pop(key))
+        for blk in blocks.values():  # the rest of the script never arrived: keep what did, marked incomplete
+            yield self._join(blk)
 
     @staticmethod
-    def _join(chunk: list[tuple[str, dict]]) -> RawRecord:
-        chunk = sorted(chunk, key=lambda c: int(c[1].get("MessageNumber") or 1))
-        first = chunk[0][1]
-        text = "".join(c[1].get("ScriptBlockText") or "" for c in chunk)
-        ref = chunk[0][0] if len(chunk) == 1 else chunk[0][0] + "+" + "+".join(c[0].rsplit(":", 1)[-1] for c in chunk[1:])
-        return RawRecord(ref, {**first, "ScriptBlockText": text, "_parts": len(chunk), "_total": int(first.get("MessageTotal") or 1)})
+    def _join(blk: dict) -> RawRecord:
+        ordered = [blk["by_number"][n] for n in sorted(blk["by_number"])]
+        first = ordered[0][1]
+        total = int(first.get("MessageTotal") or 1)
+        text = "".join(r.get("ScriptBlockText") or "" for _, r in ordered)
+        seen = blk["seen"]
+        ref = seen[0] if len(seen) == 1 else seen[0] + "+" + "+".join(x.rsplit(":", 1)[-1] for x in seen[1:])
+        complete = [n for n in blk["by_number"]] == list(range(1, total + 1)) and not blk["conflict"]
+        return RawRecord(ref, {**first, "ScriptBlockText": text, "_parts": len(ordered), "_total": total, "_complete": complete})
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r = rec.data
@@ -198,7 +225,7 @@ class PowerShellFeed(_WinFeed):
         return [Draft(ts=_event_time(r, ctx), action="endpoint.script_block", category="command", service="endpoint", workstation_id=r.get("Hostname"),
                       summary="PowerShell script block ran", hints={"device": r.get("Hostname")}, data_component="Script: Script Execution",
                       payload={"script_block_id": r.get("ScriptBlockId"), "script_text": text, "path": _clean(r.get("Path")),
-                               "script_sha256": sha256_hex(text), "parts": r["_parts"], "parts_expected": r["_total"]})]
+                               "script_sha256": sha256_hex(text), "parts": r["_parts"], "parts_expected": r["_total"], "complete": r["_complete"]})]
 
 
 _SKIP_LOGON_TYPES = {"4", "5"}  # batch and service logons: a scheduler or the service manager, not a person at a keyboard or on the network
@@ -236,7 +263,10 @@ class SecurityFeed(_WinFeed):
             user = _clean(r.get("TargetUserName"))
             p = {"logon_type": int(r["LogonType"]), "logon_id": r.get("TargetLogonId")}
             if eid == 4624:
-                p.update(method=_clean(r.get("AuthenticationPackageName")), workstation=_clean(r.get("WorkstationName")), process=_clean(r.get("ProcessName")))
+                remote = _clean(r.get("WorkstationName"))
+                # The short and the domain-qualified spelling of the logging PC are one machine: spell it as workstation_id does, so only a real client differs.
+                remote = host if remote and _hk(remote) == _hk(host) else remote
+                p.update(method=_clean(r.get("AuthenticationPackageName")), workstation=remote, process=_clean(r.get("ProcessName")))
             return [Draft(ts=ts, action="logon" if eid == 4624 else "logoff", category="logon", service="auth", workstation_id=host, ip=ip, account=_bare(user),
                           summary=f"{user} logged {'on' if eid == 4624 else 'off'} {host}", hints={"account": user, "ip": ip},
                           payload={k: v for k, v in p.items() if v is not None})]

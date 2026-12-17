@@ -2,10 +2,13 @@
 
 Routes, strongest first: account (a bare name, DOMAIN-qualified, or a UPN), badge number, user@host, mail or proxy alias, device (a workstation assigned to one person),
 IP address at a time (a DHCP lease). A name the directory does not know resolves to no person; that event goes to ingest's unresolved lane.
-Machine accounts (trailing $) and the system accounts never resolve: they are not people.
+Machine accounts (trailing $) and the system accounts never resolve: they are not people, and the workstation they ran on does not name one.
+A route resolves only when it names exactly one person in the HR snapshot in force at the event's time; a name the directory lists twice, a shared PC or
+overlapping leases leave the event unresolved. An account named in the record but unknown to HR never falls back to the PC or the IP address.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 CONFIDENCE = {"account": 1.0, "badge": 0.95, "user@host": 0.95, "alias": 0.9, "device": 0.7, "ip+time": 0.5}
@@ -17,9 +20,11 @@ class Resolution:
     person: str | None
     confidence: float
     method: str | None
+    system: bool = False  # the record names the system or a machine account: the act is not any person's
 
 
 NONE = Resolution(None, 0.0, None)
+SYSTEM = Resolution(None, 0.0, None, True)
 
 
 def _bare(name: str | None) -> str:
@@ -38,49 +43,71 @@ def _host(name: str | None) -> str:
     return (name or "").strip().lower().split(".", 1)[0]
 
 
-class IdentityResolver:
-    def __init__(self, people: dict, leases: list[dict] | None = None):
-        """`people`: HR records with id, account, and optionally email, aliases, badge, workstation_id, devices. `leases`: {ip, host, start, end} rows."""
-        self._account, self._alias, self._badge, self._device = {}, {}, {}, {}
+class _Index:
+    """One HR snapshot's names, each mapped to every person who has it."""
+
+    def __init__(self, people: dict, leases: list[dict]):
+        self.account, self.alias, self.badge, self.device = (defaultdict(set) for _ in range(4))
         for pid, p in people.items():
             for a in {p.get("account"), pid}:
                 if a:
-                    self._account.setdefault(_bare(a), pid)
+                    self.account[_bare(a)].add(pid)
             for a in [p.get("email"), *p.get("aliases", [])]:
                 if a:
-                    self._alias[a.strip().lower()] = pid
+                    self.alias[a.strip().lower()].add(pid)
             if p.get("badge"):
-                self._badge[str(p["badge"]).strip().lower()] = pid
+                self.badge[str(p["badge"]).strip().lower()].add(pid)
             for d in [p.get("workstation_id"), *p.get("devices", [])]:
                 if d:
-                    self._device.setdefault(_host(d), pid)
-        self._leases = sorted(leases or [], key=lambda x: x["start"])
+                    self.device[_host(d)].add(pid)
+        self.leases = sorted(leases or [], key=lambda x: x["start"])
+
+
+def _one(found) -> str | None:
+    return next(iter(found)) if found and len(found) == 1 else None
+
+
+class IdentityResolver:
+    def __init__(self, people: dict | None = None, leases: list[dict] | None = None, timeline=None):
+        """`people`: HR records with id, account, and optionally email, aliases, badge, workstation_id, devices. `leases`: {ip, host, start, end} rows.
+        `timeline`: an OrgTimeline, read at each event's time instead of one fixed snapshot."""
+        self._fixed = _Index(people or {}, leases or []) if timeline is None else None
+        self._timeline, self._cache = timeline, {}
 
     @classmethod
     def from_org(cls, org) -> "IdentityResolver":
         from ..orgsnapshot import OrgTimeline
-        latest = OrgTimeline.coerce(org).latest
-        return cls(latest.people, getattr(latest, "leases", []))
+        return cls(timeline=OrgTimeline.coerce(org))
+
+    def _index(self, ts: str | None) -> _Index:
+        if self._fixed is not None:
+            return self._fixed
+        snap = self._timeline.at(ts) if ts else self._timeline.latest
+        if id(snap) not in self._cache:
+            self._cache[id(snap)] = _Index(snap.people, getattr(snap, "leases", []))
+        return self._cache[id(snap)]
 
     def resolve(self, hints: dict, ts: str | None = None) -> Resolution:
-        """The first route that names a known person. `hints` keys: account, badge, user_host, alias, device, ip.
-        A record whose account is the system or a machine account is not a person's act, so the workstation it ran on does not name one."""
-        if (raw := (hints.get("account") or "").strip()) and not _bare(raw) and raw not in ("-",):
-            return NONE
-        if (a := _bare(hints.get("account"))) and a in self._account:
-            return Resolution(self._account[a], CONFIDENCE["account"], "account")
-        if (b := str(hints.get("badge") or "").strip().lower()) and b in self._badge:
-            return Resolution(self._badge[b], CONFIDENCE["badge"], "badge")
-        if uh := hints.get("user_host"):
-            user, _, host = uh.partition("@")
-            if (u := _bare(user)) and u in self._account:
-                return Resolution(self._account[u], CONFIDENCE["user@host"], "user@host")
-        if (al := (hints.get("alias") or "").strip().lower()) and al in self._alias:
-            return Resolution(self._alias[al], CONFIDENCE["alias"], "alias")
-        if (d := _host(hints.get("device"))) and d in self._device:
-            return Resolution(self._device[d], CONFIDENCE["device"], "device")
+        """The first route that names exactly one known person. `hints` keys: account, badge, user_host, alias, device, ip."""
+        ix = self._index(ts)
+        if (raw := (hints.get("account") or "").strip()) and raw != "-":
+            if not _bare(raw):
+                return SYSTEM
+            who = _one(ix.account.get(_bare(raw)))
+            return Resolution(who, CONFIDENCE["account"], "account") if who else NONE
+        if (b := str(hints.get("badge") or "").strip().lower()) and (who := _one(ix.badge.get(b))):
+            return Resolution(who, CONFIDENCE["badge"], "badge")
+        if (uh := hints.get("user_host")) and (user := uh.partition("@")[0].strip()) not in ("", "-"):
+            if not _bare(user):
+                return SYSTEM
+            who = _one(ix.account.get(_bare(user)))
+            return Resolution(who, CONFIDENCE["user@host"], "user@host") if who else NONE
+        if (al := (hints.get("alias") or "").strip().lower()) and (who := _one(ix.alias.get(al))):
+            return Resolution(who, CONFIDENCE["alias"], "alias")
+        if (d := _host(hints.get("device"))) and (who := _one(ix.device.get(d))):
+            return Resolution(who, CONFIDENCE["device"], "device")
         if (ip := hints.get("ip")) and ts:
-            for lease in self._leases:
-                if lease["ip"] == ip and lease["start"] <= ts <= lease["end"] and _host(lease["host"]) in self._device:
-                    return Resolution(self._device[_host(lease["host"])], CONFIDENCE["ip+time"], "ip+time")
+            owners = {_one(ix.device.get(_host(l["host"]))) for l in ix.leases if l["ip"] == ip and l["start"] <= ts <= l["end"]}
+            if len(owners) == 1 and (who := next(iter(owners))):
+                return Resolution(who, CONFIDENCE["ip+time"], "ip+time")
         return NONE

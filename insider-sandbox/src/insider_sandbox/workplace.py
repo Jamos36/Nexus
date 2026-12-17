@@ -100,22 +100,23 @@ _SPECS: dict[str, tuple[dict, dict]] = {
 }
 
 
-def _sensor(fields: dict, content: tuple = ()) -> tuple[dict, dict]:
-    """A sensor row: every field is endpoint layer except the text a person wrote (a command line, a script)."""
-    return _obj(fields), {k: CONTENT if k in content else ENDPOINT for k in fields}
+def _sensor(fields: dict, content: tuple = (), optional: dict | None = None) -> tuple[dict, dict]:
+    """A sensor row: every field is endpoint layer except the text a person wrote (a command line, a script). `optional` fields only a recorded feed carries."""
+    return _obj(fields, optional), {k: CONTENT if k in content else ENDPOINT for k in {**fields, **(optional or {})}}
 
 
 _PROC = {"image": _s, "process_guid": _s}  # the process that did it, as Sysmon names it: full image path and a per-process GUID
 _SIZE = {"type": ["integer", "null"], "minimum": 0}
 # Endpoint sensor rows (endpoint.py writes them): Sysmon 1, 3, 22 and 24, PowerShell 4104, Windows Security 6416 and 5140/5145.
 _SPECS.update({
-    "endpoint.process_start": _sensor({**_PROC, "command_line": _s, "parent_image": _s, "parent_process_guid": _s, "user": _s}, ("command_line",)),
+    "endpoint.process_start": _sensor({**_PROC, "command_line": _s, "parent_image": _s, "parent_process_guid": _s, "user": _s}, ("command_line", "parent_command_line"),
+                                      {"parent_command_line": _s}),
     "endpoint.script_block": _sensor({"process_guid": _s, "script_block_id": _s, "script_text": _s, "path": _ns}, ("script_text",)),
     # bytes_out: body bytes the process sent; null when the sensor cannot see volume, as Sysmon event 3 cannot.
     "endpoint.net_connect": _sensor({**_PROC, "protocol": {"enum": ["tcp", "udp"]}, "dest_host": _ns, "dest_ip": _s, "dest_port": _int, "bytes_out": _SIZE}),
     "endpoint.dns_query": _sensor({**_PROC, "query_name": _s, "query_results": _strs}),
     "endpoint.removable_mount": _sensor({"device_id": _s, "device_description": _s, "class_name": _s, "vendor_ids": _s}),
-    "endpoint.clipboard": _sensor({**_PROC, "content_hash": _ns, "size": _SIZE}),
+    "endpoint.clipboard": _sensor({**_PROC, "content_hash": _ns, "size": _SIZE}, ("text",), {"text": _ns, "client_info": _ns}),
     "endpoint.screen_capture": _sensor({**_PROC, "method": _s, "target_filename": _ns}),
     "endpoint.share_access": _sensor({"share_name": _s, "share_path": _s, "relative_target": _ns, "access": _s}),
 })

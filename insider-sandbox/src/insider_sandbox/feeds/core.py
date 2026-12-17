@@ -47,6 +47,8 @@ class Draft:
     data_component: str | None = None
     # Two feeds that saw one act give the same key, which is how ingest knows they are one event.
     merge_key: str | None = None
+    alt_keys: list = field(default_factory=list)  # other keys the same act is known by in another feed, for a feed whose own key differs
+    lane: str | None = None  # "findings": a product's own verdict about the person, kept out of the activity stream
     # Filled by ingest.
     feed: str = ""
     raw_ref: str = ""

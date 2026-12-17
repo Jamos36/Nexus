@@ -126,6 +126,29 @@ class OrgSnapshot:
                 best = (len(k), item)
         return best[1] if best else None
 
+    def groups_of(self, employee_id: str | None) -> set[str]:
+        """The directory groups the person is a member of, by their account name or employee id (lower case)."""
+        p = self.person(employee_id)
+        names = {n.lower() for n in (p.get("account"), employee_id) if n}
+        return {g.lower() for g, members in self.access.get("ad_groups", {}).items() if names & {m.lower() for m in members}}
+
+    def rights_to(self, employee_id: str | None, path: str | None) -> set[str]:
+        """What the person's groups may do on the path, from the share ACLs whose path contains it. A grant on one share is no access to its unit's other data."""
+        if not path:
+            return set()
+        want, groups = path.replace("\\", "/").rstrip("/").lower(), self.groups_of(employee_id)
+        out: set[str] = set()
+        for a in self.access.get("share_acls", []):
+            k = a["path"].replace("\\", "/").rstrip("/").lower()
+            if a["group"].lower() in groups and (want == k or want.startswith(k + "/")):
+                out |= {r.strip().lower() for r in a.get("rights", "").replace(",", ";").split(";") if r.strip()}
+        return out
+
+    def export_cleared(self, employee_id: str | None, regime: str, day: str) -> bool:
+        """Whether the roster clears the person for the regime (ITAR, EAR) on a day (YYYY-MM-DD): from and to are inclusive, an empty `to` is open."""
+        return any(e["employee"] == employee_id and e["regime"].lower() == regime.lower() and (not e.get("from") or e["from"] <= day)
+                   and (not e.get("to") or day <= e["to"]) for e in self.access.get("export_roster", []))
+
     def role(self, role_id: str | None) -> dict:
         """The role as a rule reads it: allowed tools and need-to-know. Empty for a role HR does not list."""
         if role_id not in self.roles:

@@ -1,7 +1,7 @@
 """Mail: the gateway's message trace (CSV) and the mailbox audit log (JSON lines).
 
 Message trace is the Exchange Online `Get-MessageTrace` export: Received, SenderAddress, RecipientAddress, Subject, Status, ToIP, FromIP, Size, MessageId,
-MessageTraceId. It has one row per recipient; `read` joins them into one record per message. Only mail a company address sent counts as a person's action:
+MessageTraceId. It has one row per recipient; `read` joins them into one record per message trace (MessageId and MessageTraceId together), keeping each recipient's own status. Only mail a company address sent counts as a person's action:
 mail arriving from outside has no insider to attribute it to.
 
 Mailbox audit is the unified audit log's Exchange records: CreationTime, Operation, UserId, ClientIP and, for New-InboxRule and Set-InboxRule, a Parameters
@@ -40,36 +40,43 @@ class MailTraceFeed:
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
-        rows: dict[str, dict] = {}
+        rows: dict[tuple, dict] = {}
         with open(p, newline="", encoding="utf-8-sig") as fh:
             for n, row in enumerate(csv.DictReader(fh), 2):
-                mid = row.get("MessageId") or f"row{n}"
-                m = rows.setdefault(mid, {"first": n, "rows": []})
+                m = rows.setdefault((row.get("MessageId") or f"row{n}", row.get("MessageTraceId") or ""), {"lines": [], "rows": []})
+                m["lines"].append(n)
                 m["rows"].append(row)
-        for mid, m in rows.items():
-            yield RawRecord(f"{p.name}:{m['first']}" if len(m["rows"]) == 1 else f"{p.name}:{m['first']}+{len(m['rows'])-1}more", {"rows": m["rows"]})
+        for m in rows.values():  # every constituent row is cited, so a message whose rows are not adjacent still points at exactly its own bytes
+            yield RawRecord(f"{p.name}:" + "+".join(str(n) for n in m["lines"]), {"rows": m["rows"]})
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         rows = rec.data["rows"]
         first = rows[0]
         sender = first["SenderAddress"].strip()
         if ctx.company_domain and external(sender.rsplit("@", 1)[-1], ctx.company_domain):
-            return []
+            return []  # without a company domain there is no way to tell inside senders from outside ones, so nothing is dropped
         to = sorted({r["RecipientAddress"].strip() for r in rows})
-        ext = [a for a in to if external(a.rsplit("@", 1)[-1], ctx.company_domain)] if ctx.company_domain else []
-        statuses = {r.get("Status", "").strip().lower() for r in rows}
-        bad = statuses & _BAD_STATUS
-        dom = (ext[0] if ext else to[0]).rsplit("@", 1)[-1].lower()
-        # A delivered message passed every gate; a quarantined or spam-filtered one was stopped.
-        result = {"bytes": int(first.get("Size") or 0), "gate": "allow", "dest": {"domain": dom, "external": bool(ext)}}
-        if bad:
-            result.update(outcome="error", error=sorted(bad)[0], gate="block" if "quarantined" in bad or "filteredasspam" in bad else "allow")
+        is_out = lambda a: external(a.rsplit("@", 1)[-1], ctx.company_domain)
+        ext = [a for a in to if is_out(a)]
+        status = {}  # per recipient: a message can be delivered to one and quarantined for another
+        for r in rows:
+            status[r["RecipientAddress"].strip()] = r.get("Status", "").strip()
+        stopped = {a for a, st in status.items() if st.lower() in _BAD_STATUS}
+        delivered = [a for a in to if a not in stopped]
+        shown = [a for a in delivered if is_out(a)] or ext or to
+        dom = shown[0].rsplit("@", 1)[-1].lower()
+        result = {"bytes": int(first.get("Size") or 0), "gate": "allow", "dest": {"domain": dom, "external": is_out(shown[0])}}
+        if stopped:  # the act was stopped only when it reached no one
+            result["error"] = sorted(status[a] for a in stopped)[0]
+            if not delivered:
+                result.update(outcome="error", gate="block" if any(status[a].lower() in ("quarantined", "filteredasspam") for a in stopped) else "allow")
         return [Draft(ts=_ts(first["Received"], ctx), action="mail.send", category="email", service="mail", ip=(first.get("FromIP") or "").strip() or None,
                       summary=f"mail to {', '.join(to)[:60]}", hints={"alias": sender, "ip": (first.get("FromIP") or "").strip() or None},
                       data_component="Application Log: Application Log Content",
                       merge_key=f"mail|{sender.lower()}|{first.get('Subject', '').strip().lower()}", result=result,
                       payload={"from": sender, "to": to, "external_recipients": ext, "subject": first.get("Subject", "").strip(),
-                               "message_id": first.get("MessageId"), "status": sorted(statuses)})]
+                               "message_id": first.get("MessageId"), "trace_id": first.get("MessageTraceId"), "recipient_status": status,
+                               "undelivered": sorted(stopped)})]
 
 
 def _params(rec: dict) -> dict:
@@ -108,12 +115,15 @@ class MailAuditFeed:
                           payload={"count": len(items), "folder": (r.get("Folders") or [{}])[0].get("Path"), "access_type": r.get("OperationProperties"),
                                    "client": r.get("ClientInfoString")})]
         p = _params(r)
-        target = _addr(p.get("ForwardTo") or p.get("ForwardAsAttachmentTo") or p.get("RedirectTo"))
+        targets = list(dict.fromkeys(a.lower() for k in ("ForwardTo", "ForwardAsAttachmentTo", "RedirectTo")
+                                     for a in re.findall(r"[\w.+'-]+@[\w.-]+", str(p.get(k) or ""))))
+        # An internal address beside an outside one must not hide it: the outside target is the destination the rules judge.
+        target = next((t for t in targets if external(t.rsplit("@", 1)[-1], ctx.company_domain)), targets[0] if targets else None)
         move = p.get("MoveToFolder")
         action = "forward" if target else "delete" if str(p.get("DeleteMessage", "")).lower() == "true" else "move" if move else "mark_read"
         cond = "; ".join(f"{k} {v}" for k, v in p.items() if k in ("From", "SubjectContainsWords", "SubjectOrBodyContainsWords", "HasAttachment")) or "all mail"
         dest = {"domain": target.rsplit("@", 1)[-1], "external": external(target.rsplit("@", 1)[-1], ctx.company_domain)} if target else None
         return [Draft(**base, action="mail.set_rule", summary=f"rule {p.get('Name') or p.get('Identity', '')}: {action} {target or move or ''}".strip(),
                       result={"dest": dest} if dest else {},
-                      payload={"rule": {"condition": cond, "action": action, "forward_to": target}, "operation": r["Operation"], "name": p.get("Name") or p.get("Identity"),
+                      payload={"rule": {"condition": cond, "action": action, "forward_to": target, "forward_targets": targets}, "operation": r["Operation"], "name": p.get("Name") or p.get("Identity"),
                                "client": r.get("ClientInfoString")})]
