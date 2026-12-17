@@ -1,0 +1,13 @@
+1157689312.049   5006 10.105.21.199 TCP_MISS/200 19763 CONNECT login.yahoo.com:443 badeyek DIRECT/209.73.177.115 -
+1157689320.327   2864 10.105.21.199 TCP_MISS/200 10182 GET http://www.goonernews.com/ badeyek DIRECT/207.58.145.61 text/html
+1157689321.315      1 10.105.21.199 TCP_HIT/200 1464 GET http://www.goonernews.com/styles.css badeyek NONE/- text/css
+1157689337.481      4 10.105.47.218 TCP_DENIED/407 1661 GET http://hi5.com/ - NONE/- text/html
+1157689343.782   1371 10.105.33.214 TCP_MISS/200 484 POST http://shttp.msg.yahoo.com/notify/ adeolaegbedokun DIRECT/216.155.194.239 text/plain
+1157689416.817  61292 10.105.33.214 TCP_MISS/500 1392 GET http://pgq.yahoo.com/feed/pg4? adeolaegbedokun DIRECT/66.163.175.128 text/html
+1157689597.297    762 10.105.47.218 TCP_MISS/000 0 GET http://srd.yahoo.com/M=549119.9197743.10015926.7911132/D=yahoo_top/S=2716149:WD1/Y=YAHOO/EXP=1157662240/A=3968900/N=4121/id=load_exclude/fv=8/0.3440598188972837/*1 nazsoau DIRECT/216.109.127.16 -
+1157689734.367   6853 10.105.23.145 TCP_MISS/200 99130 GET http://www.yahoo.com/ - DIRECT/209.73.186.238 text/html
+1157689794.155   1500 10.105.37.106 TCP_MISS/200 363 HEAD http://ycentral.clientapps.yahoo.com/ycentral/d/1.1.0.0/version.php - DIRECT/216.109.116.187 text/javascript
+1157691009.072      0 10.105.21.199 TCP_DENIED/403 1540 GET http://127.0.0.1:4664/hp_logo.gif? - NONE/- text/html
+1157691060.865   1320 10.105.23.174 TCP_MISS/200 3762 GET http://liveupdate.symantecliveupdate.com/liveupdate_2.0_english_livetri.zip - DIRECT/62.41.79.73 application/zip
+1157693322.913      5 10.105.37.180 TCP_DENIED/403 1340 CONNECT 62.75.169.97:8080 - NONE/- text/html
+1335542328 39 127.0.0.1 TCP_MISS/200 -1 GET http://linkedopendata.it:8080/openrdf-sesame/repositories/scuole?query=DESCRIBE+%3Chttp://data.linkedopendata.it/scuole/resource/CLTD03050V%3E - NONE/- application/rdf+xml

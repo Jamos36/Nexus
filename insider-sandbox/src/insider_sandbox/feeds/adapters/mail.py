@@ -5,10 +5,13 @@ MessageTraceId. It has one row per recipient; `read` joins them into one record 
 mail arriving from outside has no insider to attribute it to.
 
 Mailbox audit is the unified audit log's Exchange records: CreationTime, Operation, UserId, ClientIP and, for New-InboxRule and Set-InboxRule, a Parameters
-list of {Name, Value}; for MailItemsAccessed, Folders with FolderItems.
+list of {Name, Value}; for MailItemsAccessed, Folders with FolderItems. Microsoft Sentinel's OfficeActivity table exports the same records under other
+names: TimeGenerated (the activity's time, UTC) for CreationTime, Client_IPAddress for the address, and Folders, Parameters and OperationProperties as JSON
+text rather than lists.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Iterator
@@ -80,8 +83,20 @@ class MailTraceFeed:
                                "undelivered": sorted(stopped)})]
 
 
+def _listed(rec: dict, key: str) -> list:
+    """A list field, whether the export keeps it as a list (unified audit log) or as JSON text (Sentinel's OfficeActivity)."""
+    v = rec.get(key)
+    if isinstance(v, str):
+        v = json.loads(v) if v.strip() else []
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ValueError(f"{key} is neither a list nor JSON text of one")
+    return v
+
+
 def _params(rec: dict) -> dict:
-    return {p["Name"]: p["Value"] for p in rec.get("Parameters", []) if "Name" in p}
+    return {p["Name"]: p["Value"] for p in _listed(rec, "Parameters") if "Name" in p}
 
 
 def _addr(v) -> str | None:
@@ -107,14 +122,19 @@ class MailAuditFeed:
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r = rec.data
-        user, ip = r.get("UserId"), (r.get("ClientIP") or r.get("ClientIPAddress") or "").split("]")[0].strip("[") or None
+        user = r.get("UserId")
+        ip = (r.get("ClientIP") or r.get("ClientIPAddress") or r.get("Client_IPAddress") or "").split("]")[0].strip("[") or None
         ip = re.sub(r":\d+$", "", ip) if ip and ip.count(":") == 1 else ip
-        base = dict(ts=_ts(r["CreationTime"], ctx), category="email", service="mail", ip=ip, hints={"alias": user, "ip": ip},
+        when = r.get("CreationTime") or r.get("TimeGenerated")
+        if not when:
+            raise ValueError("no CreationTime or TimeGenerated")
+        base = dict(ts=_ts(when, ctx), category="email", service="mail", ip=ip, hints={"alias": user, "ip": ip},
                     data_component="Application Log: Application Log Content")
         if r["Operation"] == "MailItemsAccessed":
-            items = [i for f in r.get("Folders", []) for i in f.get("FolderItems", [])]
+            folders = _listed(r, "Folders")
+            items = [i for f in folders for i in f.get("FolderItems", [])]
             return [Draft(**base, action="mail.read", summary=f"{len(items) or 1} mail item(s) accessed",
-                          payload={"count": len(items), "folder": (r.get("Folders") or [{}])[0].get("Path"), "access_type": r.get("OperationProperties"),
+                          payload={"count": len(items), "folder": (folders or [{}])[0].get("Path"), "access_type": _listed(r, "OperationProperties") or None,
                                    "client": r.get("ClientInfoString")})]
         p = _params(r)
         targets = list(dict.fromkeys(a.lower() for k in ("ForwardTo", "ForwardAsAttachmentTo", "RedirectTo")

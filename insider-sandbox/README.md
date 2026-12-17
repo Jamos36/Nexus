@@ -387,7 +387,7 @@ into observed-view events (envelope v1.1) and prints, per feed, how many records
 | `win.powershell` | 4104 script blocks; a script split over several records is one event | UTC |
 | `win.security` | 4624/4634, 5140/5145, 4728/4732, 6416 | bare local time: give `tz=` |
 | `win.printservice` | PrintService 307 | UTC |
-| `mail.trace`, `mail.audit` | message trace CSV; mailbox audit (`New-InboxRule`, `Set-InboxRule`, `MailItemsAccessed`) | UTC |
+| `mail.trace`, `mail.audit` | message trace CSV; mailbox audit (`New-InboxRule`, `Set-InboxRule`, `MailItemsAccessed`) as unified audit log JSON lines or Sentinel `OfficeActivity` rows | UTC |
 | `proxy.access`, `dlp.events`, `pacs.badge` | Squid access log, DLP events, badge readers | UTC; PACS local (`tz=`) |
 | `cert.r42` | a CERT r4.2 folder (`logon`, `device`, `email`, `file`, `http` CSVs) | local (`tz=`) |
 
@@ -396,4 +396,4 @@ newest (or received that long after it happened) in a separate late lane; gives 
 several feeds (same merge key, different feeds, 120 s, compatible people) into one event whose `source.sources` cites each feed and record, keeping the strictest gate; keeps events with no
 resolvable person in the unresolved lane (a name two people share, a shared PC, overlapping leases, or an account HR does not know never falls back to the PC or the address); keeps a monitoring product's own verdicts (`uam.rule_hit`) in a findings lane apart from activity; keeps lock, unlock and sleep records (`endpoint.session_state`, an endpoint-layer row) in a sessions lane that no detector scores, so `events` is the activity stream for replay and `unresolved`, `late`, `findings` and `sessions` are the other four lanes; and records a feed silent longer than its expected interval, while others recorded events, as a gap. `IdentityResolver` tries account (1.0),
 badge and user@host (0.95), alias (0.9), device (0.7), then IP at a time from DHCP leases (0.5); system and machine accounts never resolve. `tests/fixtures/feeds/NOTICE.md` says which samples are
-real recordings (OTRF Security Datasets) and which are written to a product's documented layout. The proxy log maps a POST to `web.submit_form`, a PUT to `web.upload_file`, a search URL to `web.search`, a file link to `web.download` and any other GET to `web.open_page`; its response size is `payload.response_bytes`, never `result.bytes`.
+real recordings (OTRF Security Datasets for Windows and the mailbox audit, Security Repo for Squid) and which are written to a product's documented layout. The proxy log maps a POST to `web.submit_form`, a PUT to `web.upload_file`, a search URL to `web.search`, a file link to `web.download` and any other GET to `web.open_page`; its response size is `payload.response_bytes`, never `result.bytes`.

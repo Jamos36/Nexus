@@ -11,6 +11,15 @@
 
 Event IDs: Sysmon 1, 3, 11, 22, 24; PowerShell 4104; Security 4624, 4634, 5140, 5145, 4728, 6416.
 
+`otrf_office_activity.jsonl`: the one unmodified record of OTRF Security Datasets compound/GoldenSAMLADFSMailAccess/OfficeActivityEvents (MIT licence, below), a
+Microsoft Sentinel OfficeActivity row for a `MailItemsAccessed` mailbox audit event. Its tenant ids, address and message ids were already anonymised upstream.
+
+`secrepo_squid_access.log`: 13 unmodified lines (lines 2, 3, 5, 23, 26, 208, 422, 686, 889, 3341, 3447, 7624 and 83076) of the Squid access log
+`squid/access.log.gz` from Security Repo (https://www.secrepo.com/), by Mike Sconzo, licensed under the Creative Commons Attribution 4.0 International
+License (https://creativecommons.org/licenses/by/4.0/). The change made here is the selection of those lines; nothing in them was edited. They were chosen to
+cover a named and an unnamed user, GET, POST, HEAD and CONNECT, a cache hit, a download, a search, denials with 403 and 407, server errors 500 and 000,
+and a line from another source in the combined file with whole-second time and an unknown size (-1).
+
 ## Upstream licence, verbatim (OTRF/Security-Datasets, LICENSE)
 
     MIT License
@@ -37,9 +46,10 @@ Event IDs: Sysmon 1, 3, 11, 22, 24; PowerShell 4104; Security 4624, 4634, 5140, 
 
 ## Hand-written samples
 
-Every other file here is written for this project to the documented layout of its product, because no public recording of these formats exists in a form
+Every other file here is written for this project to the documented layout of its product, because no public recording of these formats was found in a form
 that can be shipped: `uam.jsonl`, `uam.cef` (Teramind-style, field names best-effort), `sysmon_pc_fin.jsonl`, `sysmon_events.xml`, `powershell_pc_fin.jsonl`,
-`security_extra.jsonl`, `printservice.jsonl`, `mail_trace.csv`, `mail_audit.jsonl`, `proxy_access.log`, `dlp_events.jsonl`, `pacs_badge.csv`, and the
-`cert/` CSVs. The `cert/` files follow the column layout of the CERT Insider Threat Test Dataset r4.2 (logon, device, email, file, http) and hold six
-invented rows; they are not rows of the published dataset. The people, hosts and addresses in them are made up. The `org/` and `org_cert/` folders are
-invented HR, tasking and inventory files for the same people. The CERT r4.2 archive is published on the Carnegie Mellon KiltHub repository; its licence terms were not confirmed, so no row of it is copied here, and real CERT data is left to a later part.
+`security_extra.jsonl`, `printservice.jsonl`, `mail_trace.csv`, `mail_audit.jsonl` (the unified audit log's own layout), `proxy_access.log`, `dlp_events.jsonl`,
+`pacs_badge.csv`, and the `cert/` CSVs. The `cert/` files follow the column layout of the CERT Insider Threat Test Dataset r4.2 (logon, device, email, file,
+http) and hold six invented rows; they are not rows of the published dataset. The people, hosts and addresses in them are made up. The `org/` and `org_cert/`
+folders are invented HR, tasking and inventory files for the same people. The CERT r4.2 archive is published on the Carnegie Mellon KiltHub repository; its
+licence terms were not confirmed, so no row of it is copied here, and real CERT data is left to a later part.
