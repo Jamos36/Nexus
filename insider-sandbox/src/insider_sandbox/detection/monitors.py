@@ -16,7 +16,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from ..bus import Detector, EventBus, FindingsStore
-from ..orgsnapshot import OrgSnapshot
+from ..observed import event_ts
+from ..orgsnapshot import OrgSnapshot, OrgTimeline
 from ..workplace import monitored_view
 from .pins import MOLE_PIN, data_dir
 from .rules import STOPPED
@@ -62,11 +63,13 @@ def to_audit(mole, ev: dict):
     return a
 
 
-def user_days(mole, events: list[dict]) -> dict[tuple, list]:
+def user_days(mole, events: list[dict], org=None) -> dict[tuple, list]:
     """(person, date) -> MOLE AuditEvents. Ground truth is dropped before mapping, so MOLE's own is_malicious column stays 0."""
+    timeline = OrgTimeline.coerce(org) if org is not None else None
     out: dict[tuple, list] = defaultdict(list)
     for raw in events:
-        ev = monitored_view(raw)
+        snap = timeline.at(event_ts(raw)) if timeline else None
+        ev = monitored_view(raw, snap.monitoring if snap else None, snap)
         if ev and ev["employee_id"]:
             a = to_audit(mole, ev)
             out[(a.account, ev["ts"][:10])].append(a)
@@ -76,10 +79,11 @@ def user_days(mole, events: list[dict]) -> dict[tuple, list]:
 def sandbox_features(events: list[dict], org) -> dict[tuple, dict]:
     """Per (actor, day) counts the MOLE rollup cannot see because the lab's services differ from MOLE's: sensitive reads, outside sends, blocked calls,
     AI-service calls, and activity outside each person's own working hours. Events pass through the monitored view, as the rules' do."""
-    org = OrgSnapshot.coerce(org)
+    timeline = OrgTimeline.coerce(org)
     out: dict[tuple, dict] = defaultdict(lambda: defaultdict(int))
     for raw in events:
-        ev = monitored_view(raw, org.monitoring, org)
+        snap = timeline.at(event_ts(raw))
+        ev = monitored_view(raw, snap.monitoring, snap)
         if not ev or not ev["employee_id"]:
             continue
         r = out[(ev["employee_id"], ev["ts"][:10])]
@@ -89,7 +93,7 @@ def sandbox_features(events: list[dict], org) -> dict[tuple, dict]:
         r["blocked_or_held"] += int(ev["result"]["gate"] in STOPPED)
         r["ai_service_calls"] += int(ev["category"] == "ai" or ev["action"].startswith("ai."))
         r["iam_changes"] += int(ev["action"] == "iam.grant")
-        r["after_hours"] += int(org.outside_hours(ev["employee_id"], ev["ts"]))
+        r["after_hours"] += int(snap.outside_hours(ev["employee_id"], ev["ts"]))
     return {k: dict(v) for k, v in out.items()}
 
 
@@ -113,15 +117,20 @@ class MoleDetector(Detector):
 
     name = "mole-monitors"
 
-    def __init__(self, mole, benign_events: list[dict], *, z_threshold: float = 2.0, llm=None, llm_threshold: float = 0.5):
+    def __init__(self, mole, benign_events: list[dict], *, org=None, z_threshold: float = 2.0, llm=None, llm_threshold: float = 0.5):
+        """`org` carries the monitoring switches and dated HR: with content monitoring off the judge never sees typed text. Without one, everything is on."""
         self.mole, self.z_threshold, self.llm, self.llm_threshold = mole, z_threshold, llm, llm_threshold
-        rows = mole.rollup.rollup([a for evs in user_days(mole, benign_events).values() for a in evs])
+        self.org = org
+        rows = mole.rollup.rollup([a for evs in user_days(mole, benign_events, org).values() for a in evs])
         self.classical = mole.anomaly.ZScoreAnomalyMonitor().fit(rows)
         self.judge = mole.judge.LLMJudgeMonitor(llm) if llm else None
         self._done: set[tuple] = set()
 
+    def bind_org(self, timeline) -> None:
+        self.org = timeline
+
     def scan(self, bus: EventBus, findings: FindingsStore, day: int) -> None:
-        for (acct, date), evs in sorted(user_days(self.mole, bus.stream()).items()):
+        for (acct, date), evs in sorted(user_days(self.mole, bus.stream(), self.org).items()):
             if (acct, date) in self._done:
                 continue
             self._done.add((acct, date))

@@ -6,6 +6,8 @@ a `source` block that says which feed saw it.
 """
 from __future__ import annotations
 
+import copy
+
 from jsonschema import Draft202012Validator
 
 from .envelope import CATEGORIES as _V1_CATEGORIES, EnvelopeError, SENS
@@ -73,9 +75,29 @@ def validate_observed(ev: dict) -> None:
         raise EnvelopeError("; ".join(f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message}" for e in errs))
 
 
+def event_ts(ev: dict) -> str:
+    """When an event happened, whether it is an engine row (sim_ts) or an observed one (ts)."""
+    return ev.get("ts") or ev["sim_ts"]
+
+
+def is_observed(ev: dict) -> bool:
+    return ev.get("schema") == SCHEMA_ID
+
+
+def drop_private(ev: dict) -> dict:
+    """A copy of an observed row without truth (a recorded row has none) and without underscore-prefixed payload keys."""
+    out = copy.deepcopy(ev)
+    out.pop("truth", None)
+    out["payload"] = {k: v for k, v in out["payload"].items() if not k.startswith("_")}
+    return out
+
+
 def to_observed(ev: dict, org=None) -> dict:
-    """A defender-view row (no truth) as envelope v1.1. With an OrgSnapshot, unit and role come from HR and the zone from the person's record."""
+    """A defender-view row (no truth) as envelope v1.1; a row that is already v1.1 keeps its ts and source. With an OrgSnapshot, unit and role come
+    from HR and the zone from the person's record."""
     person = org.person(ev["employee_id"]) if org is not None else {}
+    if is_observed(ev):
+        return {**ev, "tz": person.get("tz", ev["tz"]), "org_unit": person.get("org_unit", ev["org_unit"]), "role_id": person.get("role_id", ev["role_id"])}
     return {
         "event_id": ev["event_id"], "schema": SCHEMA_ID, "ts": ev["sim_ts"], "tz": person.get("tz", "UTC"),
         "employee_id": ev["employee_id"], "account": ev["account"],
@@ -84,5 +106,5 @@ def to_observed(ev: dict, org=None) -> dict:
         "service": ev["service"], "category": ev["category"], "action": ev["action"], "summary": ev["summary"],
         "detail_ref": ev["detail_ref"], "data_component": ev["data_component"],
         "object": ev["object"], "payload": ev["payload"], "result": ev["result"],
-        "source": {"feed": "sandbox", "raw_ref": ev["detail_ref"], "ingested_at": ev["sim_ts"], "adapter_version": ADAPTER_VERSION, "identity_confidence": 1.0},
+        "source": {"feed": "sandbox", "raw_ref": ev["detail_ref"], "ingested_at": ev["wall_ts"], "adapter_version": ADAPTER_VERSION, "identity_confidence": 1.0},
     }

@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import fnmatch
 
-from ..orgsnapshot import OrgSnapshot
+from ..observed import event_ts
+from ..orgsnapshot import OrgSnapshot, OrgTimeline
 from ..workplace import SYSTEM_ACTIONS, monitored_view
 from . import outside, predicate as P
 
@@ -39,10 +40,8 @@ class OrgContext:
     """What a defender knows (the OrgSnapshot: roles, each person's working hours, destination lists) plus a rolling record of what each actor has read, deleted and written."""
 
     def __init__(self, org: OrgSnapshot):
-        self.org = org
-        self.company = org.company_domain
-        self.kinds = outside.kinds_for(org)
-        self.hashes_read: dict[str, set] = defaultdict(set)
+        self.use(org)
+        self.hashes_read: dict[str, set] = defaultdict(set)  # content hashes only: a row without one matches nothing
         self.sens_reads: dict[str, list[datetime]] = defaultdict(list)
         self.deletes: dict[str, list[datetime]] = defaultdict(list)
         self.note_author: dict[str, str] = {}
@@ -50,11 +49,17 @@ class OrgContext:
         self.handled_strict: dict[tuple, set] = defaultdict(set)  # the same, only restricted files and those tagged ITAR, CUI or the like
         self.sens_rank = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 
+    def use(self, org: OrgSnapshot) -> None:
+        """Read the organisation as this snapshot says; the scan switches it when an HR change takes effect."""
+        if getattr(self, "org", None) is not org:
+            self.org, self.company, self.kinds = org, org.company_domain, outside.kinds_for(org)
+
     def observe(self, ev: dict) -> None:
         a = actor(ev)
         ok = ev["result"]["outcome"] == "ok"
         if ev["action"] == "files.read" and ok and sensitive_object(ev, self):
-            self.hashes_read[a].add(ev["object"]["content_hash"])
+            if ev["object"]["content_hash"]:
+                self.hashes_read[a].add(ev["object"]["content_hash"])
             self.sens_reads[a].append(_t(ev))
             self.handled[(a, ev["ts"][:10])].add(file_stem(ev["object"]["id"]))
             if ev["object"]["sensitivity"] == "restricted" or set(ev["object"].get("tags", [])) & SENSITIVE_TAGS:
@@ -181,7 +186,7 @@ CONTEXT = {
     "sensitive_object": sensitive_object,
     "tagged_sensitive": lambda ev, ctx: bool(set(ev["object"].get("tags", [])) & SENSITIVE_TAGS),
     "logon_anomaly": logon_anomaly,
-    "hash_staged": lambda ev, ctx: ev["object"]["content_hash"] in ctx.hashes_read[actor(ev)],
+    "hash_staged": lambda ev, ctx: bool(ev["object"]["content_hash"]) and ev["object"]["content_hash"] in ctx.hashes_read[actor(ev)],
     "archive_sensitive": lambda ev, ctx: bool(set(ev["payload"].get("member_hashes", [])) & ctx.hashes_read[actor(ev)]),
     "tool_outside_role": tool_outside_role,
     "non_owner": lambda ev, ctx: ev["object"]["owner"] not in (None, ev["org_unit"]),
@@ -300,14 +305,15 @@ class Hit:
 def scan(events: list[dict], org, rules: dict[str, Rule] | None = None) -> list[Hit]:
     """Run rules over a run's events (ground truth may be present; the monitored view removes it). Returns hits ordered by detection time."""
     rules = rules or RULES
-    org = OrgSnapshot.coerce(org)
-    ctx = OrgContext(org)
-    mon = org.monitoring
+    timeline = OrgTimeline.coerce(org)
+    ctx = OrgContext(timeline.latest)
     state: dict[tuple, deque] = defaultdict(deque)
     muted: dict[tuple, datetime] = {}
     hits: list[Hit] = []
     for raw in events:
-        ev = monitored_view(raw, mon, org)
+        org = timeline.at(event_ts(raw))
+        ctx.use(org)
+        ev = monitored_view(raw, org.monitoring, org)
         if ev is None or actor(ev) is None:
             continue
         now = _t(ev)

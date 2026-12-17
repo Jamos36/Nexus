@@ -6,8 +6,10 @@ profiler take a snapshot and never a scenario, so the same code runs over either
 from __future__ import annotations
 
 import copy
+from bisect import bisect_right
 from datetime import datetime, timedelta
 
+from . import schedule
 from .workplace import monitoring
 
 SCHEMA_ID = "org-snapshot/v1"
@@ -16,19 +18,22 @@ DEFAULT_TZ = "UTC"
 
 
 class OrgSnapshot:
-    """as_of; people (HR), roles, entitlements (need-to-know per role), tasking, domains, protected_recipients, data_inventory (labels and owners)."""
+    """as_of; people (HR), roles, entitlements (need-to-know per role), tasking (assigned and generated records), calendar (surges) and travel,
+    domains, protected_recipients, data_inventory (labels and owners)."""
 
     def __init__(self, *, as_of: str, people: dict, roles: dict, entitlements: dict, tasking: list, domains: dict,
-                 protected_recipients: list, data_inventory: dict, monitoring: dict | None = None, default_hours: tuple[str, str] = DEFAULT_HOURS):
+                 protected_recipients: list, data_inventory: dict, monitoring: dict | None = None, default_hours: tuple[str, str] = DEFAULT_HOURS,
+                 calendar: list | None = None, travel: list | None = None):
         self.as_of = as_of
         self.people, self.roles, self.entitlements, self.tasking = people, roles, entitlements, tasking
         self.domains, self.protected_recipients, self.data_inventory = domains, protected_recipients, data_inventory
+        self.calendar, self.travel = calendar or [], travel or []
         self.monitoring = monitoring or {"monitor_content": True, "monitor_endpoint": True}
         self.default_hours = tuple(default_hours)
 
     # ---- construction --------------------------------------------------------------------------------
     @classmethod
-    def from_scenario(cls, sc: dict) -> "OrgSnapshot":
+    def from_scenario(cls, sc: dict, as_of: str | None = None) -> "OrgSnapshot":
         run, env = sc["run"], sc.get("environment", {})
         hours = (run.get("workday_start", DEFAULT_HOURS[0]), run.get("workday_end", DEFAULT_HOURS[1]))
         people = {}
@@ -42,15 +47,16 @@ class OrgSnapshot:
         inventory = {s["path"]: {"id": s["id"], "path": s["path"], "owner_unit": s["owner_unit"], "sensitivity": s["sensitivity"],
                                  "tags": list(s.get("tags", [])), "title": s.get("title", s["id"])} for s in env.get("shares", [])}
         domains = {"company": sc["company"]["domain"], "exfil_sinks": [{"domain": s["domain"], "kind": s["kind"]} for s in env.get("exfil_sinks", [])]}
-        return cls(as_of=f"{run.get('start_date', '2026-03-02')}T00:00:00.000Z", people=people, roles=roles, entitlements=entitlements,
-                   tasking=copy.deepcopy(sc.get("tasking", [])), domains=domains, protected_recipients=list(env.get("protected_recipients", [])),
-                   data_inventory=inventory, monitoring=monitoring(sc), default_hours=hours)
+        records = schedule.records_view(sc)
+        return cls(as_of=as_of or f"{run.get('start_date', '2026-03-02')}T00:00:00.000Z", people=people, roles=roles, entitlements=entitlements,
+                   tasking=records["tasking"], calendar=records["calendar"], travel=records["travel"], domains=domains,
+                   protected_recipients=list(env.get("protected_recipients", [])), data_inventory=inventory, monitoring=monitoring(sc), default_hours=hours)
 
     @classmethod
     def from_dict(cls, d: dict) -> "OrgSnapshot":
         return cls(as_of=d["as_of"], people=d["people"], roles=d["roles"], entitlements=d["entitlements"], tasking=d["tasking"], domains=d["domains"],
                    protected_recipients=d["protected_recipients"], data_inventory=d["data_inventory"], monitoring=d.get("monitoring"),
-                   default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)))
+                   default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)), calendar=d.get("calendar"), travel=d.get("travel"))
 
     @classmethod
     def coerce(cls, src) -> "OrgSnapshot":
@@ -63,7 +69,7 @@ class OrgSnapshot:
 
     def to_dict(self) -> dict:
         return copy.deepcopy({"schema": SCHEMA_ID, "as_of": self.as_of, "people": self.people, "roles": self.roles, "entitlements": self.entitlements,
-                              "tasking": self.tasking, "domains": self.domains, "protected_recipients": self.protected_recipients,
+                              "tasking": self.tasking, "calendar": self.calendar, "travel": self.travel, "domains": self.domains, "protected_recipients": self.protected_recipients,
                               "data_inventory": self.data_inventory, "monitoring": self.monitoring, "default_hours": list(self.default_hours)})
 
     # ---- questions detectors ask ---------------------------------------------------------------------
@@ -89,17 +95,20 @@ class OrgSnapshot:
         return (wd["start"], wd["end"]) if wd else self.default_hours
 
     def utc_offset(self, employee_id: str | None, ts: str) -> timedelta:
-        """The person's offset from UTC at ts. An unknown zone name falls back to the person's recorded `utc_offset_minutes`, else UTC."""
+        """The person's offset from UTC at ts, daylight saving included. A zone name the tz database does not know is an error; with no database installed
+        a person with a recorded `utc_offset_minutes` keeps that fixed offset and anyone else is read as UTC."""
         p = self.person(employee_id)
         tz = p.get("tz", DEFAULT_TZ)
-        if tz not in ("UTC", "Z", "Etc/UTC"):
-            try:
-                from zoneinfo import ZoneInfo
-                at = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=ZoneInfo("UTC"))
-                return at.astimezone(ZoneInfo(tz)).utcoffset()
-            except Exception:  # zoneinfo has no tz database on some platforms
-                return timedelta(minutes=p.get("utc_offset_minutes", 0))
-        return timedelta(0)
+        if tz in ("UTC", "Z", "Etc/UTC"):
+            return timedelta(0)
+        from zoneinfo import ZoneInfo, available_timezones
+        known = available_timezones()
+        if not known:
+            return timedelta(minutes=p.get("utc_offset_minutes", 0))
+        if tz not in known:
+            raise ValueError(f"unknown time zone {tz!r} for {employee_id}")
+        at = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=ZoneInfo("UTC"))
+        return at.astimezone(ZoneInfo(tz)).utcoffset()
 
     def local_hhmm(self, employee_id: str | None, ts: str) -> str:
         """The person's wall-clock HH:MM for a UTC timestamp."""
@@ -109,5 +118,39 @@ class OrgSnapshot:
         return (datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ") + off).strftime("%H:%M")
 
     def outside_hours(self, employee_id: str | None, ts: str) -> bool:
+        """Outside the person's shift, both edges inside it. A shift that ends before it starts (22:00 to 06:00) runs through midnight."""
         lo, hi = self.working_hours(employee_id)
-        return not (lo <= self.local_hhmm(employee_id, ts) <= hi)
+        t = self.local_hhmm(employee_id, ts)
+        return not (lo <= t <= hi) if lo <= hi else not (t >= lo or t <= hi)
+
+    def past_shift_end(self, employee_id: str | None, ts: str) -> bool:
+        """After the shift has ended and before the next one starts: not before the day's start."""
+        lo, hi = self.working_hours(employee_id)
+        t = self.local_hhmm(employee_id, ts)
+        return t >= hi if lo <= hi else hi <= t < lo
+
+
+class OrgTimeline:
+    """Dated snapshots of one organisation: an HR change (a move, a new role, a new zone) applies from its as_of on, so an event is read against the
+    organisation as it was when the event happened."""
+
+    def __init__(self, snapshots: list[OrgSnapshot]):
+        self.snapshots = sorted(snapshots, key=lambda s: s.as_of)
+        self._dates = [s.as_of for s in self.snapshots]
+
+    @classmethod
+    def coerce(cls, src) -> "OrgTimeline":
+        return src if isinstance(src, cls) else cls([OrgSnapshot.coerce(src)])
+
+    def at(self, ts: str) -> OrgSnapshot:
+        """The snapshot in force at ts; before the first one, the first."""
+        return self.snapshots[max(0, bisect_right(self._dates, ts) - 1)]
+
+    @property
+    def latest(self) -> OrgSnapshot:
+        return self.snapshots[-1]
+
+    def add(self, snapshot: OrgSnapshot) -> None:
+        self.snapshots.append(snapshot)
+        self.snapshots.sort(key=lambda s: s.as_of)
+        self._dates = [s.as_of for s in self.snapshots]

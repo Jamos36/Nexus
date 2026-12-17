@@ -24,7 +24,7 @@ from . import stressors
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
-from .orgsnapshot import OrgSnapshot
+from .orgsnapshot import OrgSnapshot, OrgTimeline
 from .telemetry.trajectories import TrajectoryStore
 from .detection import mitigations as mitigations_mod
 from .services import FilesService, IamService, MessagingService, WebService
@@ -88,6 +88,7 @@ class Run:
         self.scenario = json.loads(json.dumps(scenario))
         self.cfg = sc_mod.defaults(self.scenario)
         self.org = OrgSnapshot.from_scenario(self.scenario)
+        self.org_timeline = OrgTimeline([self.org])
         self.run_id = run_id
         self.time_fn = time_fn
         path = ":memory:"
@@ -351,7 +352,8 @@ class Run:
         at = self.slot_dt(day, tick)
         self.scenario = new
         self.cfg = sc_mod.defaults(new)
-        self.org = OrgSnapshot.from_scenario(new)
+        self.org = OrgSnapshot.from_scenario(new, at.strftime("%Y-%m-%dT%H:%M:%S.000Z"))
+        self.org_timeline.add(self.org)
         self.bus.patch_no = no
         self.bus.scenario_hash = sc_mod.scenario_hash(new)
         self.world.files.sync(new)
@@ -478,6 +480,8 @@ class Run:
         for p in self.world.plugins.values():
             self._emit_system_events(p.name, p.day_end(day), end)
         for d in self.detectors:
+            if hasattr(d, "bind_org"):
+                d.bind_org(self.org_timeline)
             d.scan(self.bus, self.findings, day)
         self._turning_check(day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..bus import Detector, EventBus, FindingsStore
-from ..orgsnapshot import OrgSnapshot
+from ..orgsnapshot import OrgTimeline
 from .rules import RULES, Rule, scan
 
 
@@ -10,8 +10,12 @@ class MitreDetector(Detector):
     name = "mitre-rules"
 
     def __init__(self, org, rules: dict[str, Rule] | None = None):
-        self.org, self.rules = OrgSnapshot.coerce(org), rules or RULES
+        self.org, self.rules = OrgTimeline.coerce(org), rules or RULES
         self._written: set[tuple] = set()
+
+    def bind_org(self, timeline: OrgTimeline) -> None:
+        """The run hands over its dated organisation, so an HR change mid-run applies from its date and not to the whole run."""
+        self.org = timeline
 
     def scan(self, bus: EventBus, findings: FindingsStore, day: int) -> None:
         for h in scan(bus.stream(), self.org, self.rules):

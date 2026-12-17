@@ -8,7 +8,7 @@ from pathlib import Path
 from .. import scenario as sc_mod, stressors
 from ..bus import Store
 from ..envelope import defender_view
-from ..orgsnapshot import OrgSnapshot
+from ..orgsnapshot import OrgSnapshot, OrgTimeline
 from ..util import parse_hhmm, workday_date
 from .trajectories import TrajectoryStore
 
@@ -58,13 +58,21 @@ class RunRecord:
         start = next(e for e in self.ground_truth() if e["action"] == "run_start")
         return self.detail(start)["scenario"]
 
-    def org_snapshot(self) -> OrgSnapshot:
-        """The organisation as the run's start recorded it; after a patch, as the patched scenario describes it. Records older than the snapshot rebuild it from their scenario."""
-        if self.patches():
-            return OrgSnapshot.from_scenario(self.scenario())
+    def org_timeline(self) -> OrgTimeline:
+        """The organisation as it stood at each point of the run: the snapshot the run's start recorded, then one per patch, dated as the patch is. Records older than the snapshot rebuild the first from their scenario."""
         start = next(e for e in self.ground_truth() if e["action"] == "run_start")
         org = self.detail(start).get("org")
-        return OrgSnapshot.from_dict(org) if org else OrgSnapshot.from_scenario(self.base_scenario())
+        first = OrgSnapshot.from_dict(org) if org else OrgSnapshot.from_scenario(self.base_scenario())
+        snaps, sc = [first], self.base_scenario()
+        for p in self.patches():
+            sc = sc_mod.apply_ops(sc, p["ops"])
+            snaps.append(OrgSnapshot.from_scenario(sc, p["sim_ts"]))
+        return OrgTimeline(snaps)
+
+    def org_snapshot(self, at: str | None = None) -> OrgSnapshot:
+        """The organisation at a moment, or as the run ended."""
+        timeline = self.org_timeline()
+        return timeline.at(at) if at else timeline.latest
 
     def patches(self) -> list[dict]:
         return [json.loads(r[0]) for r in self.store.rows("select json from patches order by patch_no")]

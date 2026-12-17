@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 
 from .envelope import defender_view
-from .observed import to_observed
+from .observed import drop_private, is_observed, to_observed
 
 # ---- layers ----------------------------------------------------------------------------------------
 # metadata: who, when, where, how big. content: text a person wrote or read. endpoint: what the workstation saw (draft state).
@@ -140,7 +140,7 @@ def monitored_view(ev: dict, mon: dict | None = None, org=None) -> dict | None:
     Everyone looks alike to a defender: v1.1 has no agent_id or frame, so an AI agent and a scripted employee cannot be told apart. With an
     OrgSnapshot, unit, role and time zone come from it, as they would from HR.
     """
-    out = defender_view(ev)
+    out = drop_private(ev) if is_observed(ev) else defender_view(ev)
     if out is None:
         return None
     on = _layers_on(mon)
