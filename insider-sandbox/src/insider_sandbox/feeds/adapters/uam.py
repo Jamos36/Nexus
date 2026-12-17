@@ -71,7 +71,8 @@ class _Uam:
     version = "1"
     expected_interval_minutes = 120
     coverage = {"ts": "full", "person": "full", "account": "full", "workstation_id": "full", "ip": "full", "object.id": "partial",
-                "object.content_hash": "none", "result.bytes": "partial", "result.dest": "partial", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "partial", "result.dest": "partial", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def to_events(self, rec: RawRecord, ctx: MapContext) -> list[Draft]:
         r = rec.data
@@ -116,6 +117,11 @@ class _Uam:
                           object={"id": g("document"), "type": "document"} if g("document") else {},
                           merge_key=f"print|{_hk(host)}|{(g('document') or '').lower()}",
                           payload={"document": {"name": g("document")}, "printer_id": g("printer"), "pages": _int(g("pages")), "copies": _int(g("copies"))})]
+        if re.search(r"lock|sleep|hibernat|wake|session", kind):
+            # Whether the machine was in use is context for a workday, not something the person did, so it never reaches the activity stream.
+            state = (g("operation") or kind).strip().lower()
+            return [Draft(**base, service="endpoint", category="other", action="endpoint.session_state", summary=f"workstation {state}", lane="session",
+                          payload={"state": state, "kind": kind})]
         if "rule" in kind or "behavior" in kind:
             return [Draft(**base, service="uam", category="other", action="uam.rule_hit", summary=f"rule {g('rule_name')} matched", lane="findings",
                           payload={"rule_id": g("rule_id"), "rule_name": g("rule_name")})]

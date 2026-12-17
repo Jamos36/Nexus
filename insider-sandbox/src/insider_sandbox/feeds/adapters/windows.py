@@ -123,7 +123,8 @@ def _norm_cmd(cmd: str) -> str:
 class SysmonFeed(_WinFeed):
     name = "win.sysmon"
     coverage = {"ts": "full", "person": "full", "account": "partial", "workstation_id": "full", "ip": "partial", "object.id": "partial",
-                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
     EIDS = {1, 3, 11, 22, 24}
 
     def wants(self, rec):
@@ -181,7 +182,8 @@ class PowerShellFeed(_WinFeed):
     """4104 script blocks. A script longer than one record is split (`MessageNumber` of `MessageTotal`); read joins the parts into one record."""
     name = "win.powershell"
     coverage = {"ts": "full", "person": "full", "account": "none", "workstation_id": "full", "ip": "none", "object.id": "none",
-                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "full"}
 
     def wants(self, rec):
         return _channel(rec) == _PS and int(rec["EventID"]) == 4104
@@ -242,7 +244,8 @@ def _unc_path(share_path: str | None, share_name: str | None, rel: str | None) -
 class SecurityFeed(_WinFeed):
     name = "win.security"
     coverage = {"ts": "full", "person": "full", "account": "full", "workstation_id": "full", "ip": "partial", "object.id": "partial",
-                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
     EIDS = {4624, 4634, 5140, 5145, 4728, 4732, 6416}
     _REMOVABLE = {"diskdrive", "usb", "wpd", "volume", "cdrom", "usbstor", "portable devices"}
 
@@ -300,7 +303,8 @@ class PrintServiceFeed(_WinFeed):
     Param8 pages. Page counts are unreliable on some print servers (they report 0), so a 0 is read as unknown."""
     name = "win.printservice"
     coverage = {"ts": "full", "person": "full", "account": "full", "workstation_id": "full", "ip": "none", "object.id": "full",
-                "object.content_hash": "none", "result.bytes": "full", "result.dest": "none", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "full", "result.dest": "none", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def wants(self, rec):
         return _channel(rec) == _PRINT and int(rec["EventID"]) == 307

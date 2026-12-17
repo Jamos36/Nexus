@@ -15,6 +15,7 @@ from insider_sandbox import cli, workplace
 from insider_sandbox.detection import outside, rules
 from insider_sandbox.feeds import FeedInput, IdentityResolver, MapContext, all_feeds, ingest
 from insider_sandbox.feeds.ingest import FeedError, _Group, _profile, _same_act
+from insider_sandbox.feeds import measure_coverage
 from insider_sandbox.feeds.core import COVERAGE_FIELDS, Draft, RawRecord
 from insider_sandbox.feeds.orgfiles import load_dir
 from insider_sandbox.feeds.resolver import SYSTEM, Resolution
@@ -296,7 +297,7 @@ def test_the_ingest_command_writes_each_events_lane_beside_the_events(tmp_path):
     assert cli.main(["ingest", "--org-dir", str(F / "org"), "--out", str(out), "--input", f"uam.json={F / 'uam.jsonl'}",
                      "--input", f"pacs.badge={F / 'pacs_badge.csv'},tz=America/New_York"]) == 0
     lanes = json.loads(Path(str(out) + ".lanes.json").read_text())
-    assert set(lanes) == {"events", "unresolved", "late", "findings"} and len(lanes["findings"]) == 1 and len(lanes["late"]) == 1
+    assert set(lanes) == {"events", "unresolved", "late", "findings", "sessions"} and len(lanes["findings"]) == 1 and len(lanes["late"]) == 1
     ids = {json.loads(line)["event_id"] for line in out.read_text().splitlines()}
     assert ids == {i for v in lanes.values() for i in v}
 
@@ -673,3 +674,42 @@ def test_what_follows_the_question_mark_is_content_in_every_feed_and_the_url_is_
         assert words not in off and words in on
     (c,) = drafts("cert.r42", cert, tz="UTC")
     assert "?" not in c.payload["url"] and "?" not in c.summary and words in c.payload["url_query"]
+
+
+def test_a_file_creation_only_the_endpoint_sensor_saw_is_hidden_when_endpoint_monitoring_is_off(org, tmp_path):
+    """Sysmon 11 is endpoint telemetry. A file the DLP also recorded stays, because that feed is not the workstation sensor."""
+    res = run([("win.sysmon", F / "otrf_windows.jsonl")], org)
+    writes = [e for e in res.all_events() if e["action"] == "files.write"]
+    assert writes
+    for e in writes:
+        assert workplace.monitored_view(e, {"monitor_endpoint": False}, org) is None
+        assert workplace.monitored_view(e, {"monitor_endpoint": True}, org)["action"] == "files.write"
+    both = {**writes[0], "source": {**writes[0]["source"], "sources": [{"feed": "win.sysmon", "raw_ref": "a"}, {"feed": "dlp.events", "raw_ref": "b"}]}}
+    assert workplace.monitored_view(both, {"monitor_endpoint": False}, org)["action"] == "files.write"
+
+
+def test_a_row_that_names_a_stranger_has_an_identity_hint_but_no_resolved_person(org, tmp_path):
+    dlp = write(tmp_path, "d.jsonl", [{"time": "2026-03-02T15:00:21Z", "user": "ACME\\ghost", "device": "UNLISTED-PC", "channel": "web", "action": "blocked", "policy": "p",
+                                       "file_path": "bom.xlsx", "label": "Confidential", "destination": "file-drop.example"}])
+    rep = run([("dlp.events", dlp)], org).report["feeds"]["dlp.events"]
+    assert rep["coverage_measured"]["person"] == "full" and rep["events"] == 1 and rep["resolved_people"] == 0
+
+
+def test_a_label_or_script_text_an_adapter_drops_is_caught_by_the_measured_coverage():
+    got = [d for d in drafts("dlp.events", F / "dlp_events.jsonl")]
+    for d in got:
+        d.object.pop("sensitivity", None)
+    assert all_feeds()["dlp.events"].coverage["object.sensitivity"] == "full" and measure_coverage(got)["object.sensitivity"] == "none"
+    ps = drafts("win.powershell", F / "otrf_windows.jsonl")
+    assert all_feeds()["win.powershell"].coverage["payload.script_text"] == "full" and measure_coverage(ps)["payload.script_text"] == "full"
+    for d in ps:
+        d.payload.pop("script_text")
+    assert measure_coverage(ps)["payload.script_text"] == "none"
+
+
+def test_lock_and_sleep_records_are_kept_as_session_context_and_never_as_activity(org, tmp_path):
+    uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:00:00Z", "tmType": "Lock"}, {**UAM_HEAD, "wTime": "2026-03-02T14:05:00Z", "tmType": "Sleep"},
+                                      {**UAM_HEAD, "wTime": "2026-03-02T14:06:00Z", "tmType": "Web", "tmUrl": "https://intranet.acme.example/finance", "tmTitle": "t"}])
+    res = run([("uam.json", uam)], org)
+    assert [e["source"]["raw_ref"] for e in res.sessions] == ["u.jsonl:1", "u.jsonl:2"] and [e["action"] for e in res.events] == ["web.open_page"]
+    assert {e["payload"]["state"] for e in res.sessions} == {"lock", "sleep"} and res.report["sessions"] == 2

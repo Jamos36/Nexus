@@ -37,10 +37,10 @@ def format_report(res: IngestResult) -> str:
     rep = res.report
     names = list(rep["feeds"])
     lines = [f"{rep['events']} events in the main stream, {rep['unresolved']} unresolved, {rep['late']} late (more than {rep['lateness_minutes']} min behind), "
-             f"{rep['merged_acts']} acts seen by more than one feed", "", "feed".ljust(18) + "records  events  dupes  late  skew(s)  est.skew(s)"]
+             f"{rep['merged_acts']} acts seen by more than one feed", "", "feed".ljust(18) + "records  events  people  dupes  late  skew(s)  est.skew(s)"]
     for n in names:
         f = rep["feeds"][n]
-        lines.append(f"{n:<18}{f['records']:>7}{f['events']:>8}{f['duplicates_skipped']:>7}{f['late']:>6}{f['skew_applied_seconds']:>9g}  "
+        lines.append(f"{n:<18}{f['records']:>7}{f['events']:>8}{f['resolved_people']:>8}{f['duplicates_skipped']:>7}{f['late']:>6}{f['skew_applied_seconds']:>9g}  "
                      f"{'' if f['skew_estimate_seconds'] is None else f['skew_estimate_seconds']}")
     lines += ["", "coverage (declared; ! marks a field where the data showed something else)", "field".ljust(22) + "".join(n.ljust(18) for n in names)]
     for fld in COVERAGE_FIELDS:
@@ -53,6 +53,8 @@ def format_report(res: IngestResult) -> str:
     lines += ["", f"gaps: {len(res.gaps)}"]
     lines += [f"  {g['feed']}: silent {g['start']} to {g['end']} ({g['minutes']} min) while other feeds recorded {g['other_feed_events']} events" for g in res.gaps]
     lines += [f"warning: {w}" for w in rep.get("warnings", [])]
+    if rep.get("sessions"):
+        lines += ["", f"{rep['sessions']} lock and sleep records kept as session context, not activity"]
     if rep.get("findings"):
         lines += ["", f"{rep['findings']} vendor findings kept apart from activity"]
     if rep["identity_methods"]:
@@ -78,7 +80,7 @@ def run(org_dir: str, inputs: list[str], as_of: str = DEFAULT_AS_OF, lateness_mi
         print(f"error: {e}", file=sys.stderr)
         return 2
     if out:
-        lanes = {"events": res.events, "unresolved": res.unresolved, "late": res.late, "findings": res.findings}
+        lanes = {"events": res.events, "unresolved": res.unresolved, "late": res.late, "findings": res.findings, "sessions": res.sessions}
         try:
             Path(out).write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in res.all_events()), encoding="utf-8")
             Path(str(out) + ".lanes.json").write_text(json.dumps({k: [e["event_id"] for e in v] for k, v in lanes.items()}, indent=1), encoding="utf-8")

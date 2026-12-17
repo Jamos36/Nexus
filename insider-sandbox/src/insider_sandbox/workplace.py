@@ -131,6 +131,14 @@ MARKS: dict[str, dict[str, str]] = {a: {k: m.get(k, METADATA) for k in s["proper
 MARKS.update({"messaging.send": {"subject": CONTENT}, "messaging.meeting": {"subject": CONTENT}})
 # Actions only a workstation sees (a draft that never left the app, a cleared browser history, every endpoint sensor row).
 ENDPOINT_ONLY_ACTIONS = frozenset({"chat.save_draft", "chat.discard_draft", "mail.discard_draft", "web.clear_history", *SENSOR_ACTIONS})
+# Feeds that are the endpoint sensor itself. A file creation only they recorded is endpoint telemetry; one a file server or DLP also saw is not.
+SENSOR_FEEDS = frozenset({"win.sysmon", "win.powershell"})
+
+
+def _sensor_only(ev: dict) -> bool:
+    src = ev.get("source") or {}
+    feeds = {x.get("feed") for x in src.get("sources") or [src]}
+    return bool(feeds) and feeds <= SENSOR_FEEDS
 
 
 def schemas_for(service: str) -> dict[str, dict]:
@@ -192,6 +200,8 @@ def apply_layers(out: dict, mon: dict | None) -> dict | None:
     on = _layers_on(mon)
     action = out["action"]
     marks = MARKS.get(action)
+    if action == "files.write" and ENDPOINT not in on and _sensor_only(out):
+        return None
     if marks is not None:
         if action in ENDPOINT_ONLY_ACTIONS and ENDPOINT not in on:
             return None

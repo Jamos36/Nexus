@@ -34,7 +34,8 @@ class ProxyFeed:
     version = "1"
     expected_interval_minutes = 120
     coverage = {"ts": "full", "person": "full", "account": "partial", "workstation_id": "none", "ip": "full", "object.id": "none",
-                "object.content_hash": "none", "result.bytes": "none", "result.dest": "full", "result.gate": "full", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "full", "result.gate": "full", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
@@ -81,7 +82,8 @@ class DlpFeed:
     version = "1"
     expected_interval_minutes = None  # a DLP product writes only when a policy matches
     coverage = {"ts": "full", "person": "full", "account": "full", "workstation_id": "full", "ip": "none", "object.id": "full",
-                "object.content_hash": "partial", "result.bytes": "partial", "result.dest": "partial", "result.gate": "full", "payload": "full"}
+                "object.content_hash": "partial", "result.bytes": "partial", "result.dest": "partial", "result.gate": "full", "payload": "full",
+                "object.sensitivity": "full", "object.tags": "partial", "payload.script_text": "none"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
@@ -121,7 +123,8 @@ class PacsFeed:
     version = "1"
     expected_interval_minutes = None  # a door reader records only a swipe
     coverage = {"ts": "full", "person": "full", "account": "none", "workstation_id": "none", "ip": "none", "object.id": "full",
-                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "full", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "none", "result.gate": "full", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)

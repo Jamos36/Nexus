@@ -34,7 +34,8 @@ class MailTraceFeed:
     version = "1"
     expected_interval_minutes = 240
     coverage = {"ts": "full", "person": "full", "account": "none", "workstation_id": "none", "ip": "full", "object.id": "none",
-                "object.content_hash": "none", "result.bytes": "full", "result.dest": "full", "result.gate": "full", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "full", "result.dest": "full", "result.gate": "full", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
@@ -93,7 +94,8 @@ class MailAuditFeed:
     version = "1"
     expected_interval_minutes = 480
     coverage = {"ts": "full", "person": "full", "account": "none", "workstation_id": "none", "ip": "full", "object.id": "none",
-                "object.content_hash": "none", "result.bytes": "none", "result.dest": "partial", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "none", "result.dest": "partial", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)

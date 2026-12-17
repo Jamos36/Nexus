@@ -57,10 +57,11 @@ class IngestResult:
     gaps: list[dict]
     report: dict = field(default_factory=dict)
     findings: list[dict] = field(default_factory=list)  # a monitoring product's own verdicts: evidence about the product, not activity by the person
+    sessions: list[dict] = field(default_factory=list)  # lock, unlock and sleep state of a workstation: workday context that no detector scores
 
     def all_events(self) -> list[dict]:
         """Every event read, in time order: the main stream, the unresolved lane and the late lane together."""
-        return sorted([*self.events, *self.unresolved, *self.late, *self.findings], key=lambda e: (e["ts"], e["event_id"]))
+        return sorted([*self.events, *self.unresolved, *self.late, *self.findings, *self.sessions], key=lambda e: (e["ts"], e["event_id"]))
 
 
 def _qualifiers(inputs: list[FeedInput]) -> list[str]:
@@ -110,7 +111,7 @@ def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int
     table = feeds if isinstance(feeds, dict) else {f.name: f for f in feeds}
     timeline = OrgTimeline.coerce(org)
     lateness = timedelta(minutes=lateness_minutes)
-    per_feed: dict[str, dict] = defaultdict(lambda: {"files": 0, "records": 0, "drafts": [], "skew_seconds": 0.0, "late": 0, "duplicates": 0})
+    per_feed: dict[str, dict] = defaultdict(lambda: {"files": 0, "records": 0, "drafts": [], "skew_seconds": 0.0, "late": 0, "duplicates": 0, "resolved": 0})
     scored: list[tuple[Draft, Resolution, bool]] = []
     seen_refs: dict[tuple[str, str], str] = {}  # (feed, raw_ref) -> a fingerprint of the record's content
 
@@ -151,19 +152,22 @@ def ingest(feeds, inputs, resolver: IdentityResolver, org, lateness_minutes: int
                 newest[src_file] = max(at, newest.get(src_file, at))
                 stats["drafts"].append(d)
                 stats["late"] += behind
-                scored.append((d, resolver.resolve(d.hints, d.ts), behind))
+                who = resolver.resolve(d.hints, d.ts)
+                stats["resolved"] += who.person is not None
+                scored.append((d, who, behind))
 
     groups = _merge(scored)
-    events, unresolved, late, findings = [], [], [], []
+    events, unresolved, late, findings, sessions = [], [], [], [], []
     for g in groups:
         ev = _event(g, timeline, ingested_at)
         validate_observed(ev)
-        (findings if g.drafts[0].lane == "findings" else late if g.late else events if ev["employee_id"] else unresolved).append(ev)
-    for lane in (events, unresolved, late, findings):
+        (findings if g.drafts[0].lane == "findings" else sessions if g.drafts[0].lane == "session" else late if g.late else events if ev["employee_id"] else unresolved).append(ev)
+    for lane in (events, unresolved, late, findings, sessions):
         lane.sort(key=lambda e: (e["ts"], e["event_id"]))
     gaps = _gaps(per_feed, table)
-    res = IngestResult(events, unresolved, late, gaps, _report(per_feed, table, groups, events, unresolved, late, gaps, lateness_minutes), findings)
+    res = IngestResult(events, unresolved, late, gaps, _report(per_feed, table, groups, events, unresolved, late, gaps, lateness_minutes), findings, sessions)
     res.report["findings"] = len(findings)
+    res.report["sessions"] = len(sessions)
     if not any(snap.company_domain for snap in timeline.snapshots):
         res.report["warnings"] = ["no company domain in the org files: every destination is classed as outside the company and no sender is dropped as outside"]
     return res
@@ -442,7 +446,7 @@ def _report(per_feed, table, groups, events, unresolved, late, gaps, lateness_mi
     feeds = {}
     for name, s in sorted(per_feed.items()):
         feed = table[name]
-        feeds[name] = {"version": feed.version, "files": s["files"], "records": s["records"], "events": len(s["drafts"]), "duplicates_skipped": s["duplicates"],
+        feeds[name] = {"version": feed.version, "files": s["files"], "records": s["records"], "events": len(s["drafts"]), "resolved_people": s["resolved"], "duplicates_skipped": s["duplicates"],
                        "late": s["late"], "skew_applied_seconds": s["skew_seconds"],
                        "skew_estimate_seconds": round(median(offsets[name]), 3) if offsets[name] else None,
                        "coverage_declared": dict(feed.coverage), "coverage_measured": measure_coverage(s["drafts"])}

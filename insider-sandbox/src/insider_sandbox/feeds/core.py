@@ -18,7 +18,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Protocol
 from zoneinfo import ZoneInfo
 
-COVERAGE_FIELDS = ("ts", "person", "account", "workstation_id", "ip", "object.id", "object.content_hash", "result.bytes", "result.dest", "result.gate", "payload")
+COVERAGE_FIELDS = ("ts", "person", "account", "workstation_id", "ip", "object.id", "object.content_hash", "result.bytes", "result.dest", "result.gate", "payload",
+                   "object.sensitivity", "object.tags", "payload.script_text")
 LEVELS = ("full", "partial", "none")
 # Strongest outcome first: when two feeds saw one action and disagree, the merged event keeps the strictest gate.
 GATE_RANK = {"block": 5, "escalate": 4, "warn": 3, "override": 2, "allow": 1}
@@ -51,7 +52,7 @@ class Draft:
     # Two feeds that saw one act give the same key, which is how ingest knows they are one event.
     merge_key: str | None = None
     alt_keys: list = field(default_factory=list)  # other keys the same act is known by in another feed, for a feed whose own key differs
-    lane: str | None = None  # "findings": a product's own verdict about the person, kept out of the activity stream
+    lane: str | None = None  # "findings": a product's own verdict about the person; "session": lock and sleep context; both kept out of the activity stream
     # Filled by ingest.
     feed: str = ""
     raw_ref: str = ""
@@ -64,7 +65,8 @@ class Draft:
         return {"ts": self.ts or None, "person": any(self.hints.values()) or None, "account": self.account, "workstation_id": self.workstation_id,
                 "ip": self.ip, "object.id": self.object.get("id"), "object.content_hash": self.object.get("content_hash"),
                 "result.bytes": self.result.get("bytes"), "result.dest": dest.get("domain"), "result.gate": self.result.get("gate"),
-                "payload": self.payload or None}
+                "payload": self.payload or None, "object.sensitivity": self.object.get("sensitivity"),
+                "object.tags": self.object.get("tags") or None, "payload.script_text": self.payload.get("script_text")}
 
 
 @dataclass

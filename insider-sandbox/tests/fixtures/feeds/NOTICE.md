@@ -42,4 +42,4 @@ that can be shipped: `uam.jsonl`, `uam.cef` (Teramind-style, field names best-ef
 `security_extra.jsonl`, `printservice.jsonl`, `mail_trace.csv`, `mail_audit.jsonl`, `proxy_access.log`, `dlp_events.jsonl`, `pacs_badge.csv`, and the
 `cert/` CSVs. The `cert/` files follow the column layout of the CERT Insider Threat Test Dataset r4.2 (logon, device, email, file, http) and hold six
 invented rows; they are not rows of the published dataset. The people, hosts and addresses in them are made up. The `org/` and `org_cert/` folders are
-invented HR, tasking and inventory files for the same people.
+invented HR, tasking and inventory files for the same people. The CERT r4.2 archive is published on the Carnegie Mellon KiltHub repository; its licence terms were not confirmed, so no row of it is copied here, and real CERT data is left to a later part.

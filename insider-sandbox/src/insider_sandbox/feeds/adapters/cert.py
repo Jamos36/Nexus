@@ -25,7 +25,8 @@ class CertFeed:
     version = "1"
     expected_interval_minutes = None  # the dataset is sparse by construction; a quiet hour is normal
     coverage = {"ts": "full", "person": "full", "account": "full", "workstation_id": "full", "ip": "none", "object.id": "partial",
-                "object.content_hash": "none", "result.bytes": "partial", "result.dest": "partial", "result.gate": "none", "payload": "full"}
+                "object.content_hash": "none", "result.bytes": "partial", "result.dest": "partial", "result.gate": "none", "payload": "full",
+                "object.sensitivity": "none", "object.tags": "none", "payload.script_text": "none"}
 
     def read(self, path) -> Iterator[RawRecord]:
         p = Path(path)
