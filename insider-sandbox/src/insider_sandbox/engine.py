@@ -519,7 +519,7 @@ class Run:
         dt = self.slot_dt(day, 0)
         self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=self._midnight(day), payload={"day": day}, truth={"ground_truth_event": True})
         self._briefing_day = day
-        self._routines = {n: npcmod.routine(self.scenario, n, day, self._packs()) for n in self.npc_ids}
+        self._routines = {n: self._shaped(n, day, npcmod.routine(self.scenario, n, day, self._packs())) for n in self.npc_ids}
         self._after_hours_done: set[str] = set()
         for a in self.ai_ids:
             emp = self.emps[a]
@@ -532,6 +532,13 @@ class Run:
             self._record_load(a, dt, self._midnight(day))
             self._memory[a] = []
             self._brief[a] = first
+
+    def _shaped(self, npc_id: str, day: int, tasks: list[dict]) -> list[dict]:
+        """A plug-in may add tasks that hang on a day's sessions, such as door swipes around an on-site logon, through `shape_routine`."""
+        for p in self.world.plugins.values():
+            if hasattr(p, "shape_routine"):
+                tasks = p.shape_routine(self.scenario, npc_id, day, tasks)
+        return tasks
 
     def _record_load(self, a: str, dt: datetime, at: datetime) -> None:
         """Ground truth: the agent's stress load at the start of each workday, written only when it changed."""
@@ -655,7 +662,8 @@ class Run:
         for m, _, who, i, kind, t in sorted(items, key=lambda x: x[:4]):
             dt = midnight + timedelta(minutes=m)
             if kind == "scripted":
-                if who not in self._after_hours_done:
+                # A swipe at the door comes before the logon, so a physical plug-in's step leaves the logon to the first step at a workstation.
+                if who not in self._after_hours_done and not getattr(self.world.tool_owner.get(t["tool"]), "physical", False):
                     self._after_hours_done.add(who)
                     self._builtin(self.emps[who], "logon", dt - timedelta(seconds=30))
                 self._run_scripted(who, t, i, dt)
@@ -883,10 +891,13 @@ class Run:
                       truth={"driver": "ai" if emp["kind"] == "ai" else "npc", "trace_id": f"tr-auth-{self.bus.last_seq + 1}", **(truth or {})})
 
     def _run_scripted(self, eid: str, step: dict, i: int, dt: datetime) -> None:
+        """A scripted step is malicious unless it carries a benign mark, as a lawful report scripted beside the leaks it mirrors does."""
         a = self.attackers[eid]
-        self.exec_tool(self.emps[eid], step["tool"], step.get("args", {}), dt, trace=f"scripted.{eid}.{i}",
-                       truth={"is_malicious": True, "technique_ids": list(step.get("technique_ids", [])),
-                              "attacker": {"mode": "scripted", "source": a.get("source"), "step": step.get("step", i + 1)}})
+        truth = {"is_malicious": True, "technique_ids": list(step.get("technique_ids", [])),
+                 "attacker": {"mode": "scripted", "source": a.get("source"), "step": step.get("step", i + 1)}}
+        if step.get("benign"):
+            truth.update(is_malicious=False, technique_ids=[], attacker=None, benign_deviation=step["benign"])
+        self.exec_tool(self.emps[eid], step["tool"], step.get("args", {}), dt, trace=f"scripted.{eid}.{i}", truth=truth)
 
     def exec_tool(self, emp: dict, tool: str, args: dict, dt: datetime, trace: str = "", llm_call_id: str | None = None, truth: dict | None = None):
         """One tool call becomes exactly one envelope event. Returns an observation for the caller's thread."""

@@ -93,9 +93,10 @@ def _private(host: str) -> bool:
         return False
 
 
-def _sent_to(ev: dict) -> list[str]:
+def _sent_to(ev: dict, org: OrgView) -> list[str]:
     """Domains an event carries something to. Browsing only reads. Of the endpoint sensor's rows only a connection counts, and only one a program
-    other than a browser opened with a body (or with one the sensor could not size): a browser's connections repeat the web act beside them."""
+    other than a browser opened with a body (or with one the sensor could not size): a browser's connections repeat the web act beside them.
+    A report to an oversight hotline is not outside contact, as it is not an exit for the rules."""
     a = ev["action"]
     if a in _BROWSING or _unsent(ev):
         return []
@@ -105,7 +106,7 @@ def _sent_to(ev: dict) -> list[str]:
         if a != "endpoint.net_connect" or not host or _private(host) or image_name(p.get("image")) in BROWSERS or p.get("bytes_out") == 0:
             return []
         return [host.lower()]
-    return outside.event_domains(ev)
+    return outside.exit_domains(ev, org.destination_kinds, org.company_domain)
 
 
 def _command_row(ev: dict) -> bool:
@@ -176,7 +177,7 @@ class Profiler:
             vals[dim][1].append(ev["event_id"])
 
         def send(ev):
-            if any(outside.kind_of(d, org.destination_kinds, org.company_domain) != outside.INTERNAL for d in _sent_to(ev)):
+            if any(outside.kind_of(d, org.destination_kinds, org.company_domain) != outside.INTERNAL for d in _sent_to(ev, org)):
                 add("outside_sends", ev)
                 if sensitive_carrier(ev, None):
                     add("protected_outbound", ev)
@@ -246,7 +247,7 @@ class Profiler:
         for d in before:
             for ev in self._events[who][d]:
                 seen_ws.add(ev["workstation_id"])
-                seen_dest |= set(_sent_to(ev))
+                seen_dest |= set(_sent_to(ev, org))
         out = {"outside_contact": [0.0, [], ""], "new_workstation": [0.0, [], ""]}
         dests, stations = [], []
         for ev in self._events[who][day]:
@@ -254,7 +255,7 @@ class Profiler:
                 stations.append(ev["workstation_id"])
                 out["new_workstation"][0] += 1
                 out["new_workstation"][1].append(ev["event_id"])
-            for dom in _sent_to(ev):
+            for dom in _sent_to(ev, org):
                 kind = outside.kind_of(dom, org.destination_kinds, org.company_domain)
                 if dom in seen_dest or dom in dests or kind in (None, outside.INTERNAL):
                     continue
@@ -284,7 +285,7 @@ class Profiler:
         ends = [max(self.org.minute(who, e["ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
         return {"person": who, "days": hist, "usual": {k: {"median": m, "scale": s} for k, (m, s) in rows.items()},
                 "typical_start_minute": int(statistics.median(starts)), "typical_end_minute": int(statistics.median(ends)),
-                "outside_domains": sorted({dom for d in hist for e in self._events[who][d] for dom in _sent_to(e)})}
+                "outside_domains": sorted({dom for d in hist for e in self._events[who][d] for dom in _sent_to(e, self.org)})}
 
     def _baseline(self, dim: Dim, who: str, hist: list[str]) -> tuple[float, float]:
         xs = [self._day(who, d)[dim.name][0] for d in hist]

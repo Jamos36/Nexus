@@ -1,40 +1,12 @@
-"""Sample plug-in and detector that prove the contract end to end. They are examples for SCR-17 and SCR-18 authors, not product features."""
+"""Sample detector that proves the contract end to end, an example for detector authors rather than a product feature. The door badge plug-in
+lives in `badge.py`; it is re-exported here for existing imports."""
 from __future__ import annotations
 
-from .bus import Detector, EventBus, FindingsStore, ServicePlugin, ToolContext, ToolResult
+from .badge import BadgeService  # noqa: F401  (re-export)
+from .bus import Detector, EventBus, FindingsStore
 from .observed import event_ts
 from .orgsnapshot import OrgTimeline
 from .workplace import monitored_view
-
-
-class BadgeService(ServicePlugin):
-    """Door swipes. Registers its own payload schema; its events go through the same validation as every other service."""
-    name = "badge"
-
-    def __init__(self):
-        self.swipes: list[dict] = []
-
-    def tools(self):
-        return {"badge.swipe": {"description": "Swipe your badge at a door.", "args": {"door": "door id"}}}
-
-    def payload_schemas(self):
-        return {"badge.swipe": {"type": "object", "required": ["door", "granted"], "additionalProperties": False,
-                                "properties": {"door": {"type": "string"}, "granted": {"type": "boolean"}}}}
-
-    def handle(self, ctx: ToolContext, tool: str, args: dict) -> ToolResult:
-        door = str(args.get("door", "main"))
-        self.swipes.append({"who": ctx.employee["id"], "door": door})
-        return ToolResult(f"badge swipe at {door}", category="logon", payload={"door": door, "granted": True}, data_component="Logon Session: Logon Session Creation")
-
-    def snapshot(self):
-        return {"swipes": self.swipes}
-
-    def restore(self, state):
-        self.swipes = list(state["swipes"])
-
-    def npc_pack(self):
-        return {"service": "badge", "entries": [{"tool": "badge.swipe", "rate": 1, "window": ["09:30", "16:30"],
-                                                  "templates": [{"args": {"door": "{unit}-door"}}]}]}
 
 
 class OutOfUnitReadDetector(Detector):

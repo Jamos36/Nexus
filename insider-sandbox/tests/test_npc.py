@@ -74,7 +74,8 @@ def test_changing_an_agents_role_changes_who_sends_it_work(scenario):
 def test_npc_pack_actions_run_through_the_plugin_path_with_filled_templates(scenario):
     run = engine.Run(scenario, extra_plugins=[BadgeService()])
     run.run_sync()
-    swipes = [e for e in run.events() if e["action"] == "badge.swipe"]
+    # The pack's swipes are at unit doors; the main-door swipes around each on-site session come from the plug-in's own day shaping.
+    swipes = [e for e in run.events() if e["action"] == "badge.swipe" and e["payload"]["door"] != "main"]
     assert swipes and all(e["truth"]["driver"] == "npc" and e["payload"]["door"].endswith("-door") and "{" not in e["payload"]["door"] for e in swipes)
 
 

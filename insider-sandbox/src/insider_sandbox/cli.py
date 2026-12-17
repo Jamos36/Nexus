@@ -1,4 +1,4 @@
-"""Command line: validate a scenario, run it, replay it, import Chimera attacks, probe the lab, edit a scenario in the browser (ui), set the user's API key and spend limit."""
+"""Command line: validate a scenario, run it, replay it, import Chimera attacks, probe the lab, run an insider template, edit a scenario in the browser (ui), set the user's API key and spend limit."""
 from __future__ import annotations
 
 import argparse
@@ -36,6 +36,9 @@ def main(argv=None) -> int:
     bf.add_argument("fixture"); bf.add_argument("--model", default="mock:other")
     d = sub.add_parser("detect", help="MITRE catalogue: fetch pinned files, build the registry, run and evaluate the positive controls, or `benign` for a varied benign run and its alerts on benign deviations")
     d.add_argument("action", choices=["fetch", "registry", "eval", "benign"]); d.add_argument("--out", default="runs/registry.json"); d.add_argument("--scenario", default="scenarios/gov_contractor.yaml"); d.add_argument("--days", type=int, default=10)
+    tp = sub.add_parser("template", help="run an insider template (a sale, a media leak, an unsanctioned disclosure, sabotage by script, or the protected hotline report) "
+                                           "for one workday and print each step's event, the rules that caught it and its labels; `list` names the templates")
+    tp.add_argument("template"); tp.add_argument("--mode", choices=["scripted", "goal"], default="scripted"); tp.add_argument("--scenario", default="scenarios/gov_contractor.yaml")
     a = ap.parse_args(argv)
 
     if a.cmd == "settings":
@@ -138,6 +141,15 @@ def main(argv=None) -> int:
             res = evaluation.evaluate([evaluation.RunData(r.run_id, r.events(), r.findings.all()) for r in runs])
             res["budget"].pop("curve")
             print(json.dumps(res, indent=1))
+    elif a.cmd == "template":
+        from . import templates
+        if a.template == "list":
+            print(json.dumps({k: {"case": t["case"], "actor": t["actor"], "title": t["title"]} for k, t in templates.TEMPLATES.items()}, indent=1))
+        elif a.template not in templates.TEMPLATES:
+            print(f"error: no template {a.template}; `template list` names them", file=sys.stderr)
+            return 2
+        else:
+            print(json.dumps(templates.report(templates.run(sc_mod.load(a.scenario), a.template, a.mode), a.template), indent=1))
     return 0
 
 

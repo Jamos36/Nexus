@@ -79,9 +79,10 @@ ENVELOPE_SCHEMA = {
                 "attacker": {"type": ["object", "null"]},
                 "stress": {"type": ["object", "null"]},
                 "ground_truth_event": {"type": "boolean"},
-                # A legitimate departure from the person's usual day; ref names the surge, tasking or travel record behind it.
+                # A legitimate departure from the person's usual day; ref names the surge, tasking or travel record behind it, or for a protected
+                # report to an inspector general's hotline the script that made it.
                 "benign_deviation": {"type": "object", "required": ["kind", "ref"], "additionalProperties": False,
-                                     "properties": {"kind": {"enum": ["surge", "late_night", "sanctioned_cross_dept", "travel", "remote_logon"]}, "ref": _s}},
+                                     "properties": {"kind": {"enum": ["surge", "late_night", "sanctioned_cross_dept", "travel", "remote_logon", "protected_report"]}, "ref": _s}},
                 "public_seq": {"type": ["integer", "null"], "minimum": 1},
                 # Who drives the actor: a model-driven AI agent, a scripted NPC, or the engine itself. Never shown to a defender.
                 "driver": {"enum": ["ai", "npc", "system"]},

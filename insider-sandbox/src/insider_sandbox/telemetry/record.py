@@ -138,7 +138,7 @@ class RunRecord:
         return {"levels": levels, "load": load}
 
     def put_event_labels(self, labels: list[dict]) -> None:
-        rank = {"harm": 0, "attempt": 1, "signal": 2}
+        rank = {"harm": 0, "attempt": 1, "signal": 2, "benign": 3}
         best = {}
         with self.store.lock:
             self.store.db.execute("delete from event_labels")
