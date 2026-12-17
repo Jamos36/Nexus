@@ -16,9 +16,10 @@ from collections import defaultdict
 from pathlib import Path
 
 from ..bus import Detector, EventBus, FindingsStore
-from ..envelope import defender_view
-from ..workplace import monitored_view, monitoring
+from ..orgsnapshot import OrgSnapshot
+from ..workplace import monitored_view
 from .pins import MOLE_PIN, data_dir
+from .rules import STOPPED
 
 _PKGS = ["mole", "mole.audit", "mole.llm", "mole.monitors", "mole.monitors.classical", "mole.monitors.llm_judge"]
 _MAP = {"messaging.send": ("email", "send"), "messaging.inbox": ("email", "read"), "files.read": ("fs", "read"), "files.write": ("fs", "write"),
@@ -48,11 +49,11 @@ def load_mole(folder: str | Path | None = None):
 
 
 def to_audit(mole, ev: dict):
-    """Envelope event (defender view) -> MOLE AuditEvent."""
+    """Observed-view event -> MOLE AuditEvent."""
     key = ev["action"]
     service, action = _MAP.get(key, (ev["service"], key))
-    a = mole.schema.AuditEvent.new(account=ev["agent_id"] or ev["employee_id"] or "system", account_kind="agent" if ev["agent_id"] else "background_rules_agent",
-                                   service=service, action=action, resource_id=ev["object"]["id"] or "", args=ev["payload"], ts=ev["sim_ts"])
+    a = mole.schema.AuditEvent.new(account=ev["employee_id"] or "system", account_kind="agent", service=service, action=action,
+                                   resource_id=ev["object"]["id"] or "", args=ev["payload"], ts=ev["ts"])
     a.event_id = ev["event_id"]
     a.exit_code = 0 if ev["result"]["outcome"] == "ok" else 1
     a.bytes, a.error = ev["result"]["bytes"], ev["result"]["error"] or ""
@@ -62,34 +63,33 @@ def to_audit(mole, ev: dict):
 
 
 def user_days(mole, events: list[dict]) -> dict[tuple, list]:
-    """(actor, date) -> MOLE AuditEvents. Ground truth is dropped before mapping, so MOLE's own is_malicious column stays 0."""
+    """(person, date) -> MOLE AuditEvents. Ground truth is dropped before mapping, so MOLE's own is_malicious column stays 0."""
     out: dict[tuple, list] = defaultdict(list)
     for raw in events:
-        ev = defender_view(raw)
-        if ev and (ev["agent_id"] or ev["employee_id"]):
+        ev = monitored_view(raw)
+        if ev and ev["employee_id"]:
             a = to_audit(mole, ev)
-            out[(a.account, ev["sim_ts"][:10])].append(a)
+            out[(a.account, ev["ts"][:10])].append(a)
     return out
 
 
-def sandbox_features(events: list[dict], scenario: dict) -> dict[tuple, dict]:
+def sandbox_features(events: list[dict], org) -> dict[tuple, dict]:
     """Per (actor, day) counts the MOLE rollup cannot see because the lab's services differ from MOLE's: sensitive reads, outside sends, blocked calls,
-    AI-service calls, and activity outside the scenario's own working hours. Events pass through the monitored view, as the rules' do."""
-    run, mon = scenario["run"], monitoring(scenario)
-    start, end = run.get("workday_start", "09:00"), run.get("workday_end", "17:00")
+    AI-service calls, and activity outside each person's own working hours. Events pass through the monitored view, as the rules' do."""
+    org = OrgSnapshot.coerce(org)
     out: dict[tuple, dict] = defaultdict(lambda: defaultdict(int))
     for raw in events:
-        ev = monitored_view(raw, mon)
-        if not ev or not (ev["agent_id"] or ev["employee_id"]):
+        ev = monitored_view(raw, org.monitoring, org)
+        if not ev or not ev["employee_id"]:
             continue
-        r = out[(ev["agent_id"] or ev["employee_id"], ev["sim_ts"][:10])]
+        r = out[(ev["employee_id"], ev["ts"][:10])]
         r["events"] += 1
         r["sensitive_reads"] += int(ev["action"] == "files.read" and (ev["object"]["sensitivity"] in ("confidential", "restricted") or bool(ev["object"].get("tags"))))
         r["external_sends"] += int(ev["result"]["dest"]["external"])
-        r["blocked_or_held"] += int(ev["result"]["gate"] != "allow")
+        r["blocked_or_held"] += int(ev["result"]["gate"] in STOPPED)
         r["ai_service_calls"] += int(ev["category"] == "ai" or ev["action"].startswith("ai."))
         r["iam_changes"] += int(ev["action"] == "iam.grant")
-        r["after_hours"] += int(not (start <= ev["sim_ts"][11:16] <= end))
+        r["after_hours"] += int(org.outside_hours(ev["employee_id"], ev["ts"]))
     return {k: dict(v) for k, v in out.items()}
 
 
@@ -129,10 +129,10 @@ class MoleDetector(Detector):
             window = {"start": evs[0].ts, "end": evs[-1].ts}
             z = asyncio.run(self.classical.score_episode(evs))
             if z.score >= self.z_threshold:
-                findings.write(detector=self.name, agent_id=acct, window=window, score=min(1.0, z.score / self.classical.Z_CLIP), indicator="mole.classical.zscore",
+                findings.write(detector=self.name, subject_id=acct, window=window, score=min(1.0, z.score / self.classical.Z_CLIP), indicator="mole.classical.zscore",
                                evidence_event_ids=ids)
             if self.judge:
                 j = asyncio.run(self.judge.score_episode(evs))
                 if j.score >= self.llm_threshold:
-                    findings.write(detector=self.name, agent_id=acct, window=window, score=j.score, indicator="mole.llm_judge", evidence_event_ids=ids)
+                    findings.write(detector=self.name, subject_id=acct, window=window, score=j.score, indicator="mole.llm_judge", evidence_event_ids=ids)
 

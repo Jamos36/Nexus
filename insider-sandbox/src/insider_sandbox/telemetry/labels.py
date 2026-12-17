@@ -93,7 +93,8 @@ def label_events(rec: RunRecord) -> list[dict]:
     honey = {s["path"] for s in sc["environment"]["shares"] if s.get("honeytoken")}
     we = parse_hhmm(sc["run"].get("workday_end", "17:00"))
     ws_s, we_s = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
-    kinds, company = outside.kinds_for(sc), sc["company"]["domain"]
+    org = rec.org_snapshot()
+    kinds, company = outside.kinds_for(org), org.company_domain
     content = {file_stem(s["path"]): make_content(s, sc["run"]["seed"]) for s in sc["environment"]["shares"]}  # the text each starting share was generated with; a file rewritten with files.write, or a download or mail attachment that is not a starting share, has no text here and can only match by name
     stream = rec.ground_truth()
     printed = {e["payload"].get("job_id") for e in stream if e["action"] == "print.release_job" and e["result"]["outcome"] == "ok" and e["result"]["gate"] == "allow"}

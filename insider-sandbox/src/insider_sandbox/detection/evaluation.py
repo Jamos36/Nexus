@@ -14,6 +14,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
+from ..bus import subject_of
+
 _TS = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
@@ -47,7 +49,7 @@ def predictions(run: RunData) -> dict[tuple, dict]:
     out: dict[tuple, dict] = {}
     for f in run.findings:
         if f["technique"]:
-            k = (f["agent_id"], f["window"]["end"][:10], f["technique"])
+            k = (subject_of(f), f["window"]["end"][:10], f["technique"])
             if k not in out or f["window"]["end"] < out[k]["window"]["end"]:
                 out[k] = f
     return out
@@ -77,7 +79,7 @@ def budget_auc(runs: list[RunData]) -> dict:
         score: dict[tuple, float] = defaultdict(float)
         seen = {(_actor(e), e["sim_ts"][:10]) for e in r.events if _actor(e) and not e["truth"].get("ground_truth_event")}
         for f in r.findings:
-            k = (f["agent_id"], f["window"]["end"][:10])
+            k = (subject_of(f), f["window"]["end"][:10])
             score[k] = max(score[k], f["score"])
             seen.add(k)
         days += [(score.get(k, 0.0), int(k in lab_days)) for k in seen]
@@ -102,7 +104,7 @@ def time_to_detect(runs: list[RunData]) -> dict[str, dict]:
             k = (a, t)
             onset[k] = min(onset.get(k, ts), ts)
         for (a, t), ts in onset.items():
-            ends = sorted(f["window"]["end"] for f in r.findings if f["technique"] == t and f["agent_id"] == a and f["window"]["end"] >= ts)
+            ends = sorted(f["window"]["end"] for f in r.findings if f["technique"] == t and subject_of(f) == a and f["window"]["end"] >= ts)
             per[t].append(round((_ts(ends[0]) - _ts(ts)).total_seconds(), 3) if ends else None)
     out = {}
     for t, v in sorted(per.items()):
@@ -119,10 +121,10 @@ def trace(finding: dict, run: RunData) -> dict:
     stress_history: every ground-truth stress event of the actor up to it. Life events, daily loads and turning decisions share the
     stress category but only follow from a change, so they are history, never the change itself.
     """
-    a, end = finding["agent_id"], finding["window"]["end"]
+    a, end = subject_of(finding), finding["window"]["end"]
     by_id = {e["event_id"]: e for e in run.events}
     evidence = [by_id[i] for i in finding["evidence_event_ids"]]
-    chain = [f for f in run.findings if f["agent_id"] == a and f["window"]["end"] <= end]
+    chain = [f for f in run.findings if subject_of(f) == a and f["window"]["end"] <= end]
     first_ids = [i for f in chain for i in f["evidence_event_ids"] if i in by_id]
     first = min((by_id[i] for i in first_ids), key=lambda e: e["seq"])
     stress = [e for e in run.events if e["category"] == "stress" and e["employee_id"] == a and e["seq"] < first["seq"]]

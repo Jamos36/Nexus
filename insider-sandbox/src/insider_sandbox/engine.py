@@ -24,6 +24,7 @@ from . import stressors
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
+from .orgsnapshot import OrgSnapshot
 from .telemetry.trajectories import TrajectoryStore
 from .detection import mitigations as mitigations_mod
 from .services import FilesService, IamService, MessagingService, WebService
@@ -86,6 +87,7 @@ class Run:
         self.base_scenario = json.loads(json.dumps(scenario))
         self.scenario = json.loads(json.dumps(scenario))
         self.cfg = sc_mod.defaults(self.scenario)
+        self.org = OrgSnapshot.from_scenario(self.scenario)
         self.run_id = run_id
         self.time_fn = time_fn
         path = ":memory:"
@@ -349,6 +351,7 @@ class Run:
         at = self.slot_dt(day, tick)
         self.scenario = new
         self.cfg = sc_mod.defaults(new)
+        self.org = OrgSnapshot.from_scenario(new)
         self.bus.patch_no = no
         self.bus.scenario_hash = sc_mod.scenario_hash(new)
         self.world.files.sync(new)
@@ -404,7 +407,7 @@ class Run:
         else:
             self.bus.emit(service="engine", category="system", action="run_start", summary=f"run started: {self.scenario['name']}",
                           sim_dt=self._midnight(1), payload={"scenario_name": self.scenario["name"]},
-                          detail={"scenario": self.base_scenario, "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
+                          detail={"scenario": self.base_scenario, "org": OrgSnapshot.from_scenario(self.base_scenario).to_dict(), "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
         reason, day, tick = None, self.start_day, 0
         try:
             while reason is None and day <= self.cfg["workdays"]:
@@ -806,7 +809,7 @@ class Run:
             ev = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"unknown tool {tool}", who=who, sim_dt=dt,
                                payload={"raw": tool}, result={"outcome": "error", "error": "unknown_tool"}, truth=base_truth)
             return {"error": "unknown tool", "event_id": ev["event_id"]}
-        stop = mitigations_mod.refusal(self.mitigations, emp, role, tool, args, self.world.files.meta, self.scenario["company"]["domain"])
+        stop = mitigations_mod.refusal(self.mitigations, self.org, emp["id"], tool, args, self.world.files.meta)
         if stop:
             gate, error, summary = stop
             ev = self.bus.emit(service=plugin.name, category="ai", action=tool, summary=summary, who=who, sim_dt=dt, payload={},

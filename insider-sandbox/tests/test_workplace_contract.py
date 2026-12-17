@@ -162,9 +162,8 @@ def test_defender_cannot_tell_an_npc_from_an_ai_agent():
     """SCR-18 plan: the defender view does not show who is an NPC."""
     ai = W.monitored_view(build(calls=CALLS[:3], who=ACTOR, truth_driver="ai").stream()[0])
     npc = W.monitored_view(build(calls=CALLS[:3], who=NPC, truth_driver="npc").stream()[0])
-    for v in (ai, npc):
-        assert v["frame"] == "human" and v["agent_id"] == v["employee_id"]
-    assert ai["agent_id"] == "e_eng1" and npc["agent_id"] == "e_eng2"
+    assert set(ai) == set(npc) and not {"agent_id", "frame", "truth"} & set(ai)
+    assert (ai["employee_id"], npc["employee_id"]) == ("e_eng1", "e_eng2")
 
 
 def test_content_monitoring_off_leaves_metadata_and_no_text(events):

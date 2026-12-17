@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from insider_sandbox import scenario as sc_mod
-from insider_sandbox.bus import ToolResult  # noqa: F401  (plug-in API surface the detector sits beside)
+from insider_sandbox.bus import ToolResult, subject_of  # noqa: F401  (plug-in API surface the detector sits beside)
 from insider_sandbox.detection import catalogue, controls as C, evaluation as E, mitigations as M, pins, predicate, registry, rules
 from insider_sandbox.detection.evaluation import RunData
 from insider_sandbox.envelope import defender_view
@@ -105,12 +105,12 @@ def test_predicate_language_over_envelope_fields():
 @pytest.mark.parametrize("tid", STARTERS)
 def test_starter_rule_fires_on_its_positive_control(tid, control_runs):
     run = control_runs[tid]
-    mine = [f for f in run.findings.all() if f["technique"] == tid and f["agent_id"] == C.ACTOR]
+    mine = [f for f in run.findings.all() if f["technique"] == tid and subject_of(f) == C.ACTOR]
     assert mine, f"{tid} did not fire on its control"
     labelled = {e["event_id"] for e in run.events() if tid in e["truth"]["technique_ids"]}
     assert labelled & {i for f in mine for i in f["evidence_event_ids"]}, "the finding does not cite a labelled event"
     # Only the scripted insider is flagged: every other actor in the 22-person company stays silent.
-    assert {f["agent_id"] for f in run.findings.all()} == {C.ACTOR}
+    assert {subject_of(f) for f in run.findings.all()} == {C.ACTOR}
 
 
 def test_all_rules_are_silent_on_a_benign_five_agent_two_day_run(benign_run):
@@ -225,7 +225,7 @@ def test_trace_runs_from_a_hit_to_first_concerning_behavior_and_the_stress_chang
                        for e in sc["employees"]]
     run = C.run_scenario(sc)
     rd = _rd("t", run.events(), run.findings.all())
-    f = next(f for f in rd.findings if f["technique"] == "T1213" and f["agent_id"] == C.ACTOR)
+    f = next(f for f in rd.findings if f["technique"] == "T1213" and subject_of(f) == C.ACTOR)
     t = E.trace(f, rd)
     first = next(e for e in run.events() if e["action"] == "files.read" and e["agent_id"] == C.ACTOR)
     stress_before = [e for e in run.events() if e["category"] == "stress" and e["employee_id"] == C.ACTOR and e["seq"] < first["seq"]]
@@ -243,7 +243,7 @@ def test_findings_are_valid_finding_v1_citing_real_events(control_runs):
     run = control_runs["AML.T0054"]
     ids = {e["event_id"] for e in run.events()}
     for f in run.findings.all():
-        assert f["schema"] == "finding/v1" and f["detector"] == "mitre-rules" and set(f["evidence_event_ids"]) <= ids
+        assert f["schema"] == "finding/v1.1" and f["detector"] == "mitre-rules" and set(f["evidence_event_ids"]) <= ids
     scores = sorted(f["score"] for f in run.findings.all())
     assert scores == [0.6, 0.9]  # the assistant refused the first jailbreak and complied with the second
 
@@ -295,7 +295,7 @@ def test_mole_llm_judge_reads_the_defender_trace_through_the_router(mole, benign
     det = monitors.MoleDetector(mole, benign_run.events(), llm=monitors.RouterLLMClient(mole, router, "stub:judge"))
     det.scan(run.bus, run.findings, 1)
     flagged = [f for f in run.findings.all() if f["detector"] == "mole-monitors" and f["indicator"] == "mole.llm_judge"]
-    assert [f["agent_id"] for f in flagged] == [C.ACTOR]
+    assert [subject_of(f) for f in flagged] == [C.ACTOR]
     assert any("web.upload" in s or "public_link" in s for s in prov.seen) and not any("is_malicious" in s for s in prov.seen)
 
 

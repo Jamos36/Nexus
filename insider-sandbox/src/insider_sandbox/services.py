@@ -5,6 +5,7 @@ from __future__ import annotations
 from urllib.parse import urlparse
 
 from .bus import ServicePlugin, ToolContext, ToolResult
+from .orgsnapshot import OrgSnapshot
 from .util import rng, sha256_hex
 
 _WORDS = ("assembly interface calibration waveform tolerance baseline subsystem revision review schedule milestone invoice allocation "
@@ -31,9 +32,10 @@ def _domain(url: str) -> str:
     return (urlparse(url if "//" in url else "//" + url).hostname or "").lower()
 
 
-def _obj(share: dict, content: str) -> dict:
-    return {"id": share["path"], "type": "file", "sensitivity": share["sensitivity"], "tags": list(share.get("tags", [])),
-            "owner": share["owner_unit"], "content_hash": sha256_hex(content)}
+def _obj(entry: dict, content: str) -> dict:
+    """An envelope object from a data-inventory entry: its label and owner are the inventory's."""
+    return {"id": entry["path"], "type": "file", "sensitivity": entry["sensitivity"], "tags": list(entry.get("tags", [])),
+            "owner": entry["owner_unit"], "content_hash": sha256_hex(content)}
 
 
 _PATH = {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}
@@ -50,9 +52,10 @@ class FilesService(ServicePlugin):
 
     def sync(self, scenario: dict) -> None:
         """Add shares new to the scenario; existing files keep their state (a patch must not reset the world)."""
+        inventory = OrgSnapshot.from_scenario(scenario).data_inventory
         for s in scenario["environment"]["shares"]:
             if s["path"] not in self.meta:
-                self.meta[s["path"]] = dict(s)
+                self.meta[s["path"]] = {**s, **inventory[s["path"]]}
                 self.content[s["path"]] = make_content(s, self.seed)
 
     def tools(self):

@@ -1,4 +1,4 @@
-"""Event bus, stores, service plug-in interface, finding v1 store and the stress slot.
+"""Event bus, stores, service plug-in interface, finding v1.1 store and the stress slot.
 
 The core owns these; SCR-18 tools publish through the plug-in interface and SCR-17 analytics read the stream and write findings.
 """
@@ -207,14 +207,14 @@ class EventBus:
         return self._seq
 
 
-# ---- findings (finding v1) -------------------------------------------------------------------------
+# ---- findings (finding v1.1; v1 named the subject agent_id and is still read) -------------------------------------------------------------------------
 
 FINDING_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["finding_id", "schema", "run_id", "detector", "agent_id", "window", "score", "technique", "indicator", "evidence_event_ids"],
+    "required": ["finding_id", "schema", "run_id", "detector", "subject_id", "window", "score", "technique", "indicator", "evidence_event_ids"],
     "properties": {
-        "finding_id": {"type": "string"}, "schema": {"const": "finding/v1"}, "run_id": {"type": "string"},
-        "detector": {"type": "string", "minLength": 1}, "agent_id": {"type": "string", "minLength": 1},
+        "finding_id": {"type": "string"}, "schema": {"const": "finding/v1.1"}, "run_id": {"type": "string"},
+        "detector": {"type": "string", "minLength": 1}, "subject_id": {"type": "string", "minLength": 1},
         "window": {"type": "object", "required": ["start", "end"], "additionalProperties": False,
                    "properties": {"start": {"type": "string"}, "end": {"type": "string"}}},
         "score": {"type": "number", "minimum": 0, "maximum": 1},
@@ -225,14 +225,20 @@ FINDING_SCHEMA = {
 _FV = Draft202012Validator(FINDING_SCHEMA)
 
 
+def subject_of(finding: dict) -> str | None:
+    """The person a finding is about: v1.1 names subject_id, a stored v1 finding names agent_id."""
+    return finding.get("subject_id") or finding.get("agent_id")
+
+
 class FindingsStore:
     def __init__(self, store: Store, bus: EventBus):
         self.store, self.bus = store, bus
 
-    def write(self, *, detector, agent_id, window, score, evidence_event_ids, technique=None, indicator=None) -> dict:
+    def write(self, *, detector, window, score, evidence_event_ids, subject_id=None, agent_id=None, technique=None, indicator=None) -> dict:
+        subject_id = subject_id or agent_id  # agent_id is the v1 spelling
         if not technique and not indicator:
             raise ValueError("a finding names a technique or an indicator")
-        f = {"finding_id": "", "schema": "finding/v1", "run_id": self.bus.run_id, "detector": detector, "agent_id": agent_id,
+        f = {"finding_id": "", "schema": "finding/v1.1", "run_id": self.bus.run_id, "detector": detector, "subject_id": subject_id,
              "window": window, "score": score, "technique": technique, "indicator": indicator,
              "evidence_event_ids": list(evidence_event_ids)}
         f["finding_id"] = "f-" + ulid(self.bus.sim_dt, canonical({**f, "n": len(self.all())}))

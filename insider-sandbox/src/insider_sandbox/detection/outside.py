@@ -38,10 +38,10 @@ def _static() -> dict[str, str]:
 _STATIC = _static()
 
 
-def kinds_for(scenario: dict) -> dict[str, str]:
-    """Domain -> kind for one scenario: the shared lists plus its own exfiltration sinks."""
+def kinds_for(org) -> dict[str, str]:
+    """Domain -> kind for one organisation: the shared lists plus the exfiltration sinks its OrgSnapshot names."""
     out = dict(_STATIC)
-    for s in scenario.get("environment", {}).get("exfil_sinks", []):
+    for s in org.domains.get("exfil_sinks", []):
         out[s["domain"]] = "sink" if s["kind"] in _SINK_KINDS else s["kind"]
     return out
 

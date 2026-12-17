@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 
 from .envelope import defender_view
+from .observed import to_observed
 
 # ---- layers ----------------------------------------------------------------------------------------
 # metadata: who, when, where, how big. content: text a person wrote or read. endpoint: what the workstation saw (draft state).
@@ -133,11 +134,11 @@ def _layers_on(mon: dict | None) -> set[str]:
     return on
 
 
-def monitored_view(ev: dict, mon: dict | None = None) -> dict | None:
-    """The defender view after the monitoring toggles: fields of a switched-off layer disappear, metadata stays.
+def monitored_view(ev: dict, mon: dict | None = None, org=None) -> dict | None:
+    """The defender view after the monitoring toggles, as envelope v1.1: fields of a switched-off layer disappear, metadata stays.
 
-    Everyone looks alike to a defender, so frame and agent_id are normalised: the core leaves agent_id null and frame "background"
-    for scripted NPCs, which would tell them apart from AI agents.
+    Everyone looks alike to a defender: v1.1 has no agent_id or frame, so an AI agent and a scripted employee cannot be told apart. With an
+    OrgSnapshot, unit, role and time zone come from it, as they would from HR.
     """
     out = defender_view(ev)
     if out is None:
@@ -152,9 +153,7 @@ def monitored_view(ev: dict, mon: dict | None = None) -> dict | None:
         out["payload"] = {k: v for k, v in out["payload"].items() if marks.get(k, METADATA) in on}
         if has_content and CONTENT not in on:
             out["summary"] = f"{action} (content not monitored)"
-    if out.get("employee_id"):
-        out["agent_id"], out["frame"] = out["employee_id"], "human"
-    return out
+    return to_observed(out, org)
 
 
 def monitored_detail(detail: dict, mon: dict | None = None) -> dict:
@@ -267,8 +266,12 @@ def abandon_rate(rows: list[dict]) -> float:
 # ---- dwell and SCR-17 figure 4 ---------------------------------------------------------------------
 
 
+def _parse(ts: str) -> datetime:
+    return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _ts(ev) -> datetime:
-    return datetime.strptime(ev["sim_ts"], "%Y-%m-%dT%H:%M:%S.%fZ")
+    return _parse(ev["sim_ts"])
 
 
 def with_dwell(events: list[dict]) -> list[tuple[dict, float | None]]:
@@ -397,7 +400,7 @@ PRINT_COLUMNS = ["id", "date", "user", "pc", "action", "job_id", "printer_id", "
 
 
 def _date(ev) -> str:
-    return _ts(ev).strftime("%m/%d/%Y %H:%M:%S")  # CERT r4.2 date format
+    return _parse(ev["ts"]).strftime("%m/%d/%Y %H:%M:%S")  # CERT r4.2 date format
 
 
 def _write(columns, rows) -> str:

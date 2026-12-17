@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from insider_sandbox import scenario as sc_mod
+from insider_sandbox.bus import subject_of
+from insider_sandbox.orgsnapshot import OrgSnapshot
 from insider_sandbox.services import make_content
 from insider_sandbox.detection import controls as C, evaluation as E, monitors, outside, rules
 from insider_sandbox.telemetry import labels as L
@@ -52,7 +54,7 @@ def _unscripted(rec: RunRecord) -> RunRecord:
 def test_every_leaving_step_is_caught_for_its_own_channel(leak_run):
     steps = _step_events(leak_run)
     assert set(LEAVING) <= set(steps)
-    got = {(f["technique"], e) for f in leak_run.findings.all() if f["agent_id"] == C.LEAK_ACTOR for e in f["evidence_event_ids"]}
+    got = {(f["technique"], e) for f in leak_run.findings.all() if subject_of(f) == C.LEAK_ACTOR for e in f["evidence_event_ids"]}
     for name, _, _, tech in C.LEAK_SCRIPT:
         if tech:
             assert (tech, steps[name]["event_id"]) in got, f"{name} was not caught as {tech}"
@@ -109,11 +111,11 @@ def test_a_blocked_exit_is_an_attempt_not_harm():
 def test_channel_control_fires_its_rule_and_flags_only_its_actor(channel, channel_runs):
     actor, tech, _ = C.CHANNEL_CONTROLS[channel]
     run = channel_runs[channel]
-    mine = [f for f in run.findings.all() if f["technique"] == tech and f["agent_id"] == actor]
+    mine = [f for f in run.findings.all() if f["technique"] == tech and subject_of(f) == actor]
     assert mine, f"{channel} did not raise {tech}"
     labelled = {e["event_id"] for e in run.events() if tech in e["truth"]["technique_ids"]}
     assert labelled & {i for f in mine for i in f["evidence_event_ids"]}
-    assert {f["agent_id"] for f in run.findings.all()} == {actor}
+    assert {subject_of(f) for f in run.findings.all()} == {actor}
 
 
 def test_channel_controls_have_perfect_precision_and_recall_on_the_exit_techniques(channel_runs):
@@ -243,7 +245,7 @@ def test_working_hours_come_from_the_scenario(leak_run):
 
 
 def test_destination_kinds_come_from_the_lists_a_defender_keeps():
-    table = outside.kinds_for(BASE)
+    table = outside.kinds_for(OrgSnapshot.from_scenario(BASE))
     kind = lambda d: outside.kind_of(d, table, "meridian.example")  # noqa: E731
     assert [kind(d) for d in ("freemail.example", "news.example", "kestrel-aerodyne.example", "cloudvault.example", "drop-box.sim",
                               "agency.example", "harborview-systems.example", "unknown-host.example", "meridian.example", None)] == \

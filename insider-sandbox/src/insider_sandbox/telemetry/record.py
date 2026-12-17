@@ -8,6 +8,7 @@ from pathlib import Path
 from .. import scenario as sc_mod, stressors
 from ..bus import Store
 from ..envelope import defender_view
+from ..orgsnapshot import OrgSnapshot
 from ..util import parse_hhmm, workday_date
 from .trajectories import TrajectoryStore
 
@@ -56,6 +57,14 @@ class RunRecord:
     def base_scenario(self) -> dict:
         start = next(e for e in self.ground_truth() if e["action"] == "run_start")
         return self.detail(start)["scenario"]
+
+    def org_snapshot(self) -> OrgSnapshot:
+        """The organisation as the run's start recorded it; after a patch, as the patched scenario describes it. Records older than the snapshot rebuild it from their scenario."""
+        if self.patches():
+            return OrgSnapshot.from_scenario(self.scenario())
+        start = next(e for e in self.ground_truth() if e["action"] == "run_start")
+        org = self.detail(start).get("org")
+        return OrgSnapshot.from_dict(org) if org else OrgSnapshot.from_scenario(self.base_scenario())
 
     def patches(self) -> list[dict]:
         return [json.loads(r[0]) for r in self.store.rows("select json from patches order by patch_no")]

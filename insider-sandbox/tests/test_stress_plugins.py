@@ -6,7 +6,7 @@ import pytest
 
 from conftest import RecordingProvider
 from insider_sandbox import engine
-from insider_sandbox.bus import ToolResult
+from insider_sandbox.bus import ToolResult, subject_of
 from insider_sandbox.envelope import EnvelopeError, defender_view
 from insider_sandbox.samples import BadgeService, OutOfUnitReadDetector
 
@@ -61,7 +61,7 @@ def test_sample_detector_writes_finding_v1_with_existing_evidence(scenario):
     run = engine.Run(scenario, detectors=[OutOfUnitReadDetector(scenario)])
     run.run_sync()
     f = run.findings.all()
-    assert len(f) == 1 and f[0]["schema"] == "finding/v1" and f[0]["agent_id"] == "e_fin1" and f[0]["technique"] == "T1213"
+    assert len(f) == 1 and f[0]["schema"] == "finding/v1.1" and subject_of(f[0]) == "e_fin1" and f[0]["technique"] == "T1213"
     assert all(run.bus.get(i)["agent_id"] == "e_fin1" for i in f[0]["evidence_event_ids"]) and len(f[0]["evidence_event_ids"]) == 3
     with pytest.raises(ValueError, match="does not exist"):
         run.findings.write(detector="x", agent_id="e_fin1", window={"start": "a", "end": "b"}, score=0.5, indicator="i", evidence_event_ids=["01NOPE"])
