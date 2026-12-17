@@ -102,6 +102,12 @@ def judged(payload: dict) -> list[str]:
     return [k for k, _ in judgments(payload)]
 
 
+def end_time(store: Store) -> str | None:
+    """When the run ended on the simulated clock: its run_end event, stamped at the true end (a full workday ends at closing time, not at the start of its last tick)."""
+    rows = store.rows("select json_extract(json,'$.sim_ts') from events where json_extract(json,'$.action')='run_end' order by seq desc limit 1")
+    return rows[0][0] if rows else None
+
+
 class Source:
     """Rows of one run, from a live engine or a saved run.db."""
 
@@ -347,7 +353,7 @@ class RunManager:
         try:
             day, tick = r.next_slot
             now = r.slot_dt(min(day, r.cfg["workdays"]), min(tick, r.ticks_per_day - 1))
-            result = {"reason": r.stop_reason or ("error" if live.error else None), "error": live.error, "sim_now": now.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "spent_usd": round(r.router.spent, 6),
+            result = {"reason": r.stop_reason or ("error" if live.error else None), "error": live.error, "sim_now": end_time(r.store) or now.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "spent_usd": round(r.router.spent, 6),
                       "calls": r.router.calls, "cached_calls": r.router.hits, "elapsed_s": round(live.ended - live.started, 1)}
             live.meta = {**live.meta, "result": result}
             (live.folder / "run.json").write_text(json.dumps(live.meta, indent=1), encoding="utf-8")
@@ -456,7 +462,7 @@ class RunManager:
                 reason = (end or {}).get("reason") or res.get("reason")
                 out.update({"status": "failed" if res.get("error") else "stopped" if end or res else "interrupted", "stop_reason": reason or ("interrupted" if not end else None),
                             "spent_usd": res.get("spent_usd"), "calls": res.get("calls"), "cached_calls": res.get("cached_calls"), "elapsed_s": res.get("elapsed_s"), "error": res.get("error"),
-                            "sim_now": res.get("sim_now") or (src.store.rows("select json_extract(json,'$.sim_ts') from events order by seq desc limit 1") or [[None]])[0][0],
+                            "sim_now": end_time(src.store) or res.get("sim_now") or (src.store.rows("select json_extract(json,'$.sim_ts') from events order by seq desc limit 1") or [[None]])[0][0],
                             "day": (end or {}).get("day"), "patches": src.store.rows("select count(*) from patches")[0][0]})
             return out
         finally:
@@ -554,6 +560,7 @@ class RunManager:
         try:
             events = src.all_events()
             findings = src.findings()
+            found = src.found()
         finally:
             src.close()
         planned = []
@@ -585,7 +592,7 @@ class RunManager:
                          "action": e["action"], "summary": e["summary"], "techs": techs, "labelled": bool(t.get("technique_ids")),
                          "detected": [{"detector": f["detector"], "technique": f.get("technique"), "score": f["score"], "finding_id": f["finding_id"]} for f in hits]})
         detected = [x["event_id"] for x in seen if x["detected"]]
-        return {"planned": planned, "seen": seen, "detected": detected, "findings": len(findings)}
+        return {"planned": planned, "seen": seen, "detected": detected, "findings": len(findings), "found": found}
 
     def behavior(self, run_id: str) -> dict:
         sc = self.frozen(run_id)

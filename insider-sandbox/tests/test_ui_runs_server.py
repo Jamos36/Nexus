@@ -481,6 +481,7 @@ def test_a_finished_run_leaves_memory_and_replays_from_disk_with_its_clock_and_c
         assert meta["result"]["calls"] > 0 and meta["result"]["sim_now"]
         d = call("GET", f"/api/runs/{rid}")[1]
         assert d["calls"] == meta["result"]["calls"] and d["sim_now"] == meta["result"]["sim_now"] and d["spent_usd"] > 0 and d["cached_calls"] is not None
+        assert d["sim_now"] == f"{d['start_date']}T{d['workday'][1]}:00.000Z"  # the run ended at closing time, the time its run_end event carries
         assert call("GET", f"/api/runs/{rid}/events")[1]["events"]
     finally:
         stop_server(srv)
@@ -509,3 +510,21 @@ def test_text_a_person_only_received_does_not_count_toward_their_signals():
     mine = {"authored": True, "judge": {"S1": {"confidence": 0.8, "evidence": "x"}, "S2": {"confidence": 0.0, "evidence": ""}, "S3": {"confidence": 0.5, "evidence": "y"}}}
     assert R.judged(mine) == ["S1", "S3"]
     assert R.judged({**mine, "authored": False}) == []
+
+
+def test_a_finding_on_an_already_labelled_step_adds_its_technique_to_the_row_and_the_trace(finished):
+    call, path, rid = finished
+    step = next(s for s in call("GET", f"/api/runs/{rid}/trace")[1]["seen"] if s["step"] == 1)
+    assert step["techs"] == ["T1005"]
+    db = sqlite3.connect(path.with_name(path.name + ".runs") / rid / "run.db")
+    try:
+        f = {"finding_id": "f-9", "schema": "finding/v1.1", "run_id": rid, "detector": "rule-y", "subject_id": ATTACKER, "window": {"start": step["ts"], "end": step["ts"]},
+             "score": 0.5, "technique": "T1048", "indicator": None, "evidence_event_ids": [step["event_id"]]}
+        db.execute("insert into findings values(?,?)", ("f-9", json.dumps(f)))
+        db.commit()
+    finally:
+        db.close()
+    t = call("GET", f"/api/runs/{rid}/trace")[1]
+    assert t["found"][step["event_id"]] == ["T1048"]  # the live screen merges this into rows it already holds
+    row = next(e for e in call("GET", f"/api/runs/{rid}/events")[1]["events"] if e["id"] == step["event_id"])
+    assert row["techs"] == ["T1005", "T1048"]

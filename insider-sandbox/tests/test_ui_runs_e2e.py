@@ -333,26 +333,35 @@ def test_a_goal_driven_run_shows_its_real_actions_and_a_detector_match_in_the_br
         page.click("#start-run")
         page.wait_for_selector("#lanes .lane[data-agent]")
         rid = page.inner_text("#controls .mono")
-        until(lambda: status(page) == "stopped", 180)
-        seen = call("GET", f"/api/runs/{rid}/trace")[1]["seen"]
-        target = next(x for x in seen if x["action"] == "files.read")
-        db = sqlite3.connect(world["path"].with_name(world["path"].name + ".runs") / rid / "run.db")
-        try:
-            f = {"finding_id": "f-1", "schema": "finding/v1.1", "run_id": rid, "detector": "rule-x", "subject_id": "e_fin1", "window": {"start": target["ts"], "end": target["ts"]},
-                 "score": 0.8, "technique": "T1005", "indicator": None, "evidence_event_ids": [target["event_id"]]}
+        found = {}
+
+        def first_read():
+            for x in call("GET", f"/api/runs/{rid}/trace")[1]["seen"]:
+                if x["action"] == "files.read":
+                    found.update(x)
+            return bool(found)
+        until(first_read, 120)
+        assert status(page) == "running"  # the finding arrives while the run is live, after the row is on screen
+        db = sqlite3.connect(world["path"].with_name(world["path"].name + ".runs") / rid / "run.db", timeout=30)
+        try:  # stands in for a detector's finding (readback of the findings table; the run's own detectors raise none on this scenario)
+            f = {"finding_id": "f-1", "schema": "finding/v1.1", "run_id": rid, "detector": "rule-x", "subject_id": "e_fin1", "window": {"start": found["ts"], "end": found["ts"]},
+                 "score": 0.8, "technique": "T1005", "indicator": None, "evidence_event_ids": [found["event_id"]]}
             db.execute("insert into findings values(?,?)", ("f-1", json.dumps(f)))
             db.commit()
         finally:
             db.close()
-        page.reload()  # the address names the run, so it reopens with the finding in place
-        page.wait_for_selector("#events tr.ev")
-        assert f"{len(seen)} seen" in page.inner_text("#t-trace") and "1 detected" in page.inner_text("#t-trace")
+        until(lambda: "T1005" in page.eval_on_selector_all("#f-tech option", "els => els.map(e => e.value)"), 30)  # the live filter list picks it up without a reload
         page.select_option("#f-tech", "T1005")
         assert page.inner_text("#row-count").split()[0] == "1"
-        assert "T1005" in page.get_attribute("#export", "href") + page.inner_text("#events tr.ev")
+        assert "tech=T1005" in page.get_attribute("#export", "href")
+        assert "T1005" in page.inner_text("#events tr.ev >> nth=0 >> td:nth-child(7)")
+        csv = page.request.get(world["base"] + page.get_attribute("#export", "href")).text().strip().split(chr(10))
+        assert len(csv) == 2 and "files.read" in csv[1] and "T1005" in csv[1]
+        until(lambda: status(page) == "stopped", 180)
         page.click("#events tr.ev >> nth=0")
         page.wait_for_selector("#drawer:not([hidden]) table")
         assert "goal-driven action" in page.inner_text("#drawer") and "T1005" in page.inner_text("#drawer")
+        assert "1 detected" in page.inner_text("#t-trace")
     finally:
         call("PUT", "/api/scenario", {"scenario": json.loads(original)})
 

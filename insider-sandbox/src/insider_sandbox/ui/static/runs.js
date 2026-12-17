@@ -166,10 +166,10 @@ async function pull(first, gen) {
 }
 const PAGE = 20000;
 
-// A detector finding that cites an event gives it techniques the event was not labelled with; rows fetched before the finding existed pick them up here.
+// A detector finding that cites an event adds techniques to it, even when the row was fetched, or already labelled, before the finding existed; the trace carries every cited event's techniques.
 function applyTraceTechs() {
-  const seen = new Map((R.trace?.seen || []).filter((x) => x.techs.length).map((x) => [x.event_id, x.techs]));
-  for (const e of R.ev) if (!e.techs.length && seen.has(e.id)) e.techs = seen.get(e.id);
+  const found = R.trace?.found || {};
+  for (const e of R.ev) if (found[e.id]) e.techs = [...new Set([...e.techs, ...found[e.id]])];
 }
 
 function derived() {
