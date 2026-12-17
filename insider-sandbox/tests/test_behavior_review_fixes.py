@@ -49,12 +49,12 @@ def test_messaging_body_is_authored_and_inbox_is_received(scenario):
 def test_bad_model_reply_keeps_keyword_and_finishes_run(scenario, tmp_path):
     scenario['run']['workdays'] = 1
     run = engine.Run(scenario, run_dir=tmp_path / 'run', behavior=True)
-    complete = run.router.complete
-    def broken(model, system, messages):
+    complete = run.router.complete_json
+    def broken(model, system, messages, schema, attempt):
         if system.startswith('Classify a fictional workplace text.'):
             return {'text': '{"unexpected": 1}'}
-        return complete(model, system, messages)
-    run.router.complete = broken
+        return complete(model, system, messages, schema, attempt)
+    run.router.complete_json = broken
     try:
         run.bus.emit(service='chat', category='chat', action='chat.post', summary='message',
                      who={'employee_id': 'e_fin1'}, sim_dt=datetime(2026, 3, 2, 9),
@@ -187,7 +187,7 @@ def test_timeout_keeps_the_keyword_signal_and_finishes(scenario):
     try:
         def timeout(*args, **kwargs):
             raise TimeoutError('model response timed out')
-        run.router.complete = timeout
+        run.router.complete_json = timeout
         run.bus.emit(service='chat', category='chat', action='chat.post', summary='message',
                      who={'employee_id': 'e_fin1'}, sim_dt=datetime(2026, 3, 2, 9),
                      payload={'text': 'I need debt help.'}, skip_payload_check=True)

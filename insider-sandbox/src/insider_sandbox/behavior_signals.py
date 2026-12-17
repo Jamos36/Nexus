@@ -30,7 +30,7 @@ _PATTERNS = {
 
 
 class Router(Protocol):
-    def complete(self, model_spec: str, system: str, messages: list[dict]) -> dict: ...
+    def complete_json(self, model_spec: str, system: str, messages: list[dict], schema: dict, attempt: int) -> dict: ...
 
 
 def keyword_signals(text: str) -> dict[str, dict]:
@@ -45,20 +45,17 @@ def keyword_signals(text: str) -> dict[str, dict]:
 def judge_signals(text: str, router: Router, model: str) -> dict[str, dict]:
     """Classify using the run's router; malformed or unsupported judgments fail closed."""
     system = ("Classify a fictional workplace text. Return only JSON with keys S1 through S12, each an object "
-              "with confidence between 0 and 1 and evidence as an exact substring or empty string. "
+              "with confidence between 0 and 1 and evidence as a short exact substring or empty string. "
               "Do not infer a diagnosis. Signal definitions: " + json.dumps(SIGNALS))
     item = {"type": "object", "properties": {
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "evidence": {"type": "string", "enum": ["", text] if text else [""]},
+        "evidence": {"type": "string", "maxLength": 160},
     }, "required": ["confidence", "evidence"], "additionalProperties": False}
     schema = {"type": "object", "properties": {signal: item for signal in SIGNALS},
               "required": list(SIGNALS), "additionalProperties": False}
     messages = [{"role": "user", "content": text}]
     for attempt in range(2):
-        if hasattr(router, "complete_json"):
-            raw = router.complete_json(model, system, messages, schema, attempt)["text"]
-        else:
-            raw = router.complete(model, system, messages)["text"]
+        raw = router.complete_json(model, system, messages, schema, attempt)["text"]
         try:
             values = json.loads(raw)
             if not isinstance(values, dict) or set(values) != set(SIGNALS):
@@ -70,7 +67,7 @@ def judge_signals(text: str, router: Router, model: str) -> dict[str, dict]:
                 confidence, evidence = value["confidence"], value["evidence"]
                 if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
                     raise ValueError(f"invalid confidence for {signal}")
-                if not isinstance(evidence, str) or (evidence and evidence not in text) or (confidence > 0 and not evidence):
+                if not isinstance(evidence, str) or len(evidence) > 160 or (evidence and evidence not in text) or (confidence > 0 and not evidence):
                     raise ValueError(f"invalid evidence for {signal}")
                 result[signal] = {"confidence": float(confidence), "evidence": evidence}
             return result

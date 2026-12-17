@@ -93,14 +93,20 @@ class AnthropicProvider(Provider):
         self.calls, self.usd = 0, 0.0
         self._lock = threading.Lock()
 
-    def complete(self, model, system, messages):
+    def complete(self, model, system, messages, schema=None):
         key = self.key or settings.api_key()
         if not key:
             raise spend.PaidCallsOff("no Anthropic API key is saved, so paid calls are off; run: insider-sandbox settings api-key")
         ledger = self.ledger or settings.ledger()
-        worst = spend.worst_case_usd(model, system, messages, self.max_tokens)
+        payload = {"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}
+        bound_system = system
+        if schema is not None:
+            tool = {"name": "classify_signals", "description": "Return the signal judgments.", "input_schema": schema}
+            payload.update(tools=[tool], tool_choice={"type": "tool", "name": tool["name"]})
+            bound_system += json.dumps({"tools": [tool], "tool_choice": payload["tool_choice"]}) + " " * spend.REQUEST_FRAME_TOKENS
+        worst = spend.worst_case_usd(model, bound_system, messages, self.max_tokens)
         call = ledger.reserve(model, worst)
-        body = json.dumps({"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}).encode()
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(self.base + "/v1/messages", body, {"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
@@ -116,7 +122,12 @@ class AnthropicProvider(Provider):
         with self._lock:
             self.calls += 1
             self.usd += usd
-        return {"text": "".join(b.get("text", "") for b in d["content"]), "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
+        if schema is not None:
+            blocks = [b for b in d["content"] if b.get("type") == "tool_use" and b.get("name") == "classify_signals"]
+            text = json.dumps(blocks[0].get("input")) if len(blocks) == 1 else ""
+        else:
+            text = "".join(b.get("text", "") for b in d["content"])
+        return {"text": text, "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
 
 
 class ModelRouter:
@@ -152,7 +163,7 @@ class ModelRouter:
                 raise CacheMiss(f"no cached response for request {key[:12]} (model {model_spec})")
             provider, _, name = model_spec.partition(":")
             selected = self.providers[provider]
-            if schema is not None and isinstance(selected, OllamaProvider):
+            if schema is not None and isinstance(selected, (OllamaProvider, AnthropicProvider)):
                 out = selected.complete(name or model_spec, system, messages, schema=schema)
             else:
                 out = selected.complete(name or model_spec, system, messages)

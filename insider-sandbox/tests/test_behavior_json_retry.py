@@ -7,7 +7,8 @@ import pytest
 
 from insider_sandbox.behavior_signals import judge_signals
 from insider_sandbox.bus import Store
-from insider_sandbox.router import ModelRouter, OllamaProvider
+from insider_sandbox.router import AnthropicProvider, ModelRouter, OllamaProvider
+from insider_sandbox.spend import Ledger, worst_case_usd
 
 
 def test_captain_constrained_judge_retries_once_and_replays():
@@ -41,7 +42,7 @@ def test_captain_constrained_judge_retries_once_and_replays():
         assert result["S3"] == {"confidence": 0.8, "evidence": message}
         assert len(requests) == 2
         assert requests[0]["format"]["required"] == [f"S{i}" for i in range(1, 13)]
-        assert requests[0]["format"]["properties"]["S3"]["properties"]["evidence"]["enum"] == ["", message]
+        assert requests[0]["format"]["properties"]["S3"]["properties"]["evidence"]["type"] == "string"
         replay = ModelRouter({"ollama": provider}, store, replay_only=True)
         assert judge_signals(message, replay, "ollama:local") == result
         assert len(requests) == 2
@@ -57,7 +58,7 @@ def test_captain_invalid_judgment_stops_after_one_retry():
         def __init__(self):
             self.calls = 0
 
-        def complete(self, *args):
+        def complete_json(self, *args):
             self.calls += 1
             return {"text": '{"S1": {}}'}
 
@@ -65,3 +66,46 @@ def test_captain_invalid_judgment_stops_after_one_retry():
     with pytest.raises(ValueError, match="exactly S1 through S12"):
         judge_signals("I am planning to take my own life tonight.", router, "ollama:local")
     assert router.calls == 2
+
+
+def test_captain_anthropic_judge_forces_schema_tool_without_paid_calls(tmp_path):
+    message = "I need debt help."
+    judgment = {f"S{i}": {"confidence": 0, "evidence": ""} for i in range(1, 13)}
+    judgment["S3"] = {"confidence": 0.9, "evidence": "debt help"}
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            result = json.dumps({"content": [{"type": "tool_use", "name": "classify_signals", "input": judgment}],
+                                 "usage": {"input_tokens": 100, "output_tokens": 100}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    store = Store()
+    try:
+        provider = AnthropicProvider(api_key="test-only", base=f"http://127.0.0.1:{server.server_port}",
+                                     ledger=Ledger(tmp_path / "ledger.db", 1.0))
+        router = ModelRouter({"anthropic": provider}, store)
+        assert judge_signals(message, router, "anthropic:claude-sonnet-5-5")["S3"] == {
+            "confidence": 0.9, "evidence": "debt help"}
+        assert requests[0]["tool_choice"] == {"type": "tool", "name": "classify_signals"}
+        assert requests[0]["tools"][0]["input_schema"]["required"] == [f"S{i}" for i in range(1, 13)]
+        import sqlite3
+        with sqlite3.connect(tmp_path / "ledger.db") as db:
+            reserved = db.execute("select reserved_musd from calls").fetchone()[0]
+        without_tool = worst_case_usd("claude-sonnet-5-5", requests[0]["system"], requests[0]["messages"], 1024)
+        assert reserved > without_tool * 1_000_000
+    finally:
+        store.close()
+        server.shutdown()
+        server.server_close()
+        thread.join()

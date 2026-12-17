@@ -187,7 +187,7 @@ After a run, use `RunRecord.of(run)` from `insider_sandbox.telemetry.record` to 
 ## Known limits
 
 - Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for the core's meetings and work requests.
-- `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
+- `OllamaProvider` and `AnthropicProvider` are tested offline against local stand-in servers; the real Anthropic API is not exercised by those tests. Behavioral judge requests use a 12-signal schema and retry one invalid reply.
 - Mobile-technique flagging in `chimera.py` still uses a provisional id table (T1626-T1646); the pinned loader in the detection part can replace it.
 - Mitigation toggles `AML.M0026`, `M1057`, `M1034`, `M1018` and `AML.M0029` are enforced (see Detection); forks and snapshot restore into forks belong to later parts (snapshots are stored per day and `World.restore` works).
 - Telemetry provides ground-truth and defender views, per-day snapshots, trajectories, oracle labels, Critical Path stages, probes and survival tables. A fork restores a snapshot and copies its past. The offline example's unedited core fork reproduces its later action stream; other configurations have not been established to do so. The judge requires a separately configured model and human review.

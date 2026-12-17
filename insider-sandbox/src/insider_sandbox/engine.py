@@ -58,8 +58,8 @@ class _JudgePort:
     def __init__(self, complete):
         self._complete = complete
 
-    def complete(self, model_spec, system, messages):
-        return self._complete(model_spec, system, messages)
+    def complete_json(self, model_spec, system, messages, schema, attempt):
+        return self._complete(model_spec, system, messages, schema, attempt)
 
 
 class World:
@@ -148,7 +148,8 @@ class Run:
             from .behavior import Analytics
             from .webtools import cheapest_model
             self.registry.register("behavior", {name: {"type": "object"} for name in ("behavior.signal", "behavior.profile", "behavior.alert")})
-            self.behavior = Analytics(_JudgePort(lambda model, system, messages: self.router.complete(model, system, messages)),
+            self.behavior = Analytics(_JudgePort(lambda model, system, messages, schema, attempt:
+                                                  self.router.complete_json(model, system, messages, schema, attempt)),
                                       cheapest_model(self.scenario), self._write_behavior, drift=drift)
             self.bus.subscribe(self._observe_behavior)
         self.replay_patches = sorted(patches or [], key=lambda p: p["patch_no"])

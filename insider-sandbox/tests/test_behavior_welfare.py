@@ -8,7 +8,7 @@ from insider_sandbox.behavior_welfare import classify_event, texts, welfare_chec
 
 
 class Judge:
-    def complete(self, model_spec, system, messages):
+    def complete_json(self, model_spec, system, messages, schema, attempt):
         text = messages[0]["content"]
         signal = "S4" if "divorce" in text else "S3"
         response = {s: {"confidence": 0, "evidence": ""} for s in SIGNALS}
