@@ -180,6 +180,16 @@ class PageModel(Provider):
         return {"text": json.dumps({"pages": [{"title": "Zebra herds", "text": "Zebras travel in large herds across the plains."}]}), "input_tokens": 400, "output_tokens": 60}
 
 
+def test_a_local_model_run_writes_pages_with_its_own_tier_not_a_priced_model_it_never_chose(scenario):
+    # Bug: a run with both tiers on ollama:llama3.2:3b wrote its web pages with mock:other, because the example scenario prices
+    # mock:key and mock:other and the writer picked the cheapest priced model instead of one of the run's tiers.
+    scenario["run"]["models"]["tiers"] = {"key": "ollama:llama3.2:3b", "other": "ollama:llama3.2:3b"}
+    assert cheapest_model(scenario) == "ollama:llama3.2:3b"
+    # A paid key tier beside a local other tier: the free local model writes the pages.
+    scenario["run"]["models"]["tiers"] = {"key": "anthropic:claude-sonnet-5-5", "other": "ollama:llama3.2:3b"}
+    assert cheapest_model(scenario) == "ollama:llama3.2:3b"
+
+
 def test_pages_are_written_by_the_cheapest_model_and_a_replay_reuses_them_without_a_model(scenario):
     assert cheapest_model(scenario) == "mock:other"
     prov = PageModel()

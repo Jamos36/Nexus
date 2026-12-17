@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from . import workplace as W
 from .bus import ServicePlugin, ToolContext, ToolResult
+from .router import metered
 from .services import WebService
 from .util import canonical, rng, sha256_hex
 from .webdata import SITES
@@ -68,13 +69,19 @@ def _label(share: dict) -> str | None:
 
 
 def cheapest_model(scenario: dict) -> str:
-    """The scenario's cheapest priced model (input plus output price); the tier for agents' routine work when nothing is priced."""
+    """The cheapest of the run's own tier models, for routine work such as writing web pages and judging behavior. A free provider
+    (mock, a local model) costs nothing whatever the pricing table says, as the router counts it; ties go to the "other" tier. A model
+    the run never chose is never picked, even when the pricing table lists one."""
     run = scenario["run"].get("models", {})
-    price = run.get("pricing_usd_per_mtok", {})
-    if price:
-        return min(sorted(price), key=lambda m: price[m]["input"] + price[m]["output"])
     tiers = run.get("tiers", {})
-    return tiers.get("other") or (sorted(tiers.values())[0] if tiers else "mock:other")
+    if not tiers:
+        return "mock:other"
+    price = run.get("pricing_usd_per_mtok", {})
+
+    def cost(spec: str) -> float:
+        p = price.get(spec) if metered(spec) else None
+        return (p["input"] + p["output"]) if p else 0.0
+    return min(sorted(tiers.items()), key=lambda kv: (cost(kv[1]), kv[0] != "other"))[1]
 
 
 WRITER_SYSTEM = ("You write short pages for a fictional web used in a closed workplace training simulation. Every site and person is invented. "
