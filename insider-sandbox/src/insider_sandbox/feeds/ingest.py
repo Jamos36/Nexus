@@ -293,7 +293,7 @@ def _contested(g: _Group, side: list[Draft], keys, carriers: _Carriers) -> bool:
     """Whether a match on a key is one of several the evidence allows, counting drafts that have not been read yet.
 
     A destination is shared by every request to it. When the key is not the one both sides name for the act (the file and PC), another draft that could be
-    this act's counterpart - from the feed of one side, near a record of the other, and not naming someone else - makes the match wait for evidence that is
+    this act's counterpart - from the feed of one side, near a record of the other that names the same key, and not naming someone else - makes the match wait for evidence that is
     unique. Each side is checked against the other's records, so a request an equal distance before and after does not depend on which was read first."""
     own = {id(x) for x in (*g.drafts, *side)}
     for k in keys:
@@ -301,7 +301,7 @@ def _contested(g: _Group, side: list[Draft], keys, carriers: _Carriers) -> bool:
             continue
         for mine, other in ((side, g.drafts), (g.drafts, side)):
             feeds, theirs = {x.feed for x in mine}, _profile(other, [carriers.who[id(x)] for x in other] if other is side else g.people)
-            for y in other:
+            for y in (y for y in other if k in (y.merge_key, *y.alt_keys)):  # only a record that names this destination says when the site was contacted
                 if any(id(x) not in own and x.feed in feeds and _same_act(_profile([x], [carriers.who[id(x)]]), theirs) for x in carriers.near(k, carriers.at[id(y)])):
                     return True
     return False

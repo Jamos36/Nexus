@@ -502,6 +502,17 @@ def test_another_employees_request_does_not_block_the_upload_matching_the_only_r
     assert len(res.all_events()) == 2 and [e["employee_id"] for e in merged] == ["e_eng1"]
 
 
+def test_a_file_only_record_does_not_make_an_earlier_request_a_rival_for_the_upload(org, tmp_path):
+    """The upload record names no site, so only the destination-bearing records say when the site was contacted: here 200 s apart, not both near it."""
+    proxy, uam, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost")
+    proxy[1].write_text("".join(squid(t, "https://file-drop.example/up", user="-", ip="10.10.7.40", method="POST") + chr(10) for t in ("2026-03-02T14:58:20Z", "2026-03-02T15:01:45Z")))
+    uam[1].write_text(json.dumps({**json.loads(uam[1].read_text()), "wTime": "2026-03-02T15:00:00Z"}) + chr(10))
+    dlp[1].write_text(json.dumps({**json.loads(dlp[1].read_text()), "time": "2026-03-02T15:01:40Z"}) + chr(10))
+    res = run([proxy, uam, dlp], org)
+    merged = [e for e in res.all_events() if "sources" in e["source"]]
+    assert len(res.all_events()) == 2 and sorted(s["feed"] for s in merged[0]["source"]["sources"]) == ["dlp.events", "proxy.access", "uam.json"]
+
+
 @pytest.mark.parametrize("content", [False, True])
 def test_a_query_string_merged_into_an_upload_is_content_in_the_combined_event(org, tmp_path, content):
     proxy, uam, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost")
