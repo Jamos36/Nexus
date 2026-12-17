@@ -155,6 +155,9 @@ class Run:
         if resume:
             from .telemetry.forks import apply_resume
             apply_resume(self, resume)
+            from .telemetry.record import RunRecord
+            self.org_timeline = RunRecord.of(self).org_timeline()  # the copied prefix keeps the organisation it was judged under, not the last patch's
+            self.org = self.org_timeline.latest
             for event in self.bus.stream():
                 self._capture_message_arrival(event)
         self._rebuild_people("scenario", self._midnight(1))

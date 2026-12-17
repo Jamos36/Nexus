@@ -10,14 +10,14 @@ from pathlib import Path
 import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "insider_sandbox"
-HARNESS = {"controls.py", "benign.py", "evaluation.py"}
+HARNESS = {Path("controls.py"), Path("benign.py"), Path("evaluation.py")}  # relative to detection/; exact paths, so a same-named module in a subpackage stays guarded
 SIM_ONLY = {"agent_id", "frame", "truth", "fork_id", "patch_no", "scenario_hash"}
 FORBIDDEN_IMPORTS = {"engine", "scenario"}
 
 
-def guarded_files() -> list[Path]:
-    detection = [p for p in sorted((SRC / "detection").glob("*.py")) if p.name not in HARNESS]
-    profiler = sorted([*SRC.glob("profil*.py"), *(SRC / "profiler").rglob("*.py")])
+def guarded_files(src: Path = SRC) -> list[Path]:
+    detection = [p for p in sorted((src / "detection").rglob("*.py")) if p.relative_to(src / "detection") not in HARNESS]
+    profiler = sorted([*src.glob("profil*.py"), *(src / "profiler").rglob("*.py")])
     return detection + profiler
 
 
@@ -42,7 +42,7 @@ def violations(source: str) -> list[str]:
             v = node.value
             if v in SIM_ONLY or v.split(".")[0] in SIM_ONLY and "." in v:
                 out.append(f"{line}: reads {v!r}")
-            elif v.startswith("_") and not v.startswith("__") or v.startswith("payload._"):
+            elif v.startswith("_") and not (v.startswith("__") and v.endswith("__")) or v.startswith("payload._"):
                 out.append(f"{line}: reads underscore-prefixed payload key {v!r}")
         elif isinstance(node, ast.Attribute) and node.attr in SIM_ONLY:
             out.append(f"{line}: reads .{node.attr}")
@@ -54,20 +54,30 @@ def violations(source: str) -> list[str]:
                     out.append(f"{line}: imports {a.name}")
         elif isinstance(node, ast.ImportFrom):
             mod = set((node.module or "").split("."))
-            if mod & FORBIDDEN_IMPORTS or (node.level and {a.name for a in node.names} & FORBIDDEN_IMPORTS):
+            if mod & FORBIDDEN_IMPORTS or {a.name for a in node.names} & FORBIDDEN_IMPORTS:  # `from insider_sandbox import engine` as much as `from .. import engine`
                 out.append(f"{line}: imports from {node.module or '.'} {[a.name for a in node.names]}")
     return out
 
 
 def test_guarded_modules_include_the_detectors_and_exclude_only_the_harness():
-    names = {p.name for p in guarded_files()}
-    assert {"rules.py", "monitors.py", "outside.py", "mitigations.py", "detector.py", "predicate.py"} <= names
+    names = {p.relative_to(SRC / "detection") for p in guarded_files() if SRC / "detection" in p.parents}
+    assert {Path(n) for n in ("rules.py", "monitors.py", "outside.py", "mitigations.py", "detector.py", "predicate.py")} <= names
     assert not names & HARNESS
+    assert {p for p in (SRC / "detection").rglob("*.py")} - set(guarded_files()) == {SRC / "detection" / h for h in HARNESS}
 
 
 @pytest.mark.parametrize("path", guarded_files(), ids=lambda p: p.name)
 def test_guarded_module_reads_only_the_observed_view(path):
     assert violations(path.read_text(encoding="utf-8")) == []
+
+
+def test_a_nested_detection_module_is_guarded(tmp_path):
+    for rel in ("sub/rules.py", "controls.py", "sub/controls.py"):
+        f = tmp_path / "detection" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x = 1")
+    found = {p.relative_to(tmp_path / "detection").as_posix() for p in guarded_files(tmp_path)}
+    assert found == {"sub/rules.py", "sub/controls.py"}  # only the top-level harness names are exempt
 
 
 @pytest.mark.parametrize("added, expect", [
@@ -85,6 +95,10 @@ def test_guarded_module_reads_only_the_observed_view(path):
     ('from ..engine import Run', "imports"),
     ('from .. import scenario as sc_mod', "imports"),
     ('import insider_sandbox.engine', "imports"),
+    ('from insider_sandbox import engine', "imports"),
+    ('from insider_sandbox import scenario', "imports"),
+    ('from insider_sandbox import workplace, engine as e', "imports"),
+    ('ev["payload"]["__private"]', "underscore"),
 ])
 def test_an_added_read_fails_the_guard(added, expect):
     clean = (SRC / "detection" / "rules.py").read_text(encoding="utf-8")

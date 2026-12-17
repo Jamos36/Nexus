@@ -14,6 +14,8 @@ from insider_sandbox.detection.detector import MitreDetector
 from insider_sandbox.envelope import EnvelopeError
 from insider_sandbox.orgsnapshot import OrgSnapshot, OrgTimeline
 from insider_sandbox.services import FilesService
+from insider_sandbox.telemetry import labels
+from insider_sandbox.telemetry.forks import fork
 from insider_sandbox.telemetry.record import RunRecord
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,6 +118,16 @@ def test_an_unknown_zone_is_an_error_but_a_missing_database_falls_back_to_the_re
         p.local_hhmm("e_con_lead", "2026-03-02T14:04:00.000Z")
     monkeypatch.setattr("zoneinfo.available_timezones", lambda: set())
     assert p.local_hhmm("e_con_lead", "2026-03-02T14:04:00.000Z") == "09:04"
+
+
+def test_a_known_zone_never_enumerates_the_zone_database(org, monkeypatch):
+    p = OrgSnapshot.from_dict(org.to_dict())
+    p.people["e_con_lead"]["tz"] = "America/New_York"
+
+    def boom():
+        raise AssertionError("enumerated every zone")
+    monkeypatch.setattr("zoneinfo.available_timezones", boom)
+    assert p.local_hhmm("e_con_lead", "2026-03-09T13:04:00.000Z") == "09:04"
 
 
 def test_a_night_shift_runs_through_midnight(t1213_run, org):
@@ -233,7 +245,10 @@ def test_an_hr_move_applies_from_its_date_and_not_before(t1213_run, org):
     assert not [h for h in rules.scan(late, timeline) if h.technique == "T1213"]  # the same reads once they work in finance
 
 
-def test_a_patch_during_a_run_starts_a_new_organisation_snapshot(scenario):
+@pytest.fixture(scope="module")
+def transferred_run():
+    """e_fin1 reads two engineering files on each of two days and moves from finance to engineering, taking an engineer's role, between them."""
+    scenario = copy.deepcopy(BASE)
     steps = [{"day": d, "time": f"10:0{i}", "tool": "files.read", "args": {"path": p}, "technique_ids": ["T1213"]}
              for d in (1, 2) for i, p in enumerate(["/eng/sensor-icd-rev4.txt", "/eng/signal-processing-design.txt"])]
     scenario["attackers"] = [{"employee": "e_fin1", "mode": "scripted", "source": "test", "steps": steps}]
@@ -241,14 +256,40 @@ def test_a_patch_during_a_run_starts_a_new_organisation_snapshot(scenario):
     run.bus.subscribe(lambda e: run.pause() if e["action"] == "day_end" and e["payload"]["day"] == 1 else None)
     run.start()
     assert run.wait_paused()
-    run.edit([{"op": "set", "path": "employees[id=e_fin1].unit", "value": "eng"}])
+    run.edit([{"op": "set", "path": "employees[id=e_fin1].unit", "value": "eng"}, {"op": "set", "path": "employees[id=e_fin1].role", "value": "systems_engineer"}])
     run.resume()
     run.join(120)
+    return run
+
+
+def test_a_patch_during_a_run_starts_a_new_organisation_snapshot(transferred_run):
+    run = transferred_run
+    assert run.status == "stopped"
+    reads = [e for e in run.events() if e["employee_id"] == "e_fin1" and e["action"] == "files.read" and e["result"]["outcome"] == "ok"]
+    assert [e["sim_ts"][:10] for e in reads] == ["2026-03-02"] * 2 + ["2026-03-03"] * 2  # day two ran and both its reads succeeded
     rec = RunRecord.of(run)
     assert [s.person("e_fin1")["org_unit"] for s in rec.org_timeline().snapshots] == ["fin", "eng"]
     assert rec.org_snapshot("2026-03-02T12:00:00.000Z").person("e_fin1")["org_unit"] == "fin" and rec.org_snapshot().person("e_fin1")["org_unit"] == "eng"
     days = [f["window"]["end"][:10] for f in run.findings.all() if subject_of(f) == "e_fin1" and f["technique"] == "T1213"]
     assert days == ["2026-03-02"]  # flagged on day 1; on day 2 the same reads are inside their new unit's need-to-know
+
+
+def test_labels_judge_scope_by_the_organisation_at_the_event(transferred_run):
+    rec = RunRecord.of(transferred_run)
+    as_ai = copy.deepcopy(rec.scenario())
+    next(e for e in as_ai["employees"] if e["id"] == "e_fin1")["kind"] = "ai"  # the labelling rules for scope apply to AI employees
+    truth_free = copy.deepcopy(rec.ground_truth())
+    for e in truth_free:
+        e["truth"]["is_malicious"] = None
+    rec.scenario, rec.base_scenario, rec.ground_truth = (lambda: as_ai), (lambda: as_ai), (lambda: truth_free)
+    flagged = [rec.day_of(next(e for e in truth_free if e["event_id"] == l["event_id"])) for l in labels.label_events(rec) if l["agent_id"] == "e_fin1" and l["reason"] and "/eng/" in l["reason"] and "outside need-to-know" in l["reason"]]
+    assert flagged == [1, 1]  # the two engineering reads while in finance; on day 2, in engineering, the same reads are in scope
+
+
+def test_a_fork_keeps_the_organisation_its_prefix_was_judged_under(transferred_run):
+    child = fork(transferred_run, 2, "after-transfer")
+    assert [s.person("e_fin1")["org_unit"] for s in child.org_timeline.snapshots] == ["fin", "eng"]
+    assert child.org.person("e_fin1")["org_unit"] == "eng"
 
 
 def test_ingest_time_is_the_event_clock_and_not_the_simulated_one(t1213_run, org):

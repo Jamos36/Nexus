@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import copy
 from bisect import bisect_right
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 from . import schedule
 from .workplace import monitoring
@@ -15,6 +17,11 @@ from .workplace import monitoring
 SCHEMA_ID = "org-snapshot/v1"
 DEFAULT_HOURS = ("09:00", "17:00")
 DEFAULT_TZ = "UTC"
+
+
+@lru_cache(maxsize=None)
+def _zone(name: str) -> ZoneInfo:
+    return ZoneInfo(name)
 
 
 class OrgSnapshot:
@@ -101,14 +108,15 @@ class OrgSnapshot:
         tz = p.get("tz", DEFAULT_TZ)
         if tz in ("UTC", "Z", "Etc/UTC"):
             return timedelta(0)
-        from zoneinfo import ZoneInfo, available_timezones
-        known = available_timezones()
-        if not known:
-            return timedelta(minutes=p.get("utc_offset_minutes", 0))
-        if tz not in known:
-            raise ValueError(f"unknown time zone {tz!r} for {employee_id}")
-        at = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=ZoneInfo("UTC"))
-        return at.astimezone(ZoneInfo(tz)).utcoffset()
+        try:
+            zone = _zone(tz)
+        except (KeyError, ValueError):  # ZoneInfoNotFoundError is a KeyError; a malformed key is a ValueError
+            from zoneinfo import available_timezones
+            if not available_timezones():  # no tz database on this machine, which is not the same as a bad name
+                return timedelta(minutes=p.get("utc_offset_minutes", 0))
+            raise ValueError(f"unknown time zone {tz!r} for {employee_id}") from None
+        at = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        return at.astimezone(zone).utcoffset()
 
     def local_hhmm(self, employee_id: str | None, ts: str) -> str:
         """The person's wall-clock HH:MM for a UTC timestamp."""
