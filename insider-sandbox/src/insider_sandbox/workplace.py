@@ -166,7 +166,8 @@ def _layers_on(mon: dict | None) -> set[str]:
 
 
 # A URL with a scheme or a leading //, or a bare host/path a person typed; the query after its "?" is what they searched for or filled in.
-_URL_QUERY = re.compile(r"((?:https?:)?//[^\s?#\"'<>]*|(?<![\w@.-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?:/[^\s?#\"'<>]*)?)\?[^\s#\"'<>]*")
+_HOST = r"(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)"  # a dotted name or address, or a name with a port
+_URL_QUERY = re.compile(r"((?:https?:)?//[^\s?#\"'<>]*|(?<![\w@.:-])" + _HOST + r"(?:/[^\s?#\"'<>]*)?)\?[^\s#\"'<>]*")
 
 
 def _no_queries(node):
@@ -200,6 +201,8 @@ def apply_layers(out: dict, mon: dict | None) -> dict | None:
             out["payload"] = {k: v for k, v in out["payload"].items() if k not in TEXT_FIELDS[action]}
             out["summary"] = f"{action} (text not monitored)"
         out["payload"], out["summary"] = _no_queries(out["payload"]), _no_queries(out["summary"])
+        if isinstance(out["payload"].get("url"), str):  # a URL field is a URL whatever its shape, so its query goes without relying on the pattern
+            out["payload"]["url"] = out["payload"]["url"].split("?", 1)[0]
         out["result"] = {**out["result"], "error": _no_queries(out["result"]["error"])}
     return out
 

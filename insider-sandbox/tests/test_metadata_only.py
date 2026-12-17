@@ -148,3 +148,13 @@ def test_a_url_loses_its_query_and_keeps_its_destination_in_either_form(sentinel
     assert {"https://news.example/story", "https://no-such-site.example/missing", "news.example/bare"} <= set(pages)
     unknown = pages["https://no-such-site.example/missing"]
     assert SENTINELS["url_query"] not in json.dumps(unknown) and "no-such-site.example/missing" in json.dumps(unknown)
+
+
+@pytest.mark.parametrize("url, kept", [("news.example:8443/path?q=PRIV-1", "news.example:8443/path"), ("10.0.0.1/path?q=PRIV-2", "10.0.0.1/path"),
+                                       ("https://news.example/a?q=PRIV-3&x=1", "https://news.example/a"), ("news.example/bare?topic=PRIV-4", "news.example/bare")])
+def test_every_accepted_url_form_keeps_its_destination_and_loses_its_query(week, url, kept):
+    sc, run = week
+    page = next(e for e in run.events() if e["action"] == "web.open_page" and e["employee_id"] == LEAKER)
+    ev = {**page, "payload": {**page["payload"], "url": url}, "summary": f"opened {url}", "result": {**page["result"], "error": f"could not open {url} today"}}
+    out = monitored_view(ev, monitoring(sc))
+    assert out["payload"]["url"] == kept and out["result"]["error"] == f"could not open {kept} today" and "PRIV" not in json.dumps(out)

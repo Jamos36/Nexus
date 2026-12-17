@@ -41,8 +41,9 @@ class RunRecord:
         return cls(src.store)  # a Run
 
     def ground_truth(self) -> list[dict]:
-        """Layer 1: every event with its truth object. Cached until new events arrive."""
-        n = self.store.rows("select count(*) from events")[0][0]
+        """Layer 1: every event with its truth object. Cached until new events arrive or a purge runs."""
+        # A purge cuts retained rows back in place, so the row count alone would keep serving rows from before it.
+        n = (self.store.rows("select count(*) from events")[0][0], self.store.rows("select count(*) from purge_log")[0][0])
         if self._events is None or n != self._n:
             self._events = [json.loads(r[0]) for r in self.store.rows("select json from events order by seq")]
             self._n = n

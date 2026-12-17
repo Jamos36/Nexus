@@ -128,11 +128,14 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(_DDL)
         if "ts" not in {r[1] for r in self.db.execute("pragma table_info(details)")}:
-            self.db.execute("alter table details add column ts text")  # runs recorded before retention had a clock for raw logs
-            # Give each existing detail its event's time now, so its age survives the event being purged first. Hidden ground-truth rows keep none.
-            self.db.execute("update details set ts=(select json_extract(e.json,'$.sim_ts') from events e where json_extract(e.json,'$.detail_ref')=details.ref "
-                            "and coalesce(json_extract(e.json,'$.truth.ground_truth_event'),0)=0)")
-            self.db.commit()
+            # Runs recorded before retention had a clock for raw logs. Each existing detail takes its event's time now, so its age survives the event being
+            # purged first; hidden ground-truth rows keep none. One pass over the events, updating details by their key, in the same transaction as the column.
+            with self.db:
+                self.db.execute("alter table details add column ts text")
+                for (raw,) in self.db.execute("select json from events").fetchall():
+                    ev = json.loads(raw)
+                    if ev.get("detail_ref") and not (ev.get("truth") or {}).get("ground_truth_event"):
+                        self.db.execute("update details set ts=? where ref=?", (ev["sim_ts"], ev["detail_ref"]))
         self.lock = threading.RLock()
 
     def close(self):

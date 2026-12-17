@@ -128,6 +128,10 @@ def is_sealed(ev: dict, org=None) -> bool:
     return bool(sealed_by(ev, org))
 
 
+# Actions whose detail lists messages, spaces or mail hits from other conversations, which can be protected ones, so a detector never reads it.
+_UNFILTERED_DETAIL = frozenset({"chat.search_messages", "chat.list_spaces", "mail.search"})
+
+
 class AnalystBus:
     """The bus as a detector sees it, and nothing else: the stream and lookups without sealed events, each event under the monitoring switches in force when
     it happened (metadata-only mode removes text from the raw rows too), and no subscription, store or findings handle. The run's own bus keeps the full
@@ -144,13 +148,19 @@ class AnalystBus:
     def sim_dt(self):
         return self._bus.sim_dt
 
-    def _mon(self, ev: dict) -> dict:
+    def _snap(self, ev: dict):
         org = self._org() if self._org else None
-        return (org.at(ev["sim_ts"]) if hasattr(org, "at") else org).monitoring if org is not None else {}
+        return org.at(ev["sim_ts"]) if hasattr(org, "at") else org
 
     def _visible(self, ev: dict, sealed: set[str]) -> dict | None:
-        from .workplace import apply_layers
-        return None if ev["event_id"] in sealed else apply_layers(ev, self._mon(ev))
+        """The monitored observed view of a row, as every other analyst surface reads it: ground-truth rows, the truth object, sealed events and switched-off
+        layers are gone, under the monitoring in force on its date. `sim_ts` stays beside `ts`, the field name plug-ins were written against."""
+        from .workplace import monitored_view
+        if ev["event_id"] in sealed:
+            return None
+        snap = self._snap(ev)
+        v = monitored_view(ev, snap.monitoring if snap is not None else {}, snap)
+        return None if v is None else {**v, "sim_ts": v["ts"]}
 
     def stream(self, since_seq: int = 0) -> list[dict]:
         sealed = self._lane._ids()
@@ -161,24 +171,26 @@ class AnalystBus:
         return None if e is None else self._visible(e, self._lane._ids())
 
     def detail(self, ref: str) -> dict:
+        """The detail of a visible event, with text only where content is monitored. A search or listing reports other people's conversations, which may be
+        protected ones whose own events are sealed, so those details are withheld whole."""
         from .workplace import monitored_detail
-        ev = self.get(ref.removeprefix("event:"))
-        if ev is None:
+        raw = self._bus.get(ref.removeprefix("event:"))
+        if raw is None or self._visible(raw, self._lane._ids()) is None:
             raise KeyError(ref)
-        return monitored_detail(self._bus.detail(ref), self._mon(ev))
+        if raw["action"] in _UNFILTERED_DETAIL:
+            return {}
+        snap = self._snap(raw)
+        return monitored_detail(self._bus.detail(ref), snap.monitoring if snap is not None else {})
 
 
 class AnalystFindings:
-    """What a detector may do with findings: write one and read them back. The store's own bus and tables stay out of reach."""
+    """What a detector may do with findings: write one. Reading them, and the store's own bus and tables, stay out of reach."""
 
     def __init__(self, findings):
         self._findings = findings
 
     def write(self, **kw):
         return self._findings.write(**kw)
-
-    def all(self):
-        return self._findings.all()
 
 
 class SealedAccessDenied(PermissionError):

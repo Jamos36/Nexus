@@ -70,8 +70,9 @@ class OrgSnapshot:
 
     @classmethod
     def from_dict(cls, d: dict) -> "OrgSnapshot":
+        # A run saved before the lane existed holds an empty list; from_scenario reads an empty list as "use the default", and so must this.
         return cls(as_of=d["as_of"], people=d["people"], roles=d["roles"], entitlements=d["entitlements"], tasking=d["tasking"], domains=d["domains"],
-                   protected_recipients=d["protected_recipients"], data_inventory=d["data_inventory"], monitoring=d.get("monitoring"),
+                   protected_recipients=d.get("protected_recipients") or seal.default_recipients(), data_inventory=d["data_inventory"], monitoring=d.get("monitoring"),
                    default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)), calendar=d.get("calendar"), travel=d.get("travel"),
                    counsel_roles=d.get("counsel_roles", DEFAULT_COUNSEL_ROLES), case_roles=d.get("case_roles", DEFAULT_CASE_ROLES))
 

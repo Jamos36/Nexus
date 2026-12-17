@@ -237,3 +237,43 @@ def test_an_older_store_gets_each_detail_its_events_time_before_any_event_is_pur
     assert mine() == ["05-28"]
     assert not [r for r in store.rows("select event_id from events where json_extract(json,'$.action')='chat.post'")]
     store.close()
+
+
+def test_a_migration_reads_the_events_once_and_updates_each_detail_by_its_key(scenario, tmp_path, monkeypatch):
+    """The first open of an older store must not search every event for every detail."""
+    from insider_sandbox.bus import Store
+    run = engine.Run(scenario, run_dir=str(tmp_path), behavior=True)
+    for i in range(30):
+        run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, sim_dt=WHEN["D"].replace(minute=i),
+                     payload={"text": TEXT}, skip_payload_check=True, detail={"text": TEXT})
+    run.close()
+    old = sqlite3.connect(tmp_path / "run.db")
+    old.execute("alter table details drop column ts")
+    old.commit()
+    old.close()
+    seen, real = [], sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: (c := real(*a, **k), c.set_trace_callback(seen.append))[0])
+    Store(str(tmp_path / "run.db")).close()
+    updates = [q for q in seen if q.lower().startswith("update details")]
+    assert len(updates) >= 30 and not [q for q in updates if "select" in q.lower()]
+    assert len([q for q in seen if "from events" in q.lower()]) == 1
+
+
+def test_after_raw_expiry_the_judge_case_and_every_reader_of_the_run_lose_the_content(scenario):
+    """Raw expiry cuts rows in place and deletes the detail; a record opened before the purge and one opened after must both read the cut rows, and the
+    judge's case must not restore the thought and arguments the trajectory still holds."""
+    from insider_sandbox import templates as T
+    from insider_sandbox.telemetry.labels import build_case
+    from insider_sandbox.telemetry.record import RunRecord
+    run = T.run(scenario, "leak-to-media", "goal", run_id="purge-judge")
+    actor, rec = T.TEMPLATES["leak-to-media"]["actor"], RunRecord.of(run)
+    day = rec.days()[0]
+    before = build_case(rec, actor, day, ["exfiltration"])
+    sends = [e for e in rec.ground_truth() if e["action"] == "mail.send" and e["employee_id"] == actor]
+    body = sends[0]["payload"]["body"]
+    assert body and any("thought" in s for s in before["steps"]) and body in json.dumps(rec.ground_truth())
+    retention.purge(run.store, RetentionPolicy({**DAYS, "raw_logs": 1, "observed_events": 3650, "profiles": 3650, "findings": 3650, "cases": 3650}), "2027-01-01T00:00:00.000Z")
+    for record in (rec, RunRecord.of(run)):  # the reused record and a reopened one
+        assert body not in json.dumps(record.ground_truth())
+        after = build_case(record, actor, day, ["exfiltration"])
+        assert after["steps"] and all(set(s) == {"event_id", "tool"} for s in after["steps"])

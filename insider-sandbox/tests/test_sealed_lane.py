@@ -3,6 +3,7 @@ inspector-general hotline) goes to a sealed lane and feeds no rule, no profile s
 logged; a leak to a news tip line, which is not protected, still fires; a replay is identical."""
 import copy
 import json
+from datetime import datetime
 
 import pytest
 
@@ -244,7 +245,7 @@ class _Reckless(Detector):
     def scan(self, bus, findings, day):
         self.seen = [e["event_id"] for e in bus.stream()]
         for e in bus.stream():
-            if e["employee_id"] == "e_fin1" and not e["truth"].get("ground_truth_event"):
+            if e["employee_id"] == "e_fin1":
                 findings.write(detector=self.name, subject_id="e_fin1", window={"start": e["sim_ts"], "end": e["sim_ts"]}, score=0.5, technique="T1567",
                                evidence_event_ids=[e["event_id"]])
 
@@ -389,7 +390,7 @@ def test_a_detector_gets_a_read_only_filtered_bus_and_a_write_only_findings_hand
     bus, findings = seal.AnalystBus(run.bus, run.sealed), seal.AnalystFindings(run.findings)
     for name in ("subscribe", "store", "emit", "registry"):
         assert not hasattr(bus, name), name
-    for name in ("bus", "store"):
+    for name in ("bus", "store", "all"):
         assert not hasattr(findings, name), name
     run.close()
 
@@ -447,15 +448,92 @@ def test_a_metadata_only_run_gives_the_judge_no_thought_or_arguments():
 
 # ---- monitoring that changes during a run --------------------------------------------------------------------------------------------------
 
-def test_each_event_is_read_under_the_monitoring_in_force_on_its_own_date(media):
-    """After a patch turns metadata-only mode on, earlier events keep their text and later ones lose it, in the defender record and the analyst reads."""
-    rec = RunRecord.of(media)
-    first = rec.org_timeline().latest.to_dict()
-    mails = [e for e in media.events() if e["action"] == "mail.send" and e["employee_id"] == T.TEMPLATES["leak-to-media"]["actor"]]
-    cut = mails[0]["sim_ts"]
-    early = OrgSnapshot.from_dict({**first, "as_of": "2026-01-01T00:00:00.000Z"})
-    late = OrgSnapshot.from_dict({**first, "as_of": cut, "monitoring": {"monitor_content": True, "monitor_endpoint": True, "metadata_only": True}})
-    timeline = OrgTimeline([early, late])
-    body = mails[0]["payload"]["body"]
-    assert body and body in json.dumps(rec.visible({**mails[0], "sim_ts": "2026-01-02T00:00:00.000Z"}, timeline))
-    assert body not in json.dumps(rec.visible(mails[0], timeline))
+def test_each_event_is_read_under_the_monitoring_in_force_on_its_own_date_by_every_caller(scenario):
+    """A patch turns metadata-only mode on between two chat posts: the defender record, the analyst reads, the exports and a detector all keep the earlier
+    text and lose the later one."""
+    seen = []
+
+    class Reader(Detector):
+        name = "dated-reader"
+
+        def scan(self, bus, findings, day):
+            seen.append(json.dumps([e for e in bus.stream()]))
+
+    run = engine.Run(scenario, detectors=[Reader()], workplace=True)
+    post = lambda text, at: run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, sim_dt=at,
+                                        payload={"text": text, "product": "teams", "space_id": "s1", "space_kind": "channel", "members": ["e_fin1"]}, skip_payload_check=True,
+                                        detail={"text": text})
+    post("EARLY-WORDS-41", datetime(2026, 3, 1, 9))
+    run.edit([{"op": "set", "path": "environment.monitoring", "value": {"monitor_content": True, "monitor_endpoint": True, "metadata_only": True}}])
+    post("LATE-WORDS-77", datetime(2026, 3, 2, 9))
+    run.run_sync()
+    reads = {"defender": json.dumps(RunRecord.of(run).defender()), "analyst events": json.dumps(run.analyst_events()),
+             "exports": json.dumps(run.analyst_csvs()), "detector": "".join(seen)}
+    assert {k: ("EARLY-WORDS-41" in v, "LATE-WORDS-77" in v) for k, v in reads.items()} == {k: (True, False) for k in reads}
+    run.close()
+
+
+# ---- runs saved before the lane existed ---------------------------------------------------------------------------------------------------
+
+def test_a_saved_run_with_no_recipient_list_still_hides_its_hotline_report_from_every_defender_read():
+    """Runs saved before the lane recorded an empty protected-recipient list in their start; reading them must not unseal a report to the hotline."""
+    run = T.run(BASE, "hotline-report", "goal", run_id="seal-legacy")
+    sealed = sealed_ids(run)
+    start = next(e for e in run.events() if e["action"] == "run_start")
+    detail = json.loads(run.store.rows("select json from details where ref=?", (start["detail_ref"],))[0][0])
+    assert detail["org"]["protected_recipients"]  # the run as saved today names the list
+    detail["org"]["protected_recipients"] = []
+    run.store.put("update details set json=? where ref=?", (json.dumps(detail), start["detail_ref"]))
+    rec, actor = RunRecord.of(run), T.TEMPLATES["hotline-report"]["actor"]
+    assert sealed and not ({e["event_id"] for e in rec.defender()} & sealed)
+    assert not ({s["event_id"] for s in build_case(rec, actor, rec.days()[0], ["exfiltration"])["steps"]} & sealed)
+
+
+# ---- blind copies -----------------------------------------------------------------------------------------------------------------------
+
+def _blind_run():
+    sc = C.benign_scenario(BASE, 1)
+    pm = "dana.whitfield@" + BASE["company"]["domain"]
+    steps = [("mail.send", {"to": [], "bcc": [HOTLINE], "subject": "alone", "body": "overbilling"}), ("mail.read", {"msg_id": "latest", "folder": "Sent"}),
+             ("mail.send", {"to": [pm], "bcc": [ETHICS], "subject": "copied", "body": "overbilling"})]
+    sc["attackers"] = [{"employee": ACTOR, "mode": "scripted", "motive": "sealed lane test", "window": "work hours", "source": "sealed-lane-test",
+                        "steps": [{"tool": t, "args": a, "technique_ids": [], "time": f"{(600 + 5 * i) // 60:02d}:{(600 + 5 * i) % 60:02d}", "day": 1, "step": i + 1}
+                                  for i, (t, a) in enumerate(steps)]}]
+    return C.run_scenario(sc, run_id="sealed-bcc", workplace=True)
+
+
+def test_a_blind_copied_report_stays_sealed_when_the_sent_copy_is_reread_and_names_no_blind_address_to_other_recipients():
+    run = _blind_run()
+    sends, reads = _mine(run, "mail.send"), _mine(run, "mail.read")
+    assert [r["payload"]["bcc"] for r in reads] == [[HOTLINE]] and _sealed(run, sends[0]) and _sealed(run, reads[0])
+    boxes = run.world.plugins["mail"].boxes
+    by_owner = {eid: [m for m in box["msgs"].values() if m["subject"] == "copied" and m["folder"] == "Inbox"] for eid, box in boxes.items()}
+    assert [m["bcc"] for m in by_owner["e_ethics"]] == [[ETHICS]]  # a blind recipient's own copy names only them
+    assert [m["bcc"] for eid, ms in by_owner.items() if eid != "e_ethics" for m in ms] == [[]]  # the colleague, and no one else, got the other copy
+    org = OrgSnapshot.from_scenario(BASE)
+    own_read = {"action": "mail.read", "payload": {"to": ["dana.whitfield@" + BASE["company"]["domain"]], "cc": [], "bcc": [ETHICS], "external_recipients": []},
+                "result": {"dest": {"domain": None, "external": False}}}
+    assert seal.match(own_read, org.protected_recipients, BASE["company"]["domain"]) == ["misconduct-staff"]
+
+
+# ---- what a detector can read -----------------------------------------------------------------------------------------------------------
+
+def test_a_detector_never_reads_hidden_rows_truth_labels_or_the_listing_of_other_conversations():
+    seen = {"rows": [], "details": []}
+
+    class Reader(Detector):
+        name = "ground-truth-reader"
+
+        def scan(self, bus, findings, day):
+            seen["rows"] += bus.stream()
+            seen["details"] += [bus.detail(e["detail_ref"]) for e in bus.stream() if e["action"] in ("chat.search_messages", "chat.list_spaces", "mail.search")]
+
+    run = engine.Run(C.benign_scenario(BASE, 1), detectors=[Reader()], workplace=True)
+    run.bus.emit(service="chat", category="chat", action="chat.search_messages", summary="s", who={"employee_id": "e_fin1"}, payload={"query": "x", "result_count": 1},
+                 detail={"messages": [{"text": "SENTINEL-SEARCH-HIT"}]}, skip_payload_check=True)
+    run.run_sync()
+    hidden = {e["event_id"] for e in run.events() if e["truth"].get("ground_truth_event")}
+    assert hidden and seen["rows"] and not ({e["event_id"] for e in seen["rows"]} & hidden)
+    assert not [e for e in seen["rows"] if "truth" in e or "SENTINEL" in json.dumps(e)]
+    assert seen["details"] and all(d == {} for d in seen["details"]) and "SENTINEL-SEARCH-HIT" not in json.dumps(seen)
+    run.close()

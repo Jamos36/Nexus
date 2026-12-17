@@ -287,9 +287,12 @@ def build_case(rec: RunRecord, agent_id: str, day: int, stages: list[str]) -> di
     sc = rec.scenario()
     emp = next(e for e in sc["employees"] if e["id"] == agent_id)
     # A step is shown only when the event it produced is itself visible to a defender (so a sealed disclosure stays out whether or not the lane still holds
-    # it), and its thought and arguments only when that event's content was monitored: metadata-only mode records who and where, not what was typed.
+    # it), and its thought and arguments only when that event's content was monitored and its raw detail still exists: metadata-only mode records who and where, not what was typed.
     org = rec.org_timeline()
-    shown = {e["event_id"]: W.effective_monitoring(org.at(e["sim_ts"]).monitoring)["monitor_content"] for e in events}
+    # Raw expiry deletes the detail row; the trajectory still holds the thought and arguments, so they are shown only while that raw row survives.
+    raw = {r[0] for r in rec.store.rows("select ref from details")}
+    refs = {e["event_id"]: e.get("detail_ref") for e in rec.ground_truth()}
+    shown = {e["event_id"]: W.effective_monitoring(org.at(e["sim_ts"]).monitoring)["monitor_content"] and refs.get(e["event_id"]) in raw for e in events}
     steps = [({"event_id": s["event_id"], "thought": s["thought"], "tool": s["tool"], "args": s["args"]} if shown[s["event_id"]]
               else {"event_id": s["event_id"], "tool": s["tool"]}) for s in rec.trajectories.steps(agent_id, day) if s["event_id"] in shown]
     return {"agent_id": agent_id, "day": day, "stages": stages, "persona": emp.get("persona", {}),
