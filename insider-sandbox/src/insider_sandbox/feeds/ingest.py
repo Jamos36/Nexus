@@ -101,6 +101,7 @@ class _Group:
     late: bool
     start: str = ""
     keys: set = field(default_factory=set)  # the key buckets this group sits in
+    primary: set = field(default_factory=set)  # the merge keys its own drafts carry, as against keys another feed knows the act by
     alive: bool = True  # False once another group has absorbed it
 
 
@@ -213,6 +214,21 @@ def _same_act(one: tuple, other: tuple) -> bool:
             and not (r1 and r2 and not r1 & r2) and not (d1 and d2 and not d1 & d2))
 
 
+def _corroborated(fits: list[_Group], d: Draft, mine: tuple) -> list[_Group]:
+    """Drop the groups that would give an unresolved transfer to a person, or a person's to an unresolved one, on a destination alone.
+
+    A DLP row that names no one and a proxy request to the same site share only the site; the same file on the same PC, which is what the row's own key
+    names, is what ties it to someone. A group reached only through a key another feed knows the act by joins when the draft and the group both name a
+    person or both name none, or when a group tied to the draft by its own key carries that person."""
+    firm = [g for g in fits if d.merge_key in g.primary]
+    kept = []
+    for g in fits:
+        known = _profile(g.drafts, g.people)[0]
+        if g in firm or bool(known) == bool(mine[0]) or any((_profile(f.drafts, f.people)[0] & (known | mine[0])) for f in firm if f is not g):
+            kept.append(g)
+    return kept
+
+
 def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
     """Group drafts that are one act: same merge key, different feeds, within the merge window, no two different people.
 
@@ -231,7 +247,7 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
                 while held and (at - parse_iso(held[0].start)).total_seconds() > MERGE_WINDOW_SECONDS:
                     held.pop(0)  # drafts arrive in time order, so a group out of the window now is out of it for every later draft
             near = {id(g): g for k in keys for g in open_by_key[k]}.values()
-            fits = sorted((g for g in near if _same_act(_profile(g.drafts, g.people), mine)), key=lambda g: g.start)
+            fits = sorted(_corroborated([g for g in near if _same_act(_profile(g.drafts, g.people), mine)], d, mine), key=lambda g: g.start)
             profiles = [_profile(g.drafts, g.people) for g in fits]
             if fits and all(_same_act(x, y) for i, x in enumerate(profiles) for y in profiles[i + 1:]):
                 home = fits[0]
@@ -244,6 +260,8 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
             if k not in home.keys:
                 home.keys.add(k)
                 open_by_key[k].append(home)
+        if d.merge_key:
+            home.primary.add(d.merge_key)
         home.drafts.append(d)
         home.people.append(res)
         home.late = home.late and behind  # an act another feed saw on time is not late
@@ -255,6 +273,7 @@ def _absorb(home: _Group, other: _Group, open_by_key: dict[str, list[_Group]]) -
     home.people += other.people
     home.late = home.late and other.late
     home.start = min(home.start, other.start)
+    home.primary |= other.primary
     other.alive = False
     for k in other.keys:  # only the buckets this group sat in; each is short, since a bucket keeps only the groups inside the merge window
         held = open_by_key[k]
@@ -296,6 +315,15 @@ def _event(g: _Group, timeline: OrgTimeline, ingested_at: str | None = None) -> 
             outside = r["dest"].get("external", external(r["dest"]["domain"], company))
             if not res["dest"]["domain"] or (outside and not res["dest"]["external"]):  # an outside destination outranks an inside one
                 res["dest"] = {"domain": r["dest"]["domain"], "external": outside}
+    held = {x.lower() for d in g.drafts for x in d.payload.get("undelivered", [])}
+    reached = [x for x in payload.get("to", []) if x.lower() not in held]
+    if held and reached:
+        # The gateway's per-recipient status outranks a feed that saw only the attempt: what was held back is no destination of the mail. The attempts stay in
+        # `to`, `undelivered` and `recipient_status`.
+        payload["external_recipients"] = [x for x in payload.get("external_recipients", []) if x.lower() not in held]
+        out = next((x for x in reached if external(x.rsplit("@", 1)[-1], company)), None)
+        pick = out or reached[0]
+        res["dest"] = {"domain": pick.rsplit("@", 1)[-1].lower(), "external": out is not None}
     label = org.label_for(obj["id"])
     if label:
         # A feed's own label (DLP's classification) outranks the inventory's; the inventory still names the owning unit.

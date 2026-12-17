@@ -15,9 +15,8 @@ from pathlib import Path
 from typing import Iterator
 
 from .windows import _hk
-from ..core import Draft, MapContext, RawRecord, csv_rows, epoch_ms, json_object
+from ..core import SEARCH_WORDS, Draft, MapContext, RawRecord, csv_rows, epoch_ms, json_object, without_search_words
 
-_SEARCH = re.compile(r"[?&](?:q|query|search|p)=([^&\s]+)", re.I)
 _DOWNLOAD = re.compile(r"\.(?:zip|7z|rar|exe|msi|pdf|docx?|xlsx?|pptx?|csv|iso)(?:\?|$)", re.I)
 
 
@@ -51,7 +50,7 @@ class ProxyFeed:
         host = _host(r["url"])
         user = None if r["user"] in ("-", "") else r["user"]
         denied = "DENIED" in code or status in ("403", "407")
-        method, search = r["method"].upper(), _SEARCH.search(r["url"])
+        method, search = r["method"].upper(), SEARCH_WORDS.search(r["url"])
         # The proxy sees a method and a URL, not what was sent: a POST is a form submission, a PUT or PATCH an upload, and a GET a page, a search or a download.
         action = ("web.upload_file" if method in ("PUT", "PATCH") else "web.submit_form" if method == "POST" else "web.search" if search
                   else "web.download" if _DOWNLOAD.search(r["url"]) else "web.open_page")
@@ -61,8 +60,7 @@ class ProxyFeed:
         result = {"gate": "block" if denied else "allow", "dest": {"domain": host, "external": ctx.is_out(host, ts)}}
         if not ok:
             result.update(outcome="error", error=f"http_{status}" if status.isdigit() and status != "000" else code)
-        # The search words are the content a monitoring switch hides, so the URL that carries them is kept only without its query string.
-        url = r["url"].split("?", 1)[0] if action == "web.search" else r["url"]
+        url = without_search_words(r["url"])
         return [Draft(ts=ts, action=action, category="web", service="web", ip=r["client"],
                       account=user.rsplit("\\", 1)[-1].lower() if user else None, hints={"account": user, "ip": r["client"]},
                       summary=f"{r['method']} {url[:80]}", data_component="Network Traffic: Network Connection Creation",

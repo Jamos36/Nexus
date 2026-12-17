@@ -434,10 +434,20 @@ def _upload_rows(tmp_path, who_proxy, dlp_user):
     return [("proxy.access", proxy), ("uam.json", uam), ("dlp.events", dlp)]
 
 
-def test_a_dlp_row_that_names_no_one_does_not_join_two_peoples_uploads(org, tmp_path):
+def test_a_dlp_row_that_names_no_one_joins_only_the_upload_it_shares_a_file_and_pc_with(org, tmp_path):
     res = run(_upload_rows(tmp_path, "10.10.5.21", "ACME\\ghost"), org)  # the proxy request came from Dana's PC; the file upload was Sam's
-    assert sorted(len(e["source"].get("sources", [1])) for e in res.all_events()) == [1, 1, 1]
-    assert len(res.unresolved) == 1 and res.unresolved[0]["source"]["feed"] == "dlp.events"
+    by_person = {e["employee_id"]: [s["feed"] for s in e["source"].get("sources", [{"feed": e["source"]["feed"]}])] for e in res.all_events()}
+    assert by_person == {"e_fin1": ["proxy.access"], "e_eng1": ["uam.json", "dlp.events"]} and not res.unresolved
+
+
+@pytest.mark.parametrize("dlp_time", ["2026-03-02T15:00:21Z", "2026-03-02T14:59:50Z"])  # after the proxy request, and before it
+def test_a_dlp_row_that_names_no_one_is_not_given_to_a_person_on_the_destination_alone(org, tmp_path, dlp_time):
+    proxy, _, dlp = _upload_rows(tmp_path, "10.10.5.21", "ACME\\ghost")
+    row = json.loads(dlp[1].read_text())
+    dlp[1].write_text(json.dumps({**row, "time": dlp_time, "file_path": "other.xlsx"}) + "\n")
+    res = run([proxy, dlp], org)
+    assert [e["source"]["feed"] for e in res.unresolved] == ["dlp.events"] and [e["employee_id"] for e in res.events] == ["e_fin1"]
+    assert "sources" not in res.events[0]["source"]
 
 
 def test_the_same_dlp_row_does_join_the_proxy_request_and_the_upload_when_both_are_one_persons(org, tmp_path):
@@ -550,3 +560,28 @@ def test_two_different_records_under_one_reference_are_refused_rather_than_given
     feed, f = _tiny(tmp_path, _Tiny([RawRecord("x:1", {"n": 1}), RawRecord("x:1", {"n": 2})]))
     with pytest.raises(FeedError, match="x:1"):
         ingest({"tiny.feed": feed}, [("tiny.feed", f)], IdentityResolver.from_org(org), org)
+
+
+def test_a_held_recipient_the_monitor_saw_in_the_attempt_is_not_a_destination_of_the_merged_mail(org, tmp_path):
+    uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:20:03Z", "tmType": "Email", "tmFrom": "dana.reyes@acme.example",
+                                       "tmTo": "x@rival.example; y@acme.example", "tmSubject": "plans"}])
+    trace = _trace(tmp_path, "t.csv", [("x@rival.example", "Quarantined"), ("y@acme.example", "Delivered")])
+    (e,) = run([("uam.json", uam), ("mail.trace", trace)], org).events
+    assert [s["feed"] for s in e["source"]["sources"]] == ["uam.json", "mail.trace"]
+    assert e["payload"]["external_recipients"] == [] and e["result"]["dest"] == {"domain": "acme.example", "external": False}
+    assert e["payload"]["to"] == ["x@rival.example", "y@acme.example"] and e["payload"]["undelivered"] == ["x@rival.example"]
+
+
+def test_search_words_are_in_no_recorded_url_whatever_feed_recorded_it(org, tmp_path):
+    url = "https://search.example/search?q=merger+leak+plan"
+    proxy = tmp_path / "p.log"
+    proxy.write_text(squid("2026-03-02T14:00:00Z", url, method="POST") + "\n")
+    uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:05:00Z", "tmType": "Web", "tmUrl": url, "tmTitle": "t"}])
+    cert = tmp_path / "cert"
+    cert.mkdir()
+    (cert / "http.csv").write_text("id,date,user,pc,url,content" + chr(10) + f"{{x1}},03/02/2026 14:10:00,DTAA/dreyes,PC-FIN-01,{url},words" + chr(10))
+    res = ingest(all_feeds(), [("proxy.access", proxy), ("uam.json", uam)], IdentityResolver.from_org(org), org)
+    seen = [workplace.monitored_view(e, {"monitor_content": False}, org) for e in res.events]
+    assert len(seen) == 2 and not [e for e in seen if "merger" in json.dumps(e)]
+    (c,) = drafts("cert.r42", cert, tz="UTC")
+    assert "merger" not in json.dumps(c.payload) and "merger" not in c.summary

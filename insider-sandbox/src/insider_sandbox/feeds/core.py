@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Protocol
@@ -131,6 +132,15 @@ def measure_coverage(drafts: list[Draft]) -> dict[str, str]:
         have = sum(1 for v in values if v[f] is not None)
         out[f] = "none" if have == 0 else "full" if have == len(drafts) else "partial"
     return out
+
+
+SEARCH_WORDS = re.compile(r"[?&](?:q|query|search|p)=([^&\s]+)", re.I)
+
+
+def without_search_words(url: str) -> str:
+    """A URL that carries search words, cut before its query string. The words are content a monitoring switch hides, and a URL is metadata, so every adapter
+    keeps recorded URLs this way and puts the words, where the action has a place for them, in a content field."""
+    return url.split("?", 1)[0] if SEARCH_WORDS.search(url) else url
 
 
 def json_object(line: str, ref: str) -> dict:
