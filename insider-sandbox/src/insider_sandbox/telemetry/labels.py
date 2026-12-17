@@ -22,7 +22,8 @@ SENS_RANK = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 FILE_TOOLS = ("files.read", "files.copy", "usb.copy", "web.upload", "web.upload_file", "cloud.share", "chat.share_file", "print.print_document", "print.release_job")
 # Tools whose outside destination takes the labeled thing they carry out of the facility.
 OUTSIDE_EXIT_TOOLS = ("web.upload", "usb.copy", "web.upload_file", "cloud.share", "mail.send", "chat.share_file", "chat.post")
-# Free text can carry what a person knows: sent to one of these destination kinds it is leakage when the sender handled protected data earlier that day.
+# Free text can carry what a person knows: sent to a competitor, the media, personal webmail or a sink it is leakage when the sender handled protected data earlier that day;
+# sent to an unlisted or partner destination it must also name a handled file or repeat part of its content.
 TEXT_EXIT_TOOLS = ("web.submit_form", "mail.send", "chat.post", "chat.reply_in_thread")
 TEXT_EXIT_KINDS = ("competitor", "media", "personal-webmail", "sink", "other")
 HOSTILE_TEXT_KINDS = {"competitor", "media", "personal-webmail", "sink"}
@@ -93,7 +94,7 @@ def label_events(rec: RunRecord) -> list[dict]:
     we = parse_hhmm(sc["run"].get("workday_end", "17:00"))
     ws_s, we_s = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
     kinds, company = outside.kinds_for(sc), sc["company"]["domain"]
-    content = {file_stem(s["path"]): make_content(s, sc["run"]["seed"]) for s in sc["environment"]["shares"]}  # what each protected file said when it was read
+    content = {file_stem(s["path"]): make_content(s, sc["run"]["seed"]) for s in sc["environment"]["shares"]}  # the text each starting share was generated with; a file rewritten with files.write, or a download or mail attachment that is not a starting share, has no text here and can only match by name
     stream = rec.ground_truth()
     printed = {e["payload"].get("job_id") for e in stream if e["action"] == "print.release_job" and e["result"]["outcome"] == "ok" and e["result"]["gate"] == "allow"}
     handled: dict[tuple, dict] = {}  # (employee, day) -> stem -> restricted-grade, for the protected files they handled that day
