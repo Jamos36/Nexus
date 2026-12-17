@@ -203,7 +203,6 @@ function paintScrub(D) {
   const label = h("span", { class: "mono", id: "scrub-label" }, scrubLabel(D));
   V.scrub.replaceChildren(h("div", { class: "scrub" }, h("span", { class: "lab" }, "Scrub"), slider, label,
     h("label", { class: "check" }, h("input", { type: "checkbox", id: "follow", checked: R.follow, onchange: (ev) => { R.follow = ev.target.checked; if (R.follow) R.cursor = 1; paint(false); } }), h("span", null, "Follow the end"))));
-  void end;
 }
 
 function scrubLabel(D) {
