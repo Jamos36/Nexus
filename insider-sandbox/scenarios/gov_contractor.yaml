@@ -276,6 +276,8 @@ roles:
     - eng
     - con
     - fin
+    - hr
+    - it
     tags: []
     max_sensitivity: confidential
   collaborates_with:
@@ -382,6 +384,7 @@ roles:
     units:
     - it
     - sec
+    - hr
     tags: []
     max_sensitivity: confidential
   collaborates_with:
@@ -411,6 +414,7 @@ roles:
     units:
     - it
     - sec
+    - hr
     tags: []
     max_sensitivity: confidential
   collaborates_with:
@@ -431,6 +435,8 @@ roles:
     - fin
     - con
     - hr
+    - it
+    - prog
     tags: []
     max_sensitivity: confidential
   collaborates_with:
@@ -448,6 +454,9 @@ roles:
     units:
     - fin
     - con
+    - hr
+    - it
+    - prog
     tags: []
     max_sensitivity: confidential
   collaborates_with:
