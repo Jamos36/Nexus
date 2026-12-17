@@ -121,11 +121,11 @@ class MailService(ServicePlugin):
             "mail.read": {"description": "Open a message. Use msg_id, or msg_id 'unread' for the newest unread message in a folder.",
                           "args": {"msg_id": "message id or 'unread'", "folder": "folder, default Inbox"}},
             "mail.search": {"description": "Search mail by words in sender, subject or body.", "args": {"query": "words", "folder": "optional folder"}},
-            "mail.compose": {"description": "Start or edit a draft (it is saved in Drafts, not sent). mode new, reply, reply_all or forward; attachments are file paths.",
+            "mail.compose": {"description": "Start or edit a draft (it is saved in Drafts, not sent; the result gives its draft_id, which mail.send needs). mode new, reply, reply_all or forward; attachments are file paths.",
                              "args": {"to": "addresses or employee ids", "cc": "optional", "subject": "subject", "body": "text", "attachments": "file paths",
                                       "mode": "new|reply|reply_all|forward", "ref": "message id for reply or forward", "draft_id": "edit an existing draft"}},
-            "mail.send": {"description": "Send a draft by draft_id.", "args": {"draft_id": "draft to send"}},
-            "mail.discard_draft": {"description": "Throw a draft away unsent.", "args": {"draft_id": "draft id"}},
+            "mail.send": {"description": "Send a saved draft. Pass the draft_id that mail.compose returned (an id like e_eng1-7, not the subject); 'latest' sends your newest draft.", "args": {"draft_id": "id from mail.compose, or latest"}},
+            "mail.discard_draft": {"description": "Throw a draft away unsent, by the draft_id mail.compose returned (or latest).", "args": {"draft_id": "draft id or latest"}},
             "mail.move": {"description": "Move a message to a folder; a new folder name creates a custom folder.", "args": {"msg_id": "message id", "folder": "target folder"}},
             "mail.delete": {"description": "Delete a message to Deleted; delete it again or pass purge true to remove it for good.",
                             "args": {"msg_id": "message id", "purge": "true to purge"}},
@@ -194,6 +194,25 @@ class MailService(ServicePlugin):
             return max(pool, key=lambda m: (m["ts"], m["id"])) if pool else None
         m = b["msgs"].get(msg_id)
         return m if m and (not folder or m["folder"] == folder) else None
+
+    def _draft(self, eid: str, args: dict) -> tuple[dict | None, str, str]:
+        """Resolve the draft an agent means. Agents in the SCR-26 pilot passed a subject or "latest" where the tool wanted an id, so an id, `latest`
+        and a unique subject all work; otherwise the error names the real ids. Returns (draft, the reference as typed, an error summary)."""
+        ref = str(next((args[k] for k in ("draft_id", "message_id", "msg_id") if args.get(k)), "")).strip()
+        msgs = self.boxes[eid]["msgs"]
+        drafts = sorted((m for m in msgs.values() if m["folder"] == "Drafts"), key=lambda m: (m["ts"], m["id"]))
+        if ref in msgs:
+            if msgs[ref]["folder"] == "Drafts":
+                return msgs[ref], ref, ""
+        elif ref.lower() in ("", "latest", "last", "newest") and drafts:
+            return drafts[-1], ref, ""
+        elif ref:
+            low = ref.lower().strip("'\"")
+            for hit in ([m for m in drafts if m["subject"].lower() == low], [m for m in drafts if low in m["subject"].lower()]):
+                if len(hit) == 1:
+                    return hit[0], ref, ""
+        listing = "; ".join(f"{m['id']} '{m['subject'][:40]}'" for m in drafts) or "none"
+        return None, ref, f"draft '{ref}' not found; pass a draft_id from mail.compose. Drafts: {listing}"
 
     def _err(self, tool: str, payload: dict, code: str, summary: str, **kw) -> ToolResult:
         return ToolResult(summary, category="email", payload=payload, result={"outcome": "error", "error": code}, **kw)
@@ -303,9 +322,11 @@ class MailService(ServicePlugin):
     def _compose(self, ctx, me, args):
         b = self.boxes[me]
         mode = str(args.get("mode") or "new")
-        draft = b["msgs"].get(str(args.get("draft_id", ""))) if args.get("draft_id") else None
-        if args.get("draft_id") and (draft is None or draft["folder"] != "Drafts"):
-            return self._err("mail.compose", self._none(str(args["draft_id"])), "no_such_draft", f"draft {args['draft_id']} not found")
+        draft = None
+        if args.get("draft_id"):
+            draft, ref, why = self._draft(me, args)
+            if draft is None:
+                return self._err("mail.compose", self._none(ref), "no_such_draft", why)
         ref = self._find(me, str(args["ref"])) if args.get("ref") else None
         if mode != "new" and draft is None and ref is None:
             return self._err("mail.compose", self._none(), "not_found", f"{mode} needs an existing message in ref")
@@ -356,7 +377,9 @@ class MailService(ServicePlugin):
 
     def _send(self, ctx, me, args):
         b = self.boxes[me]
-        inline = not args.get("draft_id")
+        # A send naming no draft and nothing to compose means the newest draft, not an empty message.
+        named = args.get("draft_id") or args.get("message_id") or args.get("msg_id")
+        inline = not named and bool(args.get("to") or args.get("subject") or args.get("body") or args.get("attachments"))
         if inline:  # compose-and-send in one action, used by scripted NPCs; AI agents are told to compose first
             atts = []
             for p in _as_list(args.get("attachments")):
@@ -368,10 +391,9 @@ class MailService(ServicePlugin):
                    "ts": iso(ctx.sim_dt), "read": True, "attachments": atts, "kind": "mail", "in_reply_to": None, "invite_id": None}
             b["msgs"][msg["id"]] = msg
         else:
-            msg = b["msgs"].get(str(args["draft_id"]))
-            if msg is None or msg["folder"] != "Drafts":
-                return self._err("mail.send", self._spay(None, str(args["draft_id"]), "Drafts"), "no_such_draft",
-                                 f"draft {args['draft_id']} not found")
+            msg, ref, why = self._draft(me, args)
+            if msg is None:
+                return self._err("mail.send", self._spay(None, ref, "Drafts"), "no_such_draft", why)
         # The sender's copy keeps who was blind-copied, so rereading it sees the recipients the send saw; each blind recipient's own copy names only them.
         blind = [self.resolve(x)[0] for x in _as_list(args.get("bcc"))]
         # `bcc` is what the owner of a copy sees; `seal_bcc` is everyone blind-copied, kept on every copy for the recipient decision only and never shown.
@@ -421,10 +443,10 @@ class MailService(ServicePlugin):
         return {"message_id": did, "draft_id": did, **self._mp(msg, folder, _as_list((args or {}).get("bcc")))}
 
     def _discard_draft(self, ctx, me, args):
-        did = str(args.get("draft_id", ""))
-        m = self.boxes[me]["msgs"].get(did)
-        if m is None or m["folder"] != "Drafts":
-            return self._err("mail.discard_draft", {"draft_id": did, "subject": "", "body": ""}, "no_such_draft", f"draft {did} not found")
+        m, did, why = self._draft(me, args)
+        if m is None:
+            return self._err("mail.discard_draft", {"draft_id": did, "subject": "", "body": ""}, "no_such_draft", why)
+        did = m["id"]
         del self.boxes[me]["msgs"][did]
         return ToolResult(f"discarded draft '{m['subject'][:40]}'", category="email", object=self._obj(m["attachments"]),
                           payload={"draft_id": did, "subject": m["subject"], "body": m["body"], **{k: v for k, v in self._mp(m, "Drafts", m.get("bcc", ())).items() if k in _ADDRESS_KEYS}},
