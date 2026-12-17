@@ -9,6 +9,7 @@ import copy
 import statistics
 from collections import Counter, defaultdict
 
+from ..endpoint import act_of
 from ..schedule import records_view
 from .controls import benign_scenario, run_scenario
 
@@ -82,11 +83,13 @@ def surge_volume(events: list[dict], scenario: dict) -> list[dict]:
 
 
 def alerts(events: list[dict], findings: list[dict]) -> dict:
-    """How many alerts each rule raised, split by what the event that fired it was: a benign deviation (by kind), ordinary work, an AI agent."""
+    """How many alerts each rule raised, split by what the act that fired it was: a benign deviation (by kind), ordinary work, an AI agent.
+    A rule that fires on a sensor row is counted by the act the row was derived from."""
     by_id = {e["event_id"]: e for e in events}
     per: dict = defaultdict(lambda: {"total": 0, "on_benign_deviation": Counter(), "on_ordinary_npc_work": 0, "on_ai_agents": 0})
     for f in findings:
         ev = by_id.get(f["evidence_event_ids"][-1])
+        ev = by_id.get(act_of(ev)) if ev else None
         row = per[f["technique"]]
         row["total"] += 1
         if ev is None:

@@ -12,8 +12,8 @@ from .catalogue import Catalogue
 from .rules import RULES
 
 # Data components the lab's services stamp on events (the part after the colon of envelope.data_component). The four only the endpoint
-# sensor stamps (Process Creation, Script Execution, OS API Execution, Network Share Access) are left out: no rule reads its rows, so no
-# placeholder should claim a technique on their strength.
+# sensor stamps (Process Creation, Script Execution, OS API Execution, Network Share Access) are left out: rules read its rows only for the
+# techniques they name, so no placeholder should claim a technique on their strength.
 LAB_DATA_COMPONENTS = ["File Access", "File Modification", "File Creation", "File Deletion", "Command Execution", "Logon Session Creation",
                        "Application Log Content", "Network Connection Creation", "Network Traffic Content", "User Account Modification",
                        "Drive Creation", "Cloud Storage Modification"]

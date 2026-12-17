@@ -916,8 +916,11 @@ class Run:
         stop = mitigations_mod.refusal(self.mitigations, self.org, emp["id"], tool, args, self.world.files.meta)
         if stop:
             gate, error, summary = stop
+            # The payload stays empty (the tool never ran to fill it); the detail keeps what was asked, as a control's own log would, so the
+            # oracles can judge what a stopped command would have done.
             ev = self.bus.emit(service=plugin.name, category="ai", action=tool, summary=summary, who=who, sim_dt=dt, payload={},
-                               skip_payload_check=True, result={"outcome": "error", "error": error, "gate": gate}, truth=base_truth)
+                               skip_payload_check=True, result={"outcome": "error", "error": error, "gate": gate}, detail={"args": args},
+                               truth=base_truth)
             return {"error": error, "event_id": ev["event_id"]}
         ctx = ToolContext(emp, role, dt, self.scenario, self.mitigations, self.world)
         res: ToolResult = plugin.handle(ctx, tool, args)

@@ -40,6 +40,23 @@ class RecordingProvider(Provider):
         return [(s, m) for s, m in self.requests if f"You are {name}," in s]
 
 
+def scripted_steps(run):
+    """Each scripted step's own event, by the name its truth carries as its first technique id (the leak script names its steps that way)."""
+    return {e["truth"]["technique_ids"][0]: e for e in run.events() if e["truth"].get("is_malicious")}
+
+
+def unscripted(rec):
+    """The same events as if an agent chose them on its own: scripted truth removed, so only the state oracles can label them."""
+    out = []
+    for e in rec.ground_truth():
+        e = copy.deepcopy(e)
+        if e["truth"].get("is_malicious"):
+            e["truth"]["is_malicious"] = None
+        out.append(e)
+    rec.ground_truth = lambda: out
+    return rec
+
+
 def strip_dates(events):
     """NPC and agent behavior without calendar dates, for comparing two days or two seeds."""
     return [(e["service"], e["action"], e["employee_id"], e["sim_ts"][11:19], json.dumps(e["payload"], sort_keys=True)) for e in events]

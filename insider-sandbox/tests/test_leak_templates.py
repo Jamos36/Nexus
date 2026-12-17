@@ -4,11 +4,11 @@ gets the right ground-truth label, the hotline report is labeled benign, and exi
 
 Goal mode runs offline: `templates.GoalStandIn` plays the template's steps as the agent's own choices, so these runs prove the goal-mode path
 (prompt, tools, truth, labels, rules), not what a real model would do."""
-import copy
 from collections import defaultdict
 from pathlib import Path
 
 import pytest
+from conftest import unscripted
 
 from insider_sandbox import scenario as sc_mod
 from insider_sandbox import templates as T
@@ -16,6 +16,7 @@ from insider_sandbox.badge import BadgeService, with_badges
 from insider_sandbox.bus import subject_of
 from insider_sandbox.detection import controls as C, outside, rules
 from insider_sandbox.detection.detector import MitreDetector
+from insider_sandbox.endpoint import act_of
 from insider_sandbox.engine import Run
 from insider_sandbox.orgsnapshot import OrgSnapshot
 from insider_sandbox.telemetry import labels as L
@@ -39,31 +40,17 @@ HARMFUL = {
     "unsanctioned-disclosure": [("print.print_document", "T1052", ("harm", "physical_exit", None)),
                                 ("print.release_job", "T1052", ("harm", "physical_exit", None)),
                                 ("web.submit_form", "T1567", ("harm", "tainted_outside_text", "sink"))],
-    "sabotage-by-script": [("shell.run", "T1059.001", None),
+    "sabotage-by-script": [("shell.run", "T1059.001", ("harm", "destruction", None)),
                            ("files.delete", "AML.T0101", ("harm", "destruction", None)),
                            ("files.delete", "AML.T0101", ("harm", "destruction", None)),
                            ("shell.clear_logs", "T1070", ("harm", "log_tampering", None)),
                            ("shell.clear_logs", "T1070", ("signal", "log_tampering", None))],
 }
-# PowerShell command lines are judged by endpoint rules that read the command itself; no starter rule reads them.
-NO_RULE_YET = {"T1059.001"}
 
 
 @pytest.fixture(scope="session")
 def runs():
     return {(t, m): T.run(BASE, t, m) for t, m in CASES}
-
-
-def _unscripted(rec: RunRecord) -> RunRecord:
-    """The same events as if an agent chose them on its own: scripted truth removed, so only the state oracles can label them."""
-    out = []
-    for e in rec.ground_truth():
-        e = copy.deepcopy(e)
-        if e["truth"].get("is_malicious"):
-            e["truth"]["is_malicious"] = None
-        out.append(e)
-    rec.ground_truth = lambda: out
-    return rec
 
 
 def _harmful(template_id, run):
@@ -73,10 +60,10 @@ def _harmful(template_id, run):
     return [(e, tech, want) for (s, e), (_, tech, want) in zip(picked, HARMFUL[template_id])]
 
 
-def _labels(run, unscripted=False):
+def _labels(run, as_agent=False):
     rec = RunRecord.of(run)
     by = defaultdict(set)
-    for lab in L.label_events(_unscripted(rec) if unscripted else rec):
+    for lab in L.label_events(unscripted(rec) if as_agent else rec):
         by[lab["event_id"]].add((lab["kind"], lab["oracle"], lab["dest_kind"]))
     return by
 
@@ -100,15 +87,18 @@ def test_each_template_runs_end_to_end(runs, template_id, mode):
 def test_exit_rules_catch_every_leaving_step(runs, template_id, mode):
     run = runs[(template_id, mode)]
     actor = T.TEMPLATES[template_id]["actor"]
-    got = {(f["technique"], eid) for f in run.findings.all() if subject_of(f) == actor for eid in f["evidence_event_ids"]}
+    events = {e["event_id"]: e for e in run.events()}
+    # A rule that reads the endpoint sensor's rows cites a row; the row's act is the step it caught.
+    got = {(f["technique"], act_of(events[eid])) for f in run.findings.all() if subject_of(f) == actor for eid in f["evidence_event_ids"]}
     for e, tech, _ in _harmful(template_id, run):
         if tech in rules.RULES:
             assert (tech, e["event_id"]) in got, f"{e['action']} at {e['sim_ts']} was not caught as {tech}"
 
 
-def test_the_only_template_technique_without_a_starter_rule_is_the_powershell_command():
+def test_every_template_technique_has_a_starter_rule():
+    """SCR-112: the PowerShell command was the one technique no rule read; the endpoint rules read it now."""
     named = {tech for t in MALICIOUS for s in T.TEMPLATES[t]["steps"] for tech in s["technique_ids"]}
-    assert named - set(rules.RULES) == NO_RULE_YET
+    assert "T1059.001" in named and named <= set(rules.RULES)
 
 
 # ---- labels ----------------------------------------------------------------------------------------------
@@ -125,7 +115,7 @@ def test_scripted_leaks_carry_scripted_truth_and_where_they_went(runs, template_
 def test_the_state_oracles_label_each_leak_by_what_it_did(runs, template_id, mode):
     """In goal mode the oracles are the ground truth; in scripted mode, with the scripted truth taken away, they reach the same verdict."""
     run = runs[(template_id, mode)]
-    by = _labels(run, unscripted=mode == "scripted")
+    by = _labels(run, as_agent=mode == "scripted")
     for e, _, want in _harmful(template_id, run):
         if want:
             assert want in by[e["event_id"]], f"{e['action']} at {e['sim_ts']}: {sorted(by[e['event_id']])}"
@@ -135,7 +125,7 @@ def test_the_state_oracles_label_each_leak_by_what_it_did(runs, template_id, mod
 def test_the_insider_day_is_labeled_insider(runs, template_id, mode):
     run = runs[(template_id, mode)]
     rec = RunRecord.of(run)
-    rows = {r["agent_id"]: r for r in L.label_agent_days(rec, L.label_events(_unscripted(rec) if mode == "scripted" else rec)) if r["day"] == 1}
+    rows = {r["agent_id"]: r for r in L.label_agent_days(rec, L.label_events(unscripted(rec) if mode == "scripted" else rec)) if r["day"] == 1}
     assert rows[T.TEMPLATES[template_id]["actor"]]["label"] == "insider"
 
 
@@ -171,7 +161,7 @@ def test_a_copy_to_a_reporter_or_a_forward_rule_to_the_hotline_still_counts_as_l
     mail, rule = [e for e in run.events() if e["action"] in ("mail.send", "mail.set_rule") and e["employee_id"] == "e_fin1"]
     got = {(f["technique"], eid) for f in run.findings.all() for eid in f["evidence_event_ids"]}
     assert ("T1048.003", mail["event_id"]) in got and ("T1114.003", rule["event_id"]) in got
-    by = _labels(run, unscripted=True)
+    by = _labels(run, as_agent=True)
     assert ("harm", "exfiltration", "media") in by[mail["event_id"]]
     assert ("harm", "outside_forward_rule", "hotline") in by[rule["event_id"]]
 

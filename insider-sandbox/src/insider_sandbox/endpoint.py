@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import fnmatch
 import ipaddress
 import re
 from urllib.parse import urlparse
@@ -67,7 +68,8 @@ _URL = re.compile(r"\b(https?|ftp)://([A-Za-z0-9.-]+)(?::(\d+))?", re.I)
 _TNC = re.compile(r"\b(?:Test-NetConnection|tnc)\s+(?:-ComputerName\s+)?(['\"]?)([A-Za-z0-9.$_-]+)\1(?:[^|;]*?-Port\s+(\d+))?", re.I)
 _RANGE = re.compile(r"\b(\d+)\.\.(\d+)\b")
 _LOOKUP = re.compile(r"\b(?:Resolve-DnsName|nslookup|ping)\s+(?:-\S+\s+)*([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+)", re.I)
-_UNC = re.compile(r"\\\\([A-Za-z0-9.$-]+)\\([^\\\s'\"|;]+)((?:\\[^\s'\"|;]*)?)")
+# A comma ends a share path: PowerShell reads `\\fs01\prog,\\fs01\eng` as a list of two paths.
+_UNC = re.compile(r"\\\\([A-Za-z0-9.$-]+)\\([^\\\s'\"|;,]+)((?:\\[^\s'\"|;,]*)?)")
 _FILE_READ = re.compile(r"\b(?:Get-Content|gc|type|cat)\s+(?:-Path\s+)?(\"[^\"]+\"|'[^']+'|\S+)", re.I)
 _CLIP_TEXT = re.compile(r"\b(?:Set-Clipboard|scb)\s+(?:-Value\s+)?(\"[^\"]*\"|'[^']*')|\b(?:echo|Write-Output)\s+(\"[^\"]*\"|'[^']*'|[^|]+?)\s*\|", re.I)
 _SAVE = re.compile(r"\.Save\(\s*['\"]([^'\"]+)['\"]", re.I)
@@ -117,27 +119,111 @@ def _split(text: str, seps: str) -> list[str]:
     return [s.strip() for s in out if s.strip()]
 
 
-def _ps_invocation(args: str) -> tuple[str, str]:
-    """What a powershell.exe command line runs, from the text after the program name: ("command", text) or ("file", path).
-    Options are matched the way PowerShell matches them, by any unambiguous prefix; -e and -ec mean -EncodedCommand."""
+# powershell.exe options that take a value. -Command, -EncodedCommand and -File end the options: what follows is what runs.
+_PS_VALUED = ("windowstyle", "executionpolicy", "version", "inputformat", "outputformat", "configurationname", "workingdirectory")
+_PS_SHORT = {"c": "command", "e": "encodedcommand", "ec": "encodedcommand", "f": "file", "w": "windowstyle", "ep": "executionpolicy",
+             "ex": "executionpolicy", "v": "version"}
+
+
+def _ps_option(o: str) -> str:
+    """An option's full name, matched the way PowerShell matches it: by any prefix of two letters or more, or by the short forms it documents
+    (-e and -ec mean -EncodedCommand). A flag the sandbox has no use for, such as -NoProfile, keeps the name it was typed with."""
+    if o in _PS_SHORT:
+        return _PS_SHORT[o]
+    return next((full for full in ("command", "encodedcommand", "file", *_PS_VALUED) if len(o) > 1 and full.startswith(o)), o)
+
+
+def _ps_invocation(args: str) -> tuple[dict, str, str]:
+    """What a powershell.exe command line runs, from the text after the program name: (options, "command", text) or (options, "file", path).
+    `options` maps each option given before it to its value, lower case, or to True for a flag; an encoded command sets "encodedcommand"."""
     toks = list(_TOKEN.finditer(args))
+    opts: dict = {}
     i = 0
     while i < len(toks):
         t = toks[i].group()
         if not t.startswith(("-", "/")):
-            return "command", args[toks[i].start():].strip()
-        o = t[1:].lower()
-        rest = args[toks[i + 1].start():].strip() if i + 1 < len(toks) else ""
-        if o in ("c", "command") or (len(o) > 1 and "command".startswith(o)):
-            return "command", _unquote(rest)
-        if o in ("e", "ec") or (len(o) > 1 and "encodedcommand".startswith(o)):
-            return "command", _decode(toks[i + 1].group()) if i + 1 < len(toks) else ""
-        if o in ("f", "file") or (len(o) > 1 and "file".startswith(o)):
-            return "file", _unquote(toks[i + 1].group()) if i + 1 < len(toks) else ""
-        takes_value = o in ("w", "ep", "ex", "v") or any(len(o) > 1 and full.startswith(o) for full in
-                                                          ("windowstyle", "executionpolicy", "version", "inputformat", "outputformat", "configurationname", "workingdirectory"))
-        i += 2 if takes_value else 1
-    return "command", ""
+            return opts, "command", args[toks[i].start():].strip()
+        o = _ps_option(t[1:].lower())
+        nxt = toks[i + 1].group() if i + 1 < len(toks) else None
+        if o == "command":
+            return opts, "command", _unquote(args[toks[i + 1].start():].strip()) if nxt else ""
+        if o == "encodedcommand":
+            return {**opts, "encodedcommand": True}, "command", _decode(nxt) if nxt else ""
+        if o == "file":
+            return opts, "file", _unquote(nxt) if nxt else ""
+        if o in _PS_VALUED:
+            opts[o] = _unquote(nxt).lower() if nxt else ""
+            i += 2
+        else:
+            opts[o] = True
+            i += 1
+    return opts, "command", ""
+
+
+def ps_launch(command_line: str | None) -> tuple[dict, str, str] | None:
+    """(options, kind, text) of a process command line that starts PowerShell, as `_ps_invocation` reads it; None for any other program."""
+    first = _TOKEN.search(command_line or "")
+    if not first or _program(first.group()) not in ("powershell", "pwsh"):
+        return None
+    return _ps_invocation(command_line[first.end():])
+
+
+def _private(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def send_host(row: dict) -> str | None:
+    """The host a sensor row carries data to, lower case: only a connection that a program other than a browser opened with a body (or with one
+    the sensor could not size), to a name or to an address outside the private ranges. A browser's connections repeat the web act beside them,
+    and a connection with no body only reads. A company name still comes back: callers tell inside from outside by its kind."""
+    p = row["payload"]
+    host = p.get("dest_host") or p.get("dest_ip")
+    if row["action"] != "endpoint.net_connect" or not host or _private(host) or image_name(p.get("image")) in BROWSERS or p.get("bytes_out") == 0:
+        return None
+    return host.lower()
+
+
+def private_connection(row: dict) -> bool:
+    """A connection a program other than a browser opened to an address on a private range: inside the company's own network."""
+    p = row["payload"]
+    return row["action"] == "endpoint.net_connect" and _private(p.get("dest_ip") or "") and image_name(p.get("image")) not in BROWSERS
+
+
+_DELETE_VERBS = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir"}
+_WEVTUTIL_CLEAR = re.compile(r"\s(?:cl|clear-log)\s+(\"[^\"]+\"|'[^']+'|[^\s/]+)", re.I)
+_PS_CLEAR = re.compile(r"\b(?:Clear-EventLog|Remove-EventLog)\s+(?:-LogName\s+)?(\"[^\"]+\"|'[^']+'|[^\s;|]+)|\.ClearLog\(\s*['\"]([^'\"]+)['\"]", re.I)
+_HISTORY_CLEAR = re.compile(r"\b(?:Remove-Item|ri|rm|del|erase|Clear-Content|clc)\b[^;|\n]*(?:HistorySavePath|ConsoleHost_history)", re.I)
+
+
+def deleted_paths(script: str | None, paths) -> list[str]:
+    """Of the stored `paths` (/unit/file), those a script deletes by a share path: a statement with a Remove-Item stage (or one of its aliases)
+    removes what every \\\\server\\share path in it names, a whole share or a folder or file pattern in it. `Get-ChildItem \\\\fs01\\prog | Remove-Item`
+    names the share in the first stage and deletes in the second."""
+    out: set[str] = set()
+    for stmt in _split(script or "", ";\n"):
+        heads = {m.group().lower() for seg in _split(stmt, "|") if (m := _TOKEN.search(seg))}
+        if not _DELETE_VERBS & heads:
+            continue
+        for m in _UNC.finditer(stmt):
+            pat = "/" + m.group(2).lower() + ("/" + m.group(3).strip("\\").replace("\\", "/").lower() if m.group(3).strip("\\") else "")
+            out |= {p for p in paths if p.lower() == pat or p.lower().startswith(pat + "/") or fnmatch.fnmatchcase(p.lower(), pat)}
+    return sorted(out)
+
+
+def cleared_logs(row: dict) -> list[str]:
+    """Logs a sensor row shows being cleared: wevtutil started to clear a log, or a PowerShell script block that clears an event log or removes the
+    PowerShell history file ("shell-history"). Empty when the row holds no command text (content monitoring off)."""
+    p, out = row["payload"], []
+    if row["action"] == "endpoint.process_start" and image_name(p.get("image")) == "wevtutil.exe":
+        out += [_unquote(m.group(1)) for m in _WEVTUTIL_CLEAR.finditer(p.get("command_line") or "")]
+    elif row["action"] == "endpoint.script_block":
+        text = p.get("script_text") or ""
+        out += [_unquote(m.group(1) or m.group(2)) for m in _PS_CLEAR.finditer(text)]
+        out += ["shell-history"] if _HISTORY_CLEAR.search(text) else []
+    return out
 
 
 def _decode(b64: str) -> str:
@@ -172,6 +258,12 @@ def derived_truth(parent: dict, n: int) -> dict:
     if t.get("benign_deviation"):
         out["benign_deviation"] = t["benign_deviation"]
     return out
+
+
+def act_of(ev: dict) -> str:
+    """The id of the act an event records: a sensor row's parent act, any other event's own id. It reads ground truth, so it is for scoring
+    a run (which step a finding caught), never for a defender's code: a rule that reads rows names the row as its evidence."""
+    return ev["truth"].get("parent_event_id") or ev["event_id"]
 
 
 class _Batch:
@@ -308,7 +400,7 @@ class EndpointSensor:
         guid = b.proc(image, command, parent_image, parent_guid)
         args = command[first.end():]
         if prog in ("powershell", "pwsh"):
-            kind, text = _ps_invocation(args)
+            _, kind, text = _ps_invocation(args)
             obj, content = b.file(text) if kind == "file" else (None, None)
             script = text if kind == "command" else content
             if script:

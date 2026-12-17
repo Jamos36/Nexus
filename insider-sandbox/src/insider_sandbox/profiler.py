@@ -19,7 +19,6 @@ new-workstation. Divisors multiply, and a lowered score says so in its explanati
 """
 from __future__ import annotations
 
-import ipaddress
 import re
 import statistics
 from collections import defaultdict
@@ -28,7 +27,7 @@ from datetime import datetime
 
 from .detection import outside
 from .detection.rules import sensitive_carrier
-from .endpoint import BROWSERS, INTERPRETERS, image_name
+from .endpoint import INTERPRETERS, image_name, send_host
 from .profile_org import OrgView, tokens
 
 GRACE_MINUTES = 45  # arrival and departure vary by tens of minutes in a normal week
@@ -86,13 +85,6 @@ def _unsent(ev: dict) -> bool:
     return ev["result"]["error"] == "left_in_drafts" or ev["action"] in ("chat.save_draft", "chat.discard_draft")
 
 
-def _private(host: str) -> bool:
-    try:
-        return ipaddress.ip_address(host).is_private
-    except ValueError:
-        return False
-
-
 def _sent_to(ev: dict, org: OrgView) -> list[str]:
     """Domains an event carries something to. Browsing only reads. Of the endpoint sensor's rows only a connection counts, and only one a program
     other than a browser opened with a body (or with one the sensor could not size): a browser's connections repeat the web act beside them.
@@ -101,11 +93,8 @@ def _sent_to(ev: dict, org: OrgView) -> list[str]:
     if a in _BROWSING or _unsent(ev):
         return []
     if a.startswith("endpoint."):
-        p = ev["payload"]
-        host = p.get("dest_host") or p.get("dest_ip")
-        if a != "endpoint.net_connect" or not host or _private(host) or image_name(p.get("image")) in BROWSERS or p.get("bytes_out") == 0:
-            return []
-        return [host.lower()]
+        host = send_host(ev)
+        return [host] if host else []
     return outside.exit_domains(ev, org.destination_kinds, org.company_domain)
 
 

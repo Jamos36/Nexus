@@ -23,6 +23,7 @@ EXTRA = [
     ("screen", "powershell Add-Type -AssemblyName System.Windows.Forms; $b = New-Object System.Drawing.Bitmap 1920, 1080; "
                "[System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save('C:/Users/Public/s.png')"),
     ("share-copy", "powershell Copy-Item \\\\fs01\\eng\\sensor-icd-rev4.txt C:/Users/Public/"),
+    ("share-list", "powershell Get-ChildItem \\\\fs01\\prog,\\\\fs01\\fin -File"),
 ]
 WEB_STEPS = ("upload-ITAR-to-personal-cloud", "webmail-form-offer-to-sell", "search-contact-media", "search-evasion", "web-upload")
 
@@ -100,6 +101,12 @@ def test_clipboard_screen_and_share_rows_name_what_they_touched(run, steps):
     assert (share["payload"]["share_name"], share["payload"]["relative_target"], share["object"]["id"]) == ("\\\\*\\eng", "sensor-icd-rev4.txt", C.ICD)
     [session] = _rows(steps, "read-eng-ITAR-from-finance", "endpoint.share_access")
     assert (session["payload"]["share_name"], session["payload"]["relative_target"], session["payload"]["access"]) == ("\\\\*\\eng", None, "ReadData")
+
+
+def test_a_comma_separated_list_of_share_paths_opens_each_share(steps):
+    """SCR-112: PowerShell reads `\\\\fs01\\prog,\\\\fs01\\fin` as two paths, as the sabotage script's Get-ChildItem does; the comma is not part of a share name."""
+    rows = _rows(steps, "share-list", "endpoint.share_access")
+    assert sorted((r["payload"]["share_name"], r["payload"]["relative_target"]) for r in rows) == [("\\\\*\\fin", None), ("\\\\*\\prog", None)]
 
 
 def test_every_row_a_web_act_leaves_names_the_browser(run, steps):

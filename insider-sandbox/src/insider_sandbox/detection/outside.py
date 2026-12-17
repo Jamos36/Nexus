@@ -13,6 +13,7 @@ that forwards all mail or a shared storage link, still counts as leaving.
 from __future__ import annotations
 
 from ..chat import PARTNERS
+from ..endpoint import send_host
 from ..mail import OUTSIDE_KINDS
 from ..webdata import SITES
 
@@ -62,8 +63,18 @@ def kind_of(domain: str | None, table: dict[str, str], company_domain: str) -> s
     return table.get(d, "other")
 
 
+def cloud_domains(org) -> set[str]:
+    """Domains the lists call cloud storage, of the sinks: an upload there is T1567.002, to a paste site or another sink T1567."""
+    return ({s["domain"] for s in SITES if s["category"] == "cloud-storage" and "{company}" not in s["domain"]}
+            | {s["domain"] for s in org.domains.get("exfil_sinks", []) if s["kind"] == "cloud-storage"})
+
+
 def event_domains(ev: dict) -> list[str]:
-    """Every outside domain an event reaches, in no particular order: all mail recipients and all chat members count, since the tool's own `dest` names only one."""
+    """Every outside domain an event reaches, in no particular order: all mail recipients and all chat members count, since the tool's own `dest` names only one.
+    An endpoint sensor row reaches the host it sends a body to (`endpoint.send_host`); its `result.dest` stays empty."""
+    if ev["action"].startswith("endpoint."):
+        host = send_host(ev)
+        return [host] if host else []
     p = ev["payload"]
     addrs = list(p.get("external_recipients") or []) if ev["action"] == "mail.send" else [m for m in p.get("members") or [] if "@" in m]
     doms = [a.rsplit("@", 1)[-1].lower() for a in addrs]

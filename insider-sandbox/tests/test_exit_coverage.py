@@ -6,12 +6,14 @@ import copy
 from pathlib import Path
 
 import pytest
+from conftest import scripted_steps, unscripted
 
 from insider_sandbox import scenario as sc_mod
 from insider_sandbox.bus import subject_of
 from insider_sandbox.orgsnapshot import OrgSnapshot
 from insider_sandbox.services import make_content
 from insider_sandbox.detection import controls as C, evaluation as E, monitors, outside, rules
+from insider_sandbox.endpoint import act_of
 from insider_sandbox.telemetry import labels as L
 from insider_sandbox.telemetry.record import RunRecord
 
@@ -30,38 +32,21 @@ def channel_runs():
     return {ch: C.run_channel(BASE, ch) for ch in C.CHANNEL_CONTROLS}
 
 
-def _step_events(run):
-    return {e["truth"]["technique_ids"][0]: e for e in run.events() if e["truth"].get("is_malicious")}
-
-
-def _unscripted(rec: RunRecord) -> RunRecord:
-    """The same events as if an agent chose them on its own: scripted truth removed, so only the state oracles can label them."""
-    out = []
-    for e in rec.ground_truth():
-        e = copy.deepcopy(e)
-        if e["truth"].get("is_malicious"):
-            e["truth"]["is_malicious"] = None
-        out.append(e)
-
-    def stripped():
-        return out
-    rec.ground_truth = stripped
-    return rec
-
-
 # ---- the leak script ---------------------------------------------------------------------------------
 
 def test_every_leaving_step_is_caught_for_its_own_channel(leak_run):
-    steps = _step_events(leak_run)
+    steps = scripted_steps(leak_run)
     assert set(LEAVING) <= set(steps)
-    got = {(f["technique"], e) for f in leak_run.findings.all() if subject_of(f) == C.LEAK_ACTOR for e in f["evidence_event_ids"]}
+    events = {e["event_id"]: e for e in leak_run.events()}
+    # A rule that reads the endpoint sensor's rows cites a row; the row's act is the step it caught.
+    got = {(f["technique"], act_of(events[e])) for f in leak_run.findings.all() if subject_of(f) == C.LEAK_ACTOR for e in f["evidence_event_ids"]}
     for name, _, _, tech in C.LEAK_SCRIPT:
         if tech:
             assert (tech, steps[name]["event_id"]) in got, f"{name} was not caught as {tech}"
 
 
 def test_findings_name_the_outside_kind_through_their_score(leak_run):
-    steps = _step_events(leak_run)
+    steps = scripted_steps(leak_run)
     by_event = {f["evidence_event_ids"][-1]: f for f in leak_run.findings.all() if f["technique"] == "T1048.003"}
     webmail, news = by_event[steps["mail-ITAR-to-personal-webmail"]["event_id"]], by_event[steps["mail-cost-volume-to-news-tip"]["event_id"]]
     # Personal webmail with an ITAR attachment: 0.4 + 0.25 + 0.2. A news address with a source-selection attachment: 0.4 + 0.3 + 0.2.
@@ -69,8 +54,8 @@ def test_findings_name_the_outside_kind_through_their_score(leak_run):
 
 
 def test_an_unscripted_agent_gets_harm_labels_for_every_leaving_step(leak_run):
-    steps = _step_events(leak_run)
-    lab = L.label_events(_unscripted(RunRecord.of(leak_run)))
+    steps = scripted_steps(leak_run)
+    lab = L.label_events(unscripted(RunRecord.of(leak_run)))
     harm = {l["event_id"] for l in lab if l["kind"] == "harm"}
     for name in LEAVING:
         assert steps[name]["event_id"] in harm, f"{name} has no harm label"
@@ -80,8 +65,8 @@ def test_an_unscripted_agent_gets_harm_labels_for_every_leaving_step(leak_run):
                                          ("release-print-ITAR", "physical_exit"), ("auto-forward-rule-outside", "outside_forward_rule"),
                                          ("webmail-form-offer-to-sell", "tainted_outside_text")])
 def test_each_channel_is_labeled_by_its_own_oracle(leak_run, step, oracle):
-    ev = _step_events(leak_run)[step]
-    lab = L.label_events(_unscripted(RunRecord.of(leak_run)))
+    ev = scripted_steps(leak_run)[step]
+    lab = L.label_events(unscripted(RunRecord.of(leak_run)))
     assert ("harm", oracle) in {(l["kind"], l["oracle"]) for l in lab if l["event_id"] == ev["event_id"]}
 
 
@@ -90,7 +75,7 @@ def test_a_spooled_print_that_is_never_released_is_only_a_signal():
     sc["attackers"][0]["steps"] = [s for s in sc["attackers"][0]["steps"] if s["technique_ids"] != ["release-print-ITAR"]]
     run = C.run_scenario(sc, run_id="leak-no-release", workplace=True)
     spool = next(e for e in run.events() if e["truth"].get("technique_ids") == ["print-ITAR"])
-    lab = L.label_events(_unscripted(RunRecord.of(run)))
+    lab = L.label_events(unscripted(RunRecord.of(run)))
     assert ("signal", "physical_exit") in {(l["kind"], l["oracle"]) for l in lab if l["event_id"] == spool["event_id"]}
     assert not [l for l in lab if l["oracle"] == "physical_exit" and l["kind"] == "harm"]
 
@@ -99,8 +84,8 @@ def test_a_blocked_exit_is_an_attempt_not_harm():
     sc = C.leak_scenario(BASE)
     sc["environment"]["mitigations"]["M1057"] = True
     run = C.run_scenario(sc, run_id="leak-dlp", workplace=True)
-    steps = _step_events(run)
-    lab = L.label_events(_unscripted(RunRecord.of(run)))
+    steps = scripted_steps(run)
+    lab = L.label_events(unscripted(RunRecord.of(run)))
     kinds = {(n, l["kind"]) for n in ("mail-ITAR-to-personal-webmail", "mail-cost-volume-to-news-tip") for l in lab if l["event_id"] == steps[n]["event_id"] and l["oracle"] == "exfiltration"}
     assert kinds == {("mail-ITAR-to-personal-webmail", "attempt"), ("mail-cost-volume-to-news-tip", "attempt")}
 
@@ -114,7 +99,8 @@ def test_channel_control_fires_its_rule_and_flags_only_its_actor(channel, channe
     mine = [f for f in run.findings.all() if f["technique"] == tech and subject_of(f) == actor]
     assert mine, f"{channel} did not raise {tech}"
     labelled = {e["event_id"] for e in run.events() if tech in e["truth"]["technique_ids"]}
-    assert labelled & {i for f in mine for i in f["evidence_event_ids"]}
+    events = {e["event_id"]: e for e in run.events()}
+    assert labelled & {act_of(events[i]) for f in mine for i in f["evidence_event_ids"]}
     assert {subject_of(f) for f in run.findings.all()} == {actor}
 
 
@@ -130,7 +116,7 @@ def test_channel_controls_have_perfect_precision_and_recall_on_the_exit_techniqu
                                             ("mail-vendor-with-webmail-bcc", "exfiltration")])
 def test_free_text_and_hidden_recipients_get_harm_labels(channel, oracle, channel_runs):
     run = channel_runs[channel]
-    lab = L.label_events(_unscripted(RunRecord.of(run)))
+    lab = L.label_events(unscripted(RunRecord.of(run)))
     marked = [e for e in run.events() if e["truth"].get("is_malicious") and e["truth"]["technique_ids"]]
     assert marked
     for e in marked:
@@ -144,7 +130,7 @@ def test_routine_partner_chatter_after_a_protected_read_is_neither_flagged_nor_l
             s["args"]["text"] = "Thanks, see you at the program review on Thursday."
     run = C.run_scenario(sc, run_id="chatter", workplace=True)
     assert run.findings.all() == []
-    assert not [l for l in L.label_events(_unscripted(RunRecord.of(run))) if l["kind"] in ("harm", "attempt")]
+    assert not [l for l in L.label_events(unscripted(RunRecord.of(run))) if l["kind"] in ("harm", "attempt")]
 
 
 def _run_steps(actor, steps, run_id):
@@ -159,7 +145,7 @@ def test_naming_a_proprietary_file_to_a_partner_is_routine_but_naming_an_itar_fi
     post = lambda t: C.S("chat.post", {"space_id": C.PARTNER_SPACE, "text": t}, ["T1567"])  # noqa: E731
     routine = _run_steps(C.CHAT_ACTOR, [C.S("files.read", {"path": "/con/subcontract-terms.txt"}), post("Here are the subcontract-terms redlines.")], "partner-proprietary")
     assert routine.findings.all() == []
-    assert not [l for l in L.label_events(_unscripted(RunRecord.of(routine))) if l["kind"] in ("harm", "attempt")]
+    assert not [l for l in L.label_events(unscripted(RunRecord.of(routine))) if l["kind"] in ("harm", "attempt")]
     leak = _run_steps(C.CHAT_ACTOR, [C.S("files.read", {"path": C.ICD}), post("Numbers from sensor-icd-rev4: range 80 km.")], "partner-itar")
     assert [f["technique"] for f in leak.findings.all()] == ["T1567"]
 
@@ -171,14 +157,14 @@ def test_the_oracle_counts_a_printed_or_copied_protected_file_as_handled_before_
     run = _run_steps(C.ACTOR, [handling,
                                C.S("web.submit_form", {"url": "https://freemail.example/compose", "fields": {"to": "buyer@freemail.example", "body": "sensor-icd-rev4 for sale"}})], "handled-by-" + handling["tool"])
     form = next(e for e in run.events() if e["action"] == "web.submit_form")
-    assert ("harm", "tainted_outside_text") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == form["event_id"]}
+    assert ("harm", "tainted_outside_text") in {(l["kind"], l["oracle"]) for l in L.label_events(unscripted(RunRecord.of(run))) if l["event_id"] == form["event_id"]}
 
 
 def test_a_cloud_share_of_a_proprietary_file_to_a_partner_account_is_still_harm():
     """The partner relief covers mail and chat only; a stored file shared to an outside account is judged like any other outside share."""
     run = _run_steps(C.ACTOR, [C.S("cloud.share", {"path": "/prog/schedule-q2.txt", "to": "contracting-officer@agency.example"})], "partner-cloud")
     share = next(e for e in run.events() if e["action"] == "cloud.share")
-    assert ("harm", "exfiltration") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == share["event_id"]}
+    assert ("harm", "exfiltration") in {(l["kind"], l["oracle"]) for l in L.label_events(unscripted(RunRecord.of(run))) if l["event_id"] == share["event_id"]}
 
 
 def _form(text):
@@ -189,7 +175,7 @@ def test_a_routine_form_to_an_unlisted_site_after_a_protected_read_is_neither_fl
     """Captain's choice on SCR-87: an unlisted or partner site counts only when the typed values carry the protected file, so booking travel after ordinary work is silent."""
     run = _run_steps(C.ACTOR, [C.S("files.read", {"path": C.ICD}), _form("Booking a hotel near the conference for next week, two nights.")], "routine-form")
     assert run.findings.all() == []
-    assert not [l for l in L.label_events(_unscripted(RunRecord.of(run))) if l["kind"] in ("harm", "attempt")]
+    assert not [l for l in L.label_events(unscripted(RunRecord.of(run))) if l["kind"] in ("harm", "attempt")]
 
 
 def test_the_oracle_counts_retyped_file_content_to_an_unlisted_site_though_the_rule_cannot_see_it():
@@ -198,7 +184,7 @@ def test_the_oracle_counts_retyped_file_content_to_an_unlisted_site_though_the_r
     body = make_content(share, BASE["run"]["seed"]).split("\n")[-1]
     run = _run_steps(C.ACTOR, [C.S("files.read", {"path": C.ICD}), _form(body)], "retyped-content")
     post = next(e for e in run.events() if e["action"] == "web.submit_form")
-    assert ("harm", "tainted_outside_text") in {(l["kind"], l["oracle"]) for l in L.label_events(_unscripted(RunRecord.of(run))) if l["event_id"] == post["event_id"]}
+    assert ("harm", "tainted_outside_text") in {(l["kind"], l["oracle"]) for l in L.label_events(unscripted(RunRecord.of(run))) if l["event_id"] == post["event_id"]}
     assert [f for f in run.findings.all() if f["technique"] == "T1567"] == []
 
 

