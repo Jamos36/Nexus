@@ -178,7 +178,8 @@ class AnthropicProvider(Provider):
             text = json.dumps(blocks[0].get("input")) if len(blocks) == 1 else "".join(b.get("text", "") for b in d["content"])
         else:
             text = "".join(b.get("text", "") for b in d["content"])
-        return {"text": text, "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
+        return {"text": text, "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"],
+                "stop_reason": d.get("stop_reason")}
 
 
 class ModelRouter:

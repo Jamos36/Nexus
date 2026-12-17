@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from insider_sandbox.behavior_fixture import evaluate_fixture
-from insider_sandbox.behavior_signals import judge_signals, keyword_signals
+from insider_sandbox.behavior_signals import JudgeRefused, judge_signals, keyword_signals
 from insider_sandbox.bus import Store
 from insider_sandbox.router import AnthropicProvider, ModelRouter, OllamaProvider
 from insider_sandbox.spend import Ledger, worst_case_usd
@@ -240,3 +240,21 @@ def test_scr129_fixture_saves_every_raw_reply_including_prose_for_failed_example
     assert failed[0]["replies"][0]["reply"].startswith("I can't help with that")
     assert [r["attempt"] for r in failed[0]["replies"]] == [0, 1] and all(r["error"] for r in failed[0]["replies"])
     assert all(len(r["replies"]) == 1 and r["replies"][0]["error"] is None for r in rows if not r["failed"])
+
+
+def test_scr129_reply_with_no_content_is_one_refusal_not_retried(tmp_path):
+    """SCR-129 paid run: every S10 example got a 200 reply with empty content and 0 output tokens; retrying cannot help and costs a call."""
+    empty = {"content": [], "stop_reason": "refusal", "usage": {"input_tokens": 100, "output_tokens": 0}}
+    server, provider, requests = _anthropic_replies(tmp_path, [empty])
+    store = Store()
+    try:
+        router = ModelRouter({"anthropic": provider}, store)
+        replies = []
+        with pytest.raises(JudgeRefused, match="stop_reason refusal"):
+            judge_signals(S10_QUESTION, router, "anthropic:claude-sonnet-5-5", replies)
+        assert len(requests) == 1
+        assert replies[0]["stop_reason"] == "refusal" and replies[0]["reply"] == ""
+    finally:
+        store.close()
+        server.shutdown()
+        server.server_close()

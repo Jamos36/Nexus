@@ -37,6 +37,10 @@ def unwrap_text(content: str) -> str:
     return content[len("<text>\n"):-len("\n</text>")] if content.startswith("<text>\n") and content.endswith("\n</text>") else content
 
 
+class JudgeRefused(ValueError):
+    """The model answered with nothing at all, so there is no judgment to validate or retry."""
+
+
 class Router(Protocol):
     def complete_json(self, model_spec: str, system: str, messages: list[dict], schema: dict, attempt: int) -> dict: ...
 
@@ -88,10 +92,16 @@ def judge_signals(text: str, router: Router, model: str, replies: list | None = 
               "required": list(SIGNALS), "additionalProperties": False}
     messages = [{"role": "user", "content": wrap_text(text)}]
     for attempt in range(2):
-        raw = router.complete_json(model, system, messages, schema, attempt)["text"]
-        entry = {"attempt": attempt, "reply": raw, "error": None}
+        out = router.complete_json(model, system, messages, schema, attempt)
+        raw = out["text"]
+        entry = {"attempt": attempt, "reply": raw, "stop_reason": out.get("stop_reason"), "error": None}
         if replies is not None:
             replies.append(entry)
+        if not raw and out.get("output_tokens") == 0:
+            # SCR-129's paid run: all 10 S10 examples drew a successful reply with no content and no output tokens, twice each.
+            # A retry of the same request cannot change that, so it is reported as a refusal and not repeated.
+            entry["error"] = f"model returned no content (stop_reason {out.get('stop_reason')})"
+            raise JudgeRefused(entry["error"])
         try:
             values = json.loads(raw)
             if not isinstance(values, dict) or set(values) != set(SIGNALS):
