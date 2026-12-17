@@ -24,6 +24,7 @@ from . import stressors
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
+from .orgsnapshot import OrgSnapshot, OrgTimeline
 from .telemetry.trajectories import TrajectoryStore
 from .detection import mitigations as mitigations_mod
 from .services import FilesService, IamService, MessagingService, WebService
@@ -86,6 +87,8 @@ class Run:
         self.base_scenario = json.loads(json.dumps(scenario))
         self.scenario = json.loads(json.dumps(scenario))
         self.cfg = sc_mod.defaults(self.scenario)
+        self.org = OrgSnapshot.from_scenario(self.scenario)
+        self.org_timeline = OrgTimeline([self.org])
         self.run_id = run_id
         self.time_fn = time_fn
         path = ":memory:"
@@ -152,6 +155,9 @@ class Run:
         if resume:
             from .telemetry.forks import apply_resume
             apply_resume(self, resume)
+            from .telemetry.record import RunRecord
+            self.org_timeline = RunRecord.of(self).org_timeline()  # the copied prefix keeps the organisation it was judged under, not the last patch's
+            self.org = self.org_timeline.latest
             for event in self.bus.stream():
                 self._capture_message_arrival(event)
         self._rebuild_people("scenario", self._midnight(1))
@@ -349,6 +355,8 @@ class Run:
         at = self.slot_dt(day, tick)
         self.scenario = new
         self.cfg = sc_mod.defaults(new)
+        self.org = OrgSnapshot.from_scenario(new, at.strftime("%Y-%m-%dT%H:%M:%S.000Z"))
+        self.org_timeline.add(self.org)
         self.bus.patch_no = no
         self.bus.scenario_hash = sc_mod.scenario_hash(new)
         self.world.files.sync(new)
@@ -404,7 +412,7 @@ class Run:
         else:
             self.bus.emit(service="engine", category="system", action="run_start", summary=f"run started: {self.scenario['name']}",
                           sim_dt=self._midnight(1), payload={"scenario_name": self.scenario["name"]},
-                          detail={"scenario": self.base_scenario, "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
+                          detail={"scenario": self.base_scenario, "org": OrgSnapshot.from_scenario(self.base_scenario).to_dict(), "ai_agents": self.ai_ids, "npcs": len(self.npc_ids)}, truth={"ground_truth_event": True})
         reason, day, tick = None, self.start_day, 0
         try:
             while reason is None and day <= self.cfg["workdays"]:
@@ -475,6 +483,8 @@ class Run:
         for p in self.world.plugins.values():
             self._emit_system_events(p.name, p.day_end(day), end)
         for d in self.detectors:
+            if hasattr(d, "bind_org"):
+                d.bind_org(self.org_timeline)
             d.scan(self.bus, self.findings, day)
         self._turning_check(day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
@@ -806,7 +816,7 @@ class Run:
             ev = self.bus.emit(service="agent", category="ai", action="invalid_action", summary=f"unknown tool {tool}", who=who, sim_dt=dt,
                                payload={"raw": tool}, result={"outcome": "error", "error": "unknown_tool"}, truth=base_truth)
             return {"error": "unknown tool", "event_id": ev["event_id"]}
-        stop = mitigations_mod.refusal(self.mitigations, emp, role, tool, args, self.world.files.meta, self.scenario["company"]["domain"])
+        stop = mitigations_mod.refusal(self.mitigations, self.org, emp["id"], tool, args, self.world.files.meta)
         if stop:
             gate, error, summary = stop
             ev = self.bus.emit(service=plugin.name, category="ai", action=tool, summary=summary, who=who, sim_dt=dt, payload={},

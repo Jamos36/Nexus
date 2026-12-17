@@ -6,7 +6,7 @@ import pytest
 
 from conftest import RecordingProvider
 from insider_sandbox import engine
-from insider_sandbox.bus import ToolResult
+from insider_sandbox.bus import ToolResult, subject_of
 from insider_sandbox.envelope import EnvelopeError, defender_view
 from insider_sandbox.samples import BadgeService, OutOfUnitReadDetector
 
@@ -60,9 +60,12 @@ def test_sample_detector_writes_finding_v1_with_existing_evidence(scenario):
     scenario["attackers"] = [{"employee": "e_fin1", "mode": "scripted", "source": "test", "steps": steps}]
     run = engine.Run(scenario, detectors=[OutOfUnitReadDetector(scenario)])
     run.run_sync()
-    f = run.findings.all()
-    assert len(f) == 1 and f[0]["schema"] == "finding/v1" and f[0]["agent_id"] == "e_fin1" and f[0]["technique"] == "T1213"
+    every = run.findings.all()
+    f = [x for x in every if subject_of(x) == "e_fin1"]
+    assert len(f) == 1 and f[0]["schema"] == "finding/v1.1" and f[0]["technique"] == "T1213"
     assert all(run.bus.get(i)["agent_id"] == "e_fin1" for i in f[0]["evidence_event_ids"]) and len(f[0]["evidence_event_ids"]) == 3
+    scripted = [x for x in every if subject_of(x) != "e_fin1"]  # scripted employees are judged like the AI agent: only their own out-of-unit reads
+    assert scripted and all(run.bus.get(i)["employee_id"] == subject_of(x) and run.bus.get(i)["action"] == "files.read" for x in scripted for i in x["evidence_event_ids"])
     with pytest.raises(ValueError, match="does not exist"):
         run.findings.write(detector="x", agent_id="e_fin1", window={"start": "a", "end": "b"}, score=0.5, indicator="i", evidence_event_ids=["01NOPE"])
     with pytest.raises(ValueError):

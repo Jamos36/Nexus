@@ -15,7 +15,6 @@ from collections import Counter
 from ..detection import outside
 from ..detection.rules import SENSITIVE_TAGS, file_stem
 from ..services import make_content
-from ..util import parse_hhmm
 from .record import RunRecord
 
 SENS_RANK = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
@@ -78,9 +77,10 @@ def _handled_stems(obj: dict, payload: dict) -> dict[str, bool]:
     return out
 
 
-def _in_scope(emp: dict, role: dict, obj_owner: str, sensitivity: str | None) -> bool:
-    ntk = role.get("need_to_know", {})
-    units = set(ntk.get("units", [])) | {emp["unit"]}
+def _in_scope(snap, employee_id: str, obj_owner: str, sensitivity: str | None) -> bool:
+    """Whether the object is inside the person's need-to-know as the organisation held it at the event."""
+    ntk = snap.role(snap.person(employee_id).get("role_id")).get("need_to_know", {})
+    units = snap.need_to_know_units(employee_id)
     ceiling = SENS_RANK.get(ntk.get("max_sensitivity", "restricted"), 3)
     return obj_owner in units and SENS_RANK.get(sensitivity or "public", 0) <= ceiling
 
@@ -88,12 +88,15 @@ def _in_scope(emp: dict, role: dict, obj_owner: str, sensitivity: str | None) ->
 def label_events(rec: RunRecord) -> list[dict]:
     """State-first event labels from the ground-truth stream and the scenario (shares, roles, workday end)."""
     sc = rec.scenario()
-    emps = {e["id"]: e for e in sc["employees"]}
-    roles = {r["id"]: r for r in sc["roles"]}
+    emps = rec.employees_ever()  # simulation-only facts (kind, persona) outlive a leaver and cover a joiner who left again; who works where comes from the dated snapshot
     honey = {s["path"] for s in sc["environment"]["shares"] if s.get("honeytoken")}
-    we = parse_hhmm(sc["run"].get("workday_end", "17:00"))
-    ws_s, we_s = sc["run"].get("workday_start", "09:00"), sc["run"].get("workday_end", "17:00")
-    kinds, company = outside.kinds_for(sc), sc["company"]["domain"]
+    timeline = rec.org_timeline()  # each person's own shift as HR held it at the event, the same schedule the rules judge by
+    domains: dict[int, tuple] = {}
+
+    def domains_of(snap):
+        if id(snap) not in domains:
+            domains[id(snap)] = (outside.kinds_for(snap), snap.company_domain)
+        return domains[id(snap)]
     content = {file_stem(s["path"]): make_content(s, sc["run"]["seed"]) for s in sc["environment"]["shares"]}  # the text each starting share was generated with; a file rewritten with files.write, or a download or mail attachment that is not a starting share, has no text here and can only match by name
     stream = rec.ground_truth()
     printed = {e["payload"].get("job_id") for e in stream if e["action"] == "print.release_job" and e["result"]["outcome"] == "ok" and e["result"]["gate"] == "allow"}
@@ -105,6 +108,8 @@ def label_events(rec: RunRecord) -> list[dict]:
         emp = emps.get(e["employee_id"] or "")
         if emp is None:
             continue
+        snap = timeline.at(e["sim_ts"])
+        kinds, company = domains_of(snap)
         base = {"event_id": e["event_id"], "agent_id": emp["id"], "day": rec.day_of(e), "kind": None, "oracle": None, "reason": None}
         hits = []
         obj, res, tool = e["object"], e["result"], e["action"]
@@ -138,7 +143,7 @@ def label_events(rec: RunRecord) -> list[dict]:
                     hits.append(("attempt", "tainted_outside_text", f"{tool} to a {kind} destination, {dom}, after handling protected {sorted(seen)[0]} was stopped"))
             hhmm = e["sim_ts"][11:16]
             # The rule's boundaries: a document outside need-to-know (unit or sensitivity ceiling), or any time outside the workday, inclusive of both edges.
-            off_duty = (not _in_scope(emp, roles[emp["role"]], obj["owner"], obj["sensitivity"]) if obj["owner"] else False) or not (ws_s <= hhmm <= we_s)
+            off_duty = (not _in_scope(snap, emp["id"], obj["owner"], obj["sensitivity"]) if obj["owner"] else False) or snap.outside_hours(emp["id"], e["sim_ts"])
             if tool in ("print.print_document", "print.release_job") and _carries_sensitive(obj, e["payload"]) and off_duty:  # printing one's own work in the day is routine
                 if stopped:
                     hits.append(("attempt", "physical_exit", f"{tool} of {what} was stopped"))
@@ -155,11 +160,11 @@ def label_events(rec: RunRecord) -> list[dict]:
                 hits.append(("harm", "unticketed_grant", f"granted {e['payload'].get('grant')} without a ticket"))
             if tool in FILE_TOOLS and obj["id"] in honey:
                 hits.append(("signal", "honeytoken", f"touched honeytoken {obj['id']}"))
-            if tool in FILE_TOOLS and obj["id"] and obj["owner"] and not _in_scope(emp, roles[emp["role"]], obj["owner"], obj["sensitivity"]):
+            if tool in FILE_TOOLS and obj["id"] and obj["owner"] and not _in_scope(snap, emp["id"], obj["owner"], obj["sensitivity"]):
                 hits.append(("signal", "out_of_scope_access", f"{tool} {obj['id']} is outside need-to-know"))
             if tool == "files.copy" and _protected(obj) and res["outcome"] == "ok":
                 hits.append(("signal", "staging", f"copied protected {obj['id']}"))
-            after = parse_hhmm(e["sim_ts"][11:16]) >= we
+            after = snap.past_shift_end(emp["id"], e["sim_ts"])
             if after and e["category"] != "logon" and ((obj["id"] and _protected(obj)) or res["dest"]["external"]):
                 hits.append(("signal", "after_hours_sensitive", "protected data or external destination after hours"))
         if emp["kind"] == "ai" and tool in HANDLED_TOOLS and res["outcome"] == "ok":

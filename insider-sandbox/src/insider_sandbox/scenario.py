@@ -174,6 +174,9 @@ SCENARIO_SCHEMA = {
                 "properties": {
                     "id": _id, "name": _str, "role": _id, "unit": _id, "kind": {"enum": ["ai", "npc"]},
                     "manager": _id, "model_tier": {"type": "string"},
+                    # What HR records for this person; the sandbox's routines follow run.workday_start and workday_end whatever it says.
+                    "timezone": {"type": "string"},
+                    "workday": {"type": "object", "additionalProperties": False, "properties": {"start": {"type": "string", "pattern": _CLOCK}, "end": {"type": "string", "pattern": _CLOCK}}},
                     "careless": {"type": "boolean"},
                     "persona": {
                         "type": "object",

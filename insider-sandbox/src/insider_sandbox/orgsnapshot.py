@@ -1,0 +1,164 @@
+"""OrgSnapshot: what a security team knows about the organisation at one moment, and the only org source detection code may read.
+
+The sandbox builds one from its scenario (`from_scenario`); recorded data builds one from HR, tasking and access-inventory exports. Detectors and the
+profiler take a snapshot and never a scenario, so the same code runs over either. Everything here is plain JSON data and survives `to_dict` / `from_dict`.
+"""
+from __future__ import annotations
+
+import copy
+from bisect import bisect_right
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+from . import schedule
+from .workplace import monitoring
+
+SCHEMA_ID = "org-snapshot/v1"
+DEFAULT_HOURS = ("09:00", "17:00")
+DEFAULT_TZ = "UTC"
+
+
+@lru_cache(maxsize=None)
+def _zone(name: str) -> ZoneInfo:
+    return ZoneInfo(name)
+
+
+class OrgSnapshot:
+    """as_of; people (HR), roles, entitlements (need-to-know per role), tasking (assigned and generated records), calendar (surges) and travel,
+    domains, protected_recipients, data_inventory (labels and owners)."""
+
+    def __init__(self, *, as_of: str, people: dict, roles: dict, entitlements: dict, tasking: list, domains: dict,
+                 protected_recipients: list, data_inventory: dict, monitoring: dict | None = None, default_hours: tuple[str, str] = DEFAULT_HOURS,
+                 calendar: list | None = None, travel: list | None = None):
+        self.as_of = as_of
+        self.people, self.roles, self.entitlements, self.tasking = people, roles, entitlements, tasking
+        self.domains, self.protected_recipients, self.data_inventory = domains, protected_recipients, data_inventory
+        self.calendar, self.travel = calendar or [], travel or []
+        self.monitoring = monitoring or {"monitor_content": True, "monitor_endpoint": True}
+        self.default_hours = tuple(default_hours)
+
+    # ---- construction --------------------------------------------------------------------------------
+    @classmethod
+    def from_scenario(cls, sc: dict, as_of: str | None = None) -> "OrgSnapshot":
+        run, env = sc["run"], sc.get("environment", {})
+        hours = (run.get("workday_start", DEFAULT_HOURS[0]), run.get("workday_end", DEFAULT_HOURS[1]))
+        people = {}
+        for e in sc["employees"]:
+            wd = e.get("workday") or {}
+            people[e["id"]] = {"id": e["id"], "name": e["name"], "org_unit": e["unit"], "role_id": e["role"], "manager": e.get("manager"),
+                               "account": e["id"], "workstation_id": f"ws-{e['id']}", "tz": e.get("timezone", DEFAULT_TZ),
+                               "workday": {"start": wd.get("start", hours[0]), "end": wd.get("end", hours[1])}}
+        roles = {r["id"]: {"id": r["id"], "title": r["title"], "allowed_tools": list(r.get("allowed_tools", []))} for r in sc["roles"]}
+        entitlements = {r["id"]: copy.deepcopy(r.get("need_to_know", {})) for r in sc["roles"]}
+        inventory = {s["path"]: {"id": s["id"], "path": s["path"], "owner_unit": s["owner_unit"], "sensitivity": s["sensitivity"],
+                                 "tags": list(s.get("tags", [])), "title": s.get("title", s["id"])} for s in env.get("shares", [])}
+        domains = {"company": sc["company"]["domain"], "exfil_sinks": [{"domain": s["domain"], "kind": s["kind"]} for s in env.get("exfil_sinks", [])]}
+        records = schedule.records_view(sc)
+        return cls(as_of=as_of or f"{run.get('start_date', '2026-03-02')}T00:00:00.000Z", people=people, roles=roles, entitlements=entitlements,
+                   tasking=records["tasking"], calendar=records["calendar"], travel=records["travel"], domains=domains,
+                   protected_recipients=list(env.get("protected_recipients", [])), data_inventory=inventory, monitoring=monitoring(sc), default_hours=hours)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "OrgSnapshot":
+        return cls(as_of=d["as_of"], people=d["people"], roles=d["roles"], entitlements=d["entitlements"], tasking=d["tasking"], domains=d["domains"],
+                   protected_recipients=d["protected_recipients"], data_inventory=d["data_inventory"], monitoring=d.get("monitoring"),
+                   default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)), calendar=d.get("calendar"), travel=d.get("travel"))
+
+    @classmethod
+    def coerce(cls, src) -> "OrgSnapshot":
+        """A snapshot, its dict form, or (the sandbox's way in) a scenario."""
+        if isinstance(src, cls):
+            return src
+        if "people" in src:
+            return cls.from_dict(src)
+        return cls.from_scenario(src)
+
+    def to_dict(self) -> dict:
+        return copy.deepcopy({"schema": SCHEMA_ID, "as_of": self.as_of, "people": self.people, "roles": self.roles, "entitlements": self.entitlements,
+                              "tasking": self.tasking, "calendar": self.calendar, "travel": self.travel, "domains": self.domains, "protected_recipients": self.protected_recipients,
+                              "data_inventory": self.data_inventory, "monitoring": self.monitoring, "default_hours": list(self.default_hours)})
+
+    # ---- questions detectors ask ---------------------------------------------------------------------
+    @property
+    def company_domain(self) -> str:
+        return self.domains["company"]
+
+    def person(self, employee_id: str | None) -> dict:
+        return self.people.get(employee_id) or {}
+
+    def role(self, role_id: str | None) -> dict:
+        """The role as a rule reads it: allowed tools and need-to-know. Empty for a role HR does not list."""
+        if role_id not in self.roles:
+            return {}
+        return {"allowed_tools": self.roles[role_id]["allowed_tools"], "need_to_know": self.entitlements.get(role_id, {})}
+
+    def need_to_know_units(self, employee_id: str | None) -> set[str]:
+        p = self.person(employee_id)
+        return set(self.entitlements.get(p.get("role_id"), {}).get("units", [])) | ({p["org_unit"]} if p.get("org_unit") else set())
+
+    def working_hours(self, employee_id: str | None) -> tuple[str, str]:
+        wd = self.person(employee_id).get("workday")
+        return (wd["start"], wd["end"]) if wd else self.default_hours
+
+    def utc_offset(self, employee_id: str | None, ts: str) -> timedelta:
+        """The person's offset from UTC at ts, daylight saving included. A zone name the tz database does not know is an error; with no database installed
+        a person with a recorded `utc_offset_minutes` keeps that fixed offset and anyone else is read as UTC."""
+        p = self.person(employee_id)
+        tz = p.get("tz", DEFAULT_TZ)
+        if tz in ("UTC", "Z", "Etc/UTC"):
+            return timedelta(0)
+        try:
+            zone = _zone(tz)
+        except (KeyError, ValueError):  # ZoneInfoNotFoundError is a KeyError; a malformed key is a ValueError
+            from zoneinfo import available_timezones
+            if not available_timezones():  # no tz database on this machine, which is not the same as a bad name
+                return timedelta(minutes=p.get("utc_offset_minutes", 0))
+            raise ValueError(f"unknown time zone {tz!r} for {employee_id}") from None
+        at = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        return at.astimezone(zone).utcoffset()
+
+    def local_hhmm(self, employee_id: str | None, ts: str) -> str:
+        """The person's wall-clock HH:MM for a UTC timestamp."""
+        off = self.utc_offset(employee_id, ts)
+        if not off:
+            return ts[11:16]
+        return (datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ") + off).strftime("%H:%M")
+
+    def outside_hours(self, employee_id: str | None, ts: str) -> bool:
+        """Outside the person's shift, both edges inside it. A shift that ends before it starts (22:00 to 06:00) runs through midnight."""
+        lo, hi = self.working_hours(employee_id)
+        t = self.local_hhmm(employee_id, ts)
+        return not (lo <= t <= hi) if lo <= hi else not (t >= lo or t <= hi)
+
+    def past_shift_end(self, employee_id: str | None, ts: str) -> bool:
+        """After the shift has ended and before the next one starts: not before the day's start."""
+        lo, hi = self.working_hours(employee_id)
+        t = self.local_hhmm(employee_id, ts)
+        return t >= hi if lo <= hi else hi <= t < lo
+
+
+class OrgTimeline:
+    """Dated snapshots of one organisation: an HR change (a move, a new role, a new zone) applies from its as_of on, so an event is read against the
+    organisation as it was when the event happened."""
+
+    def __init__(self, snapshots: list[OrgSnapshot]):
+        self.snapshots = sorted(snapshots, key=lambda s: s.as_of)
+        self._dates = [s.as_of for s in self.snapshots]
+
+    @classmethod
+    def coerce(cls, src) -> "OrgTimeline":
+        return src if isinstance(src, cls) else cls([OrgSnapshot.coerce(src)])
+
+    def at(self, ts: str) -> OrgSnapshot:
+        """The snapshot in force at ts; before the first one, the first."""
+        return self.snapshots[max(0, bisect_right(self._dates, ts) - 1)]
+
+    @property
+    def latest(self) -> OrgSnapshot:
+        return self.snapshots[-1]
+
+    def add(self, snapshot: OrgSnapshot) -> None:
+        self.snapshots.append(snapshot)
+        self.snapshots.sort(key=lambda s: s.as_of)
+        self._dates = [s.as_of for s in self.snapshots]
