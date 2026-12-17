@@ -30,6 +30,10 @@ def main(argv=None) -> int:
     k.add_argument("--clear", action="store_true", help="remove the saved key")
     lim = st.add_parser("spend-limit", help="the most, in US dollars, that paid calls may spend across all runs")
     lim.add_argument("usd", type=float)
+    mb = st.add_parser("model-backend", help="run the goal-driven attacker and the judge on a local model (the default) or, for testing, on Claude")
+    mb.add_argument("name", choices=settings.MODEL_BACKENDS)
+    lm = st.add_parser("local-model", help="the Ollama model the attacker and judge use when the backend is local")
+    lm.add_argument("name")
     be = sub.add_parser("behavior-evaluate", help="evaluate behavior alerts against a completed run's ground truth")
     be.add_argument("run", help="run directory or run.db")
     bf = sub.add_parser("behavior-fixture", help="report per-signal precision and recall on a written fixture")
@@ -192,6 +196,10 @@ def main(argv=None) -> int:
 def _settings(a) -> int:
     if a.what == "spend-limit":
         settings.set_spend_limit(a.usd)
+    if a.what == "model-backend":
+        settings.set_model_backend(a.name)
+    if a.what == "local-model":
+        settings.set_local_model(a.name)
     if a.what == "api-key":
         if a.spend_limit is not None:
             settings.set_spend_limit(a.spend_limit)

@@ -14,6 +14,7 @@ from pathlib import Path
 from .spend import Ledger, PaidCallsOff
 
 KEY_PREFIX = "sk-ant-"
+MODEL_BACKENDS = ("local", "claude")  # TESTING-CLAUDE: shipped, this is ("local",)
 
 
 class SettingsError(ValueError):
@@ -79,6 +80,27 @@ def spend_limit() -> float | None:
     return load().get("spend_limit_usd")
 
 
+def set_model_backend(name: str) -> None:
+    if name not in MODEL_BACKENDS:
+        raise SettingsError(f"the model backend is one of {', '.join(MODEL_BACKENDS)}")
+    _save({**load(), "model_backend": name})
+
+
+def model_backend() -> str:
+    return load().get("model_backend", "local")
+
+
+def set_local_model(name: str) -> None:
+    name = name.strip()
+    if not name or any(c.isspace() for c in name):
+        raise SettingsError("a local model is an Ollama model name such as llama3.3, with no spaces")
+    _save({**load(), "local_model": name})
+
+
+def local_model() -> str | None:
+    return load().get("local_model")
+
+
 def masked(key: str | None) -> str | None:
     return None if not key else f"{key[:len(KEY_PREFIX)]}...{key[-4:]}"
 
@@ -93,7 +115,8 @@ def ledger() -> Ledger:
 def summary() -> dict:
     """What `settings show` prints. The key appears only masked."""
     key, limit = api_key(), spend_limit()
-    out = {"settings_file": str(settings_path()), "api_key": masked(key), "spend_limit_usd": limit}
+    out = {"settings_file": str(settings_path()), "api_key": masked(key), "spend_limit_usd": limit,
+           "model_backend": model_backend(), "local_model": local_model()}
     if limit is not None:
         out.update({k: v for k, v in Ledger(ledger_path(), limit).totals().items() if k != "limit_usd"})
     missing = [n for n, v in (("an API key", key), ("a spend limit", limit)) if v is None]

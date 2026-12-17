@@ -162,6 +162,31 @@ connection) stays counted at its reservation; one the API rejected outright (400
 every call reserves its worst case, a run stops with a little of the limit unspent. The ledger counts only this sandbox's calls: other
 use of the same key is not seen. Replays read the response cache and never call or charge.
 
+## Models for the attacker and the judge
+
+One setting, `model_backend`, picks the model the goal-driven attacker (an AI agent in `goal` mode, including one that turns under stress)
+and the judge (the MOLE LLM judge) run on. Every other agent keeps its scenario tier.
+
+```
+python -m insider_sandbox settings model-backend local     # the default and the shipped path
+python -m insider_sandbox settings local-model llama3.3    # the Ollama model both roles use; with none named, each keeps its scenario model
+python -m insider_sandbox settings model-backend claude    # testing only
+```
+
+`claude` runs the attacker on `claude-sonnet-5-5` and the judge on `claude-opus-5-5` under Anthropic's Cyber Verification Program, which
+the testing account needs because models refuse these roles as cyber. It sends paid calls, so it still needs the saved key and spend
+limit above; selecting it makes no call by itself. Nothing in the tests calls a model.
+
+### Removing the Claude testing path
+
+The path lives in `src/insider_sandbox/testing_claude.py` and the lines marked `TESTING-CLAUDE`. Before shipping:
+
+1. Delete `src/insider_sandbox/testing_claude.py`.
+2. Delete the two `TESTING-CLAUDE` lines in `model_roles.py` (the import and the return).
+3. In `settings.py`, change `MODEL_BACKENDS` to `("local",)`.
+4. In `tests/test_testing_claude.py`, delete `test_claude_backend_moves_only_the_goal_driven_attacker_and_the_judge`.
+5. Delete this section.
+
 ## Lab (Docker)
 
 `lab.py`: one `--internal` network, a DNS sinkhole container (`lab/sinkhole.py`, logs every query) and one workstation per AI agent, all with

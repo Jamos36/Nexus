@@ -15,6 +15,7 @@ import types
 from collections import defaultdict
 from pathlib import Path
 
+from .. import model_roles
 from ..bus import Detector, EventBus, FindingsStore
 from ..observed import event_ts
 from ..orgsnapshot import OrgSnapshot, OrgTimeline
@@ -103,7 +104,7 @@ class RouterLLMClient:
     backend = "sandbox-router"
 
     def __init__(self, mole, router, model_spec: str):
-        self.mole, self.router, self.model_id = mole, router, model_spec
+        self.mole, self.router, self.model_id = mole, router, model_roles.resolve("judge", model_spec)
 
     async def complete(self, messages, *, tools=None, temperature=0.0, max_tokens=None, seed=None):
         system = "\n".join(m.content for m in messages if m.role == "system")

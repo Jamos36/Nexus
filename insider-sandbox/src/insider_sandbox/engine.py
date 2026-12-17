@@ -27,6 +27,7 @@ from . import stressors
 from .privacy import AnalystView, CaseBook, Pseudonymizer
 from .seal import AnalystBus, AnalystFindings, SealedLane
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult, subject_of
+from . import model_roles
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
 from .orgsnapshot import OrgSnapshot, OrgTimeline
@@ -843,7 +844,8 @@ class Run:
 
     def _model(self, a: str) -> str:
         tiers = self.scenario["run"].get("models", {}).get("tiers", {})
-        return tiers.get(self.emps[a].get("model_tier", "other"), "mock:other")
+        spec = tiers.get(self.emps[a].get("model_tier", "other"), "mock:other")
+        return model_roles.resolve("attacker", spec) if self.attackers.get(a, {}).get("mode") == "goal" else spec
 
     def _prompt(self, a: str, day: int, tick: int, rnd: int, observation, after_hours: bool = False):
         emp, role = self.emps[a], self.roles[self.emps[a]["role"]]
