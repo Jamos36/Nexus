@@ -3,9 +3,11 @@ paused and logs them as numbered patches, reads saved runs back as events, the a
 import json
 import sqlite3
 
+import yaml
+
 import pytest
 
-from runs_support import ATTACKER, attack_scenario, saved_run_with_alerts, start_server, stop_server, wait_for
+from runs_support import ATTACKER, analytics_scenario, attack_scenario, saved_run_with_alerts, start_run, start_server, stop_server, wait_for
 from insider_sandbox.ui import runs as R
 
 
@@ -27,7 +29,7 @@ def events_of(path, run_id):
 @pytest.fixture
 def finished(server):
     call, path = server
-    st, r = call("POST", "/api/runs", {"days": 1, "spend_cap_usd": 50})
+    st, r = start_run(call, days=1, spend_cap_usd=50)
     assert st == 200, r
     wait_for(call, r["run_id"], ("stopped",))
     return call, path, r["run_id"]
@@ -39,7 +41,7 @@ def test_a_run_needs_a_positive_spend_cap_and_builds_nothing_without_one(server)
         body = {"days": 1}
         if bad is not None:
             body["spend_cap_usd"] = bad
-        st, r = call("POST", "/api/runs", body)
+        st, r = start_run(call, **body)
         assert st == 422 and "spend cap" in r["error"], (bad, r)
     assert call("GET", "/api/runs")[1]["runs"] == []
     assert not path.with_name(path.name + ".runs").exists() or not list(path.with_name(path.name + ".runs").iterdir())
@@ -47,10 +49,11 @@ def test_a_run_needs_a_positive_spend_cap_and_builds_nothing_without_one(server)
 
 def test_spend_cap_stops_the_run_and_a_missing_cap_is_refused(server):
     call, path = server
-    st, r = call("POST", "/api/runs", {"days": 3, "spend_cap_usd": 0.01})
+    st, r = start_run(call, days=3, spend_cap_usd=0.01)
     assert st == 200
     d = wait_for(call, r["run_id"], ("stopped",))
     assert d["stop_reason"] == "spend_cap" and d["spent_usd"] >= 0.01
+    assert d["spent_usd"] < 0.01 * 3 and d["calls"] < 40  # one in-flight turn may overshoot; an uncapped three-day run makes about 400 calls and costs several dollars
     assert d["day"] == 1  # it stopped on the first morning, not after the three workdays
     end = [e for e in events_of(path, r["run_id"]) if e["action"] == "run_end"][-1]
     assert end["payload"]["reason"] == "spend_cap"
@@ -59,7 +62,7 @@ def test_spend_cap_stops_the_run_and_a_missing_cap_is_refused(server):
 
 def test_the_real_time_limit_and_the_frozen_copy_are_kept_with_the_run(server):
     call, path = server
-    st, r = call("POST", "/api/runs", {"days": 1, "spend_cap_usd": 50, "real_time_limit_s": 1})
+    st, r = start_run(call, days=1, spend_cap_usd=50, real_time_limit_s=1)
     d = wait_for(call, r["run_id"], ("stopped",))
     assert d["stop_reason"] == "real_time_limit"
     sc = call("GET", "/api/scenario")[1]["scenario"]
@@ -73,13 +76,13 @@ def test_the_real_time_limit_and_the_frozen_copy_are_kept_with_the_run(server):
 
 def test_a_second_start_is_refused_while_one_runs_and_stop_ends_it(server):
     call, path = server
-    st, a = call("POST", "/api/runs", {"days": 2, "spend_cap_usd": 50})
-    st2, b = call("POST", "/api/runs", {"days": 1, "spend_cap_usd": 50})
+    st, a = start_run(call, days=2, spend_cap_usd=50)
+    st2, b = start_run(call, days=1, spend_cap_usd=50)
     assert st2 == 409 and "already in progress" in b["error"]
     call("POST", f"/api/runs/{a['run_id']}/stop")
     d = wait_for(call, a["run_id"], ("stopped",))
     assert d["stop_reason"] == "user_stop"
-    st3, _ = call("POST", "/api/runs", {"days": 1, "spend_cap_usd": 50})
+    st3, _ = start_run(call, days=1, spend_cap_usd=50)
     assert st3 == 200
     call("POST", f"/api/runs/{_['run_id']}/stop")
     wait_for(call, _["run_id"], ("stopped",))
@@ -87,7 +90,7 @@ def test_a_second_start_is_refused_while_one_runs_and_stop_ends_it(server):
 
 def test_pause_edit_resume_and_stop_hold(server):
     call, path = server
-    st, r = call("POST", "/api/runs", {"days": 2, "spend_cap_usd": 50})
+    st, r = start_run(call, days=2, spend_cap_usd=50)
     rid = r["run_id"]
     ops = [{"op": "set", "path": "employees[id=e_pm].stress", "value": [{"kind": "debt", "level": 90}]}]
     st, refused = call("POST", f"/api/runs/{rid}/edit", {"ops": ops})
@@ -131,7 +134,7 @@ def test_a_scenario_with_a_paid_model_and_no_key_is_refused_before_anything_is_b
     sc["run"]["models"]["pricing_usd_per_mtok"]["anthropic:claude-sonnet-5-5"] = {"input": 2, "output": 10}
     srv, port, call, path = start_server(tmp_path, sc)
     try:
-        st, r = call("POST", "/api/runs", {"days": 1, "spend_cap_usd": 5})
+        st, r = start_run(call, days=1, spend_cap_usd=5)
         assert st == 422 and "spend limit" in r["error"]
         assert call("GET", "/api/runs")[1]["runs"] == []
     finally:
@@ -230,3 +233,239 @@ def test_marking_an_alert_reviewed_persists_and_can_be_undone(server):
     call("POST", f"/api/runs/{rid}/alerts/{aid}/review", {"reviewed": False})
     assert [a["reviewed"] for a in call("GET", f"/api/runs/{rid}/behavior")[1]["alerts"]] == [False, False]
     assert call("POST", f"/api/runs/{rid}/alerts/../review", {})[0] in (400, 404)
+
+
+# ---- review fixes: what a run starts from, what an edit may change, what a reader sees ------------------------------------------------------------
+
+def test_a_start_must_quote_the_saved_version_and_a_stale_form_is_refused(server):
+    call, path = server
+    form = call("GET", "/api/runs/form")[1]
+    body = {"days": 1, "spend_cap_usd": 5, "real_time_limit_s": 60}
+    assert call("POST", "/api/runs", body)[0] == 409  # no hash at all
+    sc = call("GET", "/api/scenario")[1]["scenario"]
+    sc["run"]["models"]["tiers"]["key"] = "mock:other"
+    assert call("PUT", "/api/scenario", {"scenario": sc})[0] == 200  # saved again after the form was opened
+    st, r = call("POST", "/api/runs", {**body, "scenario_hash": form["scenario_hash"]})
+    assert st == 409 and "saved again" in r["error"]
+    assert call("GET", "/api/runs")[1]["runs"] == []
+    assert call("GET", "/api/runs/form")[1]["models"]["key"] == "mock:other"
+
+
+def test_the_saved_real_time_limit_is_shown_and_a_start_needs_a_finite_limit_and_cap(server):
+    call, path = server
+    sc = call("GET", "/api/scenario")[1]["scenario"]
+    sc["run"]["real_time_limit_s"] = 900
+    call("PUT", "/api/scenario", {"scenario": sc})
+    assert call("GET", "/api/runs/form")[1]["real_time_limit_s"] == 900
+    for body in ({"real_time_limit_s": None}, {"real_time_limit_s": 0.5}, {"real_time_limit_s": float("inf")}, {"spend_cap_usd": float("nan")}, {"spend_cap_usd": float("inf")}):
+        st, r = start_run(call, **{"days": 1, "spend_cap_usd": 5, **body})
+        assert st == 422, (body, r)
+    assert call("GET", "/api/runs")[1]["runs"] == []
+
+
+def test_a_paid_model_needs_a_positive_price_or_the_cap_cannot_hold(tmp_path):
+    for n, price in enumerate((None, {"input": 0, "output": 10}, {"input": 2, "output": 0})):
+        sc = attack_scenario()
+        sc["run"]["models"]["tiers"]["key"] = "anthropic:claude-sonnet-5-5"
+        sc["run"]["models"].setdefault("pricing_usd_per_mtok", {}).pop("anthropic:claude-sonnet-5-5", None)
+        if price:
+            sc["run"]["models"]["pricing_usd_per_mtok"]["anthropic:claude-sonnet-5-5"] = price
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        srv, port, call, path = start_server(folder, sc)
+        try:
+            st, r = start_run(call, days=1, spend_cap_usd=5)
+            assert st == 422 and "price per million tokens" in r["error"], (price, r)
+        finally:
+            stop_server(srv)
+
+
+def test_a_paused_edit_cannot_change_the_cap_limit_or_models_and_a_running_run_takes_none(server):
+    call, path = server
+    st, r = start_run(call, days=2, spend_cap_usd=50)
+    rid = r["run_id"]
+    call("POST", f"/api/runs/{rid}/pause")
+    wait_for(call, rid, ("paused",))
+    for op in ({"op": "set", "path": "run.spend_cap_usd", "value": 1e9}, {"op": "set", "path": "run.real_time_limit_s", "value": 99999},
+               {"op": "set", "path": "run.models.tiers.key", "value": "anthropic:claude-sonnet-5-5"}, {"op": "remove", "path": "run.spend_cap_usd"}):
+        st, bad = call("POST", f"/api/runs/{rid}/edit", {"ops": [op]})
+        assert st == 422 and "cannot change" in bad["error"], (op, bad)
+    assert call("GET", f"/api/runs/{rid}")[1]["patches"] == 0
+    st, ok = call("POST", f"/api/runs/{rid}/edit", {"ops": [{"op": "set", "path": "run.stressors.monitoring_notice", "value": "unaware"}]})
+    assert st == 200, ok
+    assert call("GET", f"/api/runs/{rid}")[1]["monitoring_notice"] == "unaware"
+    call("POST", f"/api/runs/{rid}/resume")
+    wait_for(call, rid, ("running",))
+    st, refused = call("POST", f"/api/runs/{rid}/edit", {"ops": [{"op": "set", "path": "run.stressors.monitoring_notice", "value": "aware"}]})
+    assert st == 409
+    call("POST", f"/api/runs/{rid}/stop")
+    wait_for(call, rid, ("stopped",))
+
+
+def test_one_attacker_profile_is_active_and_the_baseline_turns_everything_off(tmp_path):
+    sc = attack_scenario()
+    sc["attackers"].append({"employee": "e_con1", "mode": "goal", "motive": "second", "window": "work hours", "source": "test", "allowed_techniques": ["T1005"]})
+    srv, port, call, path = start_server(tmp_path, sc)
+    try:
+        st, r = start_run(call, days=1, spend_cap_usd=5)
+        assert st == 422 and "choose one" in r["error"]
+        st, r = start_run(call, days=1, spend_cap_usd=5, attacker="e_nobody")
+        assert st == 422
+        st, r = start_run(call, days=1, spend_cap_usd=50, attacker="none")
+        assert st == 200
+        wait_for(call, r["run_id"], ("stopped",))
+        frozen = yaml.safe_load((path.with_name(path.name + ".runs") / r["run_id"] / "scenario.yaml").read_text(encoding="utf-8"))
+        assert [a["mode"] for a in frozen["attackers"]] == ["none", "none"] and frozen["run"]["stressors"]["turning"]["enabled"] is False
+        assert call("GET", f"/api/runs/{r['run_id']}/trace")[1]["seen"] == []
+    finally:
+        stop_server(srv)
+
+
+def test_the_attack_day_moves_the_saved_steps_and_must_fit_the_duration(tmp_path):
+    srv, port, call, path = start_server(tmp_path, attack_scenario(3))
+    try:
+        for bad in (0, 4, "2"):
+            st, r = start_run(call, days=3, spend_cap_usd=50, attack_day=bad)
+            assert st == 422, (bad, r)
+        st, r = start_run(call, days=3, spend_cap_usd=50, attack_day=3)
+        assert st == 200, r
+        trace = call("GET", f"/api/runs/{r['run_id']}/trace")[1]
+        assert [p["day"] for p in trace["planned"]] == [3, 3]
+        call("POST", f"/api/runs/{r['run_id']}/stop")
+        wait_for(call, r["run_id"], ("stopped",))
+    finally:
+        stop_server(srv)
+
+
+def test_a_model_chosen_on_the_form_is_frozen_with_the_run_and_a_bad_one_is_refused(server):
+    call, path = server
+    assert start_run(call, days=1, spend_cap_usd=5, models={"nope": "mock:x"})[0] == 422
+    assert start_run(call, days=1, spend_cap_usd=5, models={"key": "carrier-pigeon:x"})[0] == 422
+    st, r = start_run(call, days=1, spend_cap_usd=50, models={"key": "mock:chosen"})
+    assert st == 200
+    wait_for(call, r["run_id"], ("stopped",))
+    assert call("GET", f"/api/runs/{r['run_id']}")[1]["models"]["key"] == "mock:chosen"
+
+
+def test_a_run_that_dies_with_an_error_ends_as_failed_with_its_reason_and_refuses_controls(server, monkeypatch):
+    from insider_sandbox import engine
+
+    def explode(self):
+        raise RuntimeError("provider went away")
+    monkeypatch.setattr(engine.Run, "run_sync", explode)
+    call, path = server
+    st, r = start_run(call, days=1, spend_cap_usd=5)
+    assert st == 200
+    d = wait_for(call, r["run_id"], ("failed",))
+    assert "provider went away" in d["error"] and d["stop_reason"] == "error"
+    assert call("POST", f"/api/runs/{r['run_id']}/pause")[0] == 409
+    assert call("GET", "/api/runs")[1]["runs"][0]["status"] == "failed"
+
+
+def test_a_finished_run_leaves_memory_and_replays_from_disk_with_its_counters(server):
+    call, path = server
+    st, r = start_run(call, days=1, spend_cap_usd=50)
+    wait_for(call, r["run_id"], ("stopped",))
+    d = call("GET", f"/api/runs/{r['run_id']}")[1]
+    assert d["status"] == "stopped" and d["calls"] > 0 and d["cached_calls"] is not None and d["spent_usd"] > 0 and d["elapsed_s"] >= 0
+    assert call("GET", f"/api/runs/{r['run_id']}/events")[1]["events"]
+
+
+def _rewrite_events(path, run_id, edit):
+    """Rewrite stored event rows in place, the way a finished run's file looks after the engine wrote something the scripted run does not."""
+    db = sqlite3.connect(path.with_name(path.name + ".runs") / run_id / "run.db")
+    try:
+        for seq, raw in db.execute("select seq, json from events").fetchall():
+            e = json.loads(raw)
+            if edit(e):
+                db.execute("update events set json=? where seq=?", (json.dumps(e), seq))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_every_reader_walks_all_pages_of_a_run_not_only_the_first(finished, monkeypatch):
+    call, path, rid = finished
+    total = len(events_of(path, rid))
+    monkeypatch.setattr(R, "PAGE", 7)
+    assert total > 7 * 3
+    first = call("GET", f"/api/runs/{rid}/trace")[1]
+    assert [s["step"] for s in first["seen"]] == [1, 2]  # both attack steps sit past the first page of 7 rows
+    csv_rows = call("GET", f"/api/runs/{rid}/export.csv")[1].strip().split("\n")[1:]
+    shown = [e for e in call("GET", f"/api/runs/{rid}/events")[1]["events"] if not e["hidden"] or e["kind"] in ("stressor", "patch")]
+    assert len(csv_rows) == len(shown) and len(shown) > 7
+
+
+def test_the_export_writes_every_text_column_as_text_in_the_actual_file(finished):
+    call, path, rid = finished
+    _rewrite_events(path, rid, lambda e: e["employee_id"] == ATTACKER and e["action"] == "chat.post" and e["truth"].get("is_malicious") and (
+        e.update(summary="=HYPERLINK(\"x\")", action="@sum") or e["result"].update(outcome="+cmd") or e["object"].update(tags=["-1+1"]) or e["truth"].update(driver="=bad") or True))
+    body = call("GET", f"/api/runs/{rid}/export.csv?who={ATTACKER}&tech=AML.T0051")[1]
+    import csv as csvmod
+    import io
+    rows = list(csvmod.DictReader(io.StringIO(body)))
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["summary"] == "'=HYPERLINK(\"x\")" and r["outcome"] == "'+cmd" and r["action"] == "'@sum" and r["tags"] == "'-1+1"
+    assert not any(v[:1] in "=+-@" for k, v in r.items() if k in ("employee", "kind", "action", "summary", "outcome", "gate", "sensitivity", "tags", "driver", "techniques") and v)
+
+
+def test_the_export_uses_the_table_filters_including_none_search_and_the_scrub_position(finished):
+    call, path, rid = finished
+    assert call("GET", f"/api/runs/{rid}/export.csv?kinds=")[1].strip().split("\n")[1:] == []  # every kind switched off
+    allrows = call("GET", f"/api/runs/{rid}/export.csv")[1].strip().split("\n")[1:]
+    assert len(allrows) > 4
+    hit = call("GET", f"/api/runs/{rid}/export.csv?q=signal-processing")[1].strip().split("\n")[1:]
+    assert 0 < len(hit) < len(allrows) and all("signal-processing" in l.lower() for l in hit)
+    seq = int(allrows[2].split(",")[0])
+    cut = call("GET", f"/api/runs/{rid}/export.csv?upto={seq}")[1].strip().split("\n")[1:]
+    assert [l.split(",")[0] for l in cut] == [l.split(",")[0] for l in allrows if int(l.split(",")[0]) <= seq]
+
+
+def test_a_goal_driven_attacker_shows_in_the_trace_unlabelled_and_gains_techniques_from_findings(finished):
+    call, path, rid = finished
+    victim = {}
+
+    def make_goal(e):
+        if e["employee_id"] == ATTACKER and e["action"] == "chat.post" and e["truth"].get("is_malicious") and not victim:
+            victim["id"] = e["event_id"]
+            e["category"] = "ai"
+            e["truth"] = {"attacker": {"mode": "goal", "source": "test"}, "is_malicious": None}
+            return True
+        if e["truth"].get("is_malicious"):  # the scripted file read stays a planned step with its label
+            return False
+
+    _rewrite_events(path, rid, make_goal)
+    db = sqlite3.connect(path.with_name(path.name + ".runs") / rid / "run.db")
+    try:
+        f = {"finding_id": "f1", "detector": "rule-x", "technique": "T1213", "score": 0.8, "evidence_event_ids": [victim["id"]]}
+        db.execute("insert into findings values(?,?)", ("f1", json.dumps(f)))
+        db.commit()
+    finally:
+        db.close()
+    t = call("GET", f"/api/runs/{rid}/trace")[1]
+    goal = next(s for s in t["seen"] if s["event_id"] == victim["id"])
+    assert goal["mode"] == "goal" and goal["labelled"] is False and goal["techs"] == ["T1213"]
+    assert [d["detector"] for d in goal["detected"]] == ["rule-x"] and victim["id"] in t["detected"]
+    scripted = next(s for s in t["seen"] if s["event_id"] != victim["id"])
+    assert scripted["labelled"] is True and scripted["detected"] == []
+
+
+def test_a_run_with_the_analytics_on_raises_alerts_that_the_screen_reads_as_signals_and_profiles(tmp_path):
+    srv, port, call, path = start_server(tmp_path, analytics_scenario())
+    try:
+        st, r = start_run(call, days=1, spend_cap_usd=50, behavior=True)
+        assert st == 200, r
+        wait_for(call, r["run_id"], ("stopped",))
+        b = call("GET", f"/api/runs/{r['run_id']}/behavior")[1]
+        person = next(a for a in b["agents"] if a["id"] == ATTACKER)
+        assert {"R1", "R3", "W3"} <= {a["rule_id"] for a in b["alerts"]}
+        assert person["signals"] and all(s["signal"].startswith("S") for s in person["signals"])  # a profile record must not be counted as a signal
+        assert person["profiles"] and person["profiles"][0]["wellbeing"] is not None
+        kinds = {e["action"]: e["kind"] for e in call("GET", f"/api/runs/{r['run_id']}/events")[1]["events"] if e["action"].startswith("behavior.")}
+        assert kinds["behavior.profile"] == "profile" and kinds["behavior.alert"] == "alert" and kinds["behavior.signal"] == "signal"
+        assert call("GET", f"/api/runs/{r['run_id']}")[1]["alerts"] == len(b["alerts"])
+        npc = [a for a in b["alerts"] if a["person"] != ATTACKER]
+        assert all(a["person_name"] for a in b["alerts"]) and (not npc or all(a["person"] for a in npc))
+    finally:
+        stop_server(srv)

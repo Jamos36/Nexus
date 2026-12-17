@@ -28,7 +28,7 @@ class LocalServer(ThreadingHTTPServer):
 
     def server_close(self):
         if self.runs:
-            self.runs.close()  # stop a live run so no model call outlives the page that started it
+            self.runs.close()  # stopping this server process stops a live run so no model call outlives it; closing a browser page does not
         super().server_close()
 
 
@@ -157,7 +157,7 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
             parsed = urlparse(self.path)
             path = parsed.path
             if path.startswith("/api/runs"):
-                return self._runs_get(path, parse_qs(parsed.query))
+                return self._runs_get(path, parse_qs(parsed.query, keep_blank_values=True))  # kinds= (every kind off) must differ from no kinds at all
             try:
                 if path == "/api/scenario":
                     return self._json(200, store.read())
@@ -181,6 +181,8 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
             try:
                 if not parts:
                     return self._json(200, {"runs": runs.listing(), "paid": paid_status(store)})
+                if parts == ["form"]:
+                    return self._json(200, runs.form())
                 rid, what = parts[0], (parts[1] if len(parts) > 1 else "")
                 if what == "":
                     return self._json(200, runs.detail(rid))
@@ -193,8 +195,9 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
                 if what == "behavior":
                     return self._json(200, runs.behavior(rid))
                 if what == "export.csv":
-                    kinds = set(filter(None, (one("kinds", "") or "").split(",")))
-                    body = runs.export_csv(rid, one("who"), kinds or None, one("tech")).encode("utf-8")
+                    kinds = None if one("kinds") is None else set(filter(None, one("kinds").split(",")))
+                    upto = int(one("upto")) if one("upto") else None
+                    body = runs.export_csv(rid, one("who") or None, kinds, one("tech") or None, one("q") or None, upto).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/csv; charset=utf-8")
                     self.send_header("Content-Disposition", f'attachment; filename="{rid}.csv"')

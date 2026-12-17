@@ -32,7 +32,7 @@ const el = {
 };
 
 function banner() {
-  const m = bannerMarking(S.sc);
+  const m = S.banner || bannerMarking(S.sc);
   for (const b of [el.top, el.bot]) b.replaceChildren(m, h("span", null, "  //  SYNTHETIC DATA  //  FICTIONAL ORGANIZATION  //  NOT A REAL SYSTEM"));
 }
 
@@ -67,10 +67,13 @@ export function toast(msg, err) {
 }
 
 export function go(id) { S.view = id; location.hash = id; render(); }
+S.go = go;
+S.refreshBanner = () => banner();
 
 export function render() {
   const screen = SCREENS.find((s) => s.id === S.view) || SCREENS[0];
   const pane = h("div");
+  S.banner = null;
   const wasDirty = S.dirty;
   screen.mod.render(pane, { rerender: render })?.catch?.((e) => pane.append(h("p", { class: "status-bad", role: "alert" }, "Cannot draw this screen: " + e.message)));
   if (!wasDirty) S.saved = JSON.stringify(S.sc); // rendering fills empty containers; that is not an edit

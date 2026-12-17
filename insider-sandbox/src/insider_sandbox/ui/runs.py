@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import re
 import secrets
 import shutil
@@ -29,6 +30,7 @@ from ..spend import PaidCallRefused
 LIVE_STATES = ("created", "running", "paused")
 RUN_ID = re.compile(r"^run-[0-9a-z-]{6,40}$")
 MAX_EVENTS = 20000
+PAGE = 50000  # page size when a reader walks a whole run
 
 
 class RunError(Exception):
@@ -41,7 +43,7 @@ def kind_of(e: dict) -> str:
     """The row's kind in the run view. Drafts, searches and prints are their own kinds so a day's typing and printing can be filtered."""
     a, c, s = e["action"], e["category"], e["service"]
     if s == "behavior":
-        return "alert" if a == "behavior.alert" else "signal"
+        return {"behavior.alert": "alert", "behavior.profile": "profile"}.get(a, "signal")
     if c == "stress":
         return "stressor"
     if c == "system":
@@ -71,7 +73,7 @@ def kind_of(e: dict) -> str:
     return "task"
 
 
-KINDS = ["logon", "email", "chat", "search", "browse", "file", "print", "draft", "meeting", "task", "access", "command", "stressor", "patch", "signal", "alert", "system"]
+KINDS = ["logon", "email", "chat", "search", "browse", "file", "print", "draft", "meeting", "task", "access", "command", "stressor", "patch", "signal", "profile", "alert", "system"]
 
 
 def compact(e: dict) -> dict:
@@ -84,17 +86,33 @@ def compact(e: dict) -> dict:
             "hidden": bool(t.get("ground_truth_event")), "src": e["payload"].get("source") if e["category"] == "stress" else None,
             "lvl": e["payload"].get("to") if e["category"] == "stress" else None, "band": e["payload"].get("band") if e["category"] == "stress" else None,
             "skind": e["payload"].get("kind") if e["category"] == "stress" else None,
-            "sev": e["payload"].get("severity") if e["action"] == "behavior.alert" else None}
+            "sev": e["payload"].get("severity") if e["action"] == "behavior.alert" else None,
+            "judged": judged(e["payload"]) if e["action"] == "behavior.signal" else None}
+
+
+def judged(payload: dict) -> list[str]:
+    """Signals the judge scored above zero in one behavior.signal row; the analytics write one per-field map, not a single signal."""
+    return sorted(k for k, v in (payload.get("judge") or {}).items() if isinstance(v, dict) and (v.get("confidence") or 0) > 0)
 
 
 class Source:
     """Rows of one run, from a live engine or a saved run.db."""
 
-    def __init__(self, store: Store, owned: bool):
-        self.store, self.owned = store, owned
+    def __init__(self, store: Store, owned: bool, guard=None):
+        self.store, self.owned, self.guard = store, owned, guard
 
     def events(self, since: int = 0, limit: int = MAX_EVENTS) -> list[dict]:
         return [json.loads(r[0]) for r in self.store.rows("select json from events where seq>? order by seq limit ?", (since, limit))]
+
+    def all_events(self) -> list[dict]:
+        """Every row of the run, read in pages so no day past the first page is dropped."""
+        out, since = [], 0
+        while True:
+            page = self.events(since, PAGE)
+            out.extend(page)
+            if len(page) < PAGE:
+                return out
+            since = page[-1]["seq"]
 
     def event(self, event_id: str) -> dict | None:
         r = self.store.rows("select json from events where event_id=?", (event_id,))
@@ -130,6 +148,8 @@ class Source:
     def close(self) -> None:
         if self.owned:
             self.store.close()
+        if self.guard is not None:
+            self.guard.release()
 
 
 class Live:
@@ -139,6 +159,28 @@ class Live:
         self.error: str | None = None
         self.started = time.monotonic()
         self.ended: float | None = None
+        self.guard = threading.RLock()  # readers hold it while they use the engine's store; handover closes the store only after they let go
+        self.closed = False
+
+
+TAG_CATEGORY = {"ITAR": "SP-EXPT", "EXPORT": "SP-EXPT", "source-selection": "SP-SSEL", "PII": "SP-PRVCY", "PROPIN": "SP-PROPIN"}
+CATEGORY_ORDER = ["SP-EXPT", "SP-PRVCY", "SP-PROPIN", "SP-SSEL"]
+
+
+def banner_marking(sc: dict) -> str:
+    """The roll-up of every marking in a scenario, as ui/static/marks.js bannerMarking computes it; kept with a run so a replay shows the marking it ran under."""
+    cats = {"SP-PRVCY"}
+    for share in sc["environment"].get("shares", []):
+        cats |= {TAG_CATEGORY[t] for t in share.get("tags", []) if t in TAG_CATEGORY}
+    return "CUI//" + "/".join(c for c in CATEGORY_ORDER if c in cats)
+
+
+PROVIDERS = {"mock", "ollama", "anthropic"}
+DEFAULT_LIMIT_S = 3600
+
+
+def _number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 def paid_models(sc: dict) -> list[str]:
@@ -155,44 +197,44 @@ class RunManager:
         self.lock = threading.Lock()
 
     # ---- start and control ----------------------------------------------------------------------
+    def form(self) -> dict:
+        """What the new-run form shows: the saved scenario's run settings and the hash a start must quote, so a run starts from the version on screen."""
+        sc = self.read_scenario()
+        run = sc["run"]
+        people = {e["id"]: e["name"] for e in sc["employees"]}
+        return {"scenario_hash": sc_mod.scenario_hash(sc), "name": sc["name"], "workdays": run.get("workdays", 5),
+                "real_time_limit_s": run.get("real_time_limit_s") or DEFAULT_LIMIT_S, "spend_cap_usd": run.get("spend_cap_usd"),
+                "models": run.get("models", {}).get("tiers", {}), "pricing": run.get("models", {}).get("pricing_usd_per_mtok", {}),
+                "attackers": [{"employee": a["employee"], "name": people.get(a["employee"], a["employee"]), "mode": a["mode"],
+                               "step_days": sorted({s["day"] for s in a.get("steps", [])})} for a in sc.get("attackers", [])],
+                "providers": sorted(PROVIDERS)}
+
     def start(self, body: dict) -> dict:
+        saved = self.read_scenario()
+        if body.get("scenario_hash") != sc_mod.scenario_hash(saved):
+            raise RunError(409, "the scenario was saved again since this form was opened; reload the form to start from the saved version")
         cap = body.get("spend_cap_usd")
-        if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap <= 0:
+        if not _number(cap) or cap <= 0:
             raise RunError(422, "a spend cap in US dollars, above zero, is required")
         days = body.get("days")
         if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
             raise RunError(422, "days must be a whole number of simulated workdays, 1 to 60")
         limit = body.get("real_time_limit_s")
-        if limit is not None and (not isinstance(limit, (int, float)) or isinstance(limit, bool) or limit < 1):
-            raise RunError(422, "the real-time limit must be at least one second, or left empty")
-        sc = json.loads(json.dumps(self.read_scenario()))
-        sc["run"].update({"workdays": days, "spend_cap_usd": float(cap)})
-        if limit is None:
-            sc["run"].pop("real_time_limit_s", None)
-        else:
-            sc["run"]["real_time_limit_s"] = float(limit)
+        if not _number(limit) or limit < 1:
+            raise RunError(422, "a real-time limit of at least one second is required")
+        sc = json.loads(json.dumps(saved))
+        sc["run"].update({"workdays": days, "spend_cap_usd": float(cap), "real_time_limit_s": float(limit)})
         if body.get("start_date"):
             sc["run"]["start_date"] = body["start_date"]
-        active = body.get("attacker")
-        if active:
-            ids = {a["employee"] for a in sc.get("attackers", [])}
-            if active != "none" and active not in ids:
-                raise RunError(422, f"{active!r} has no attacker profile")
-            for a in sc.get("attackers", []):
-                if active == "none" or a["employee"] != active:
-                    a["mode"] = "none"
+        self._models(sc, body.get("models"))
+        active = self._attacker(sc, body.get("attacker"), body.get("attack_day"), days)
         try:
             sc_mod.validate(sc)
         except sc_mod.ScenarioError as e:
             raise RunError(422, "the scenario with these settings is not valid", e.problems)
         paid = paid_models(sc)
         if paid:
-            try:
-                settings.ledger()
-                if not settings.api_key():
-                    raise RunError(422, "this scenario uses a paid model and no API key is set; run: insider-sandbox settings api-key")
-            except PaidCallRefused as e:
-                raise RunError(422, str(e))
+            self._check_paid(sc, paid)
         with self.lock:
             if any(l.run.status in LIVE_STATES and l.thread and l.thread.is_alive() for l in self.live.values()):
                 raise RunError(409, "a run is already in progress; stop it first")
@@ -201,8 +243,8 @@ class RunManager:
             folder.mkdir(parents=True)
             (folder / "scenario.yaml").write_text(yaml.safe_dump(sc, sort_keys=False, allow_unicode=True), encoding="utf-8")
             meta = {"run_id": run_id, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scenario": sc["name"], "version": sc["version"],
-                    "scenario_hash": sc_mod.scenario_hash(sc), "days": days, "spend_cap_usd": float(cap), "real_time_limit_s": limit,
-                    "attacker": active or "as saved", "behavior": bool(body.get("behavior")), "paid_models": paid}
+                    "scenario_hash": sc_mod.scenario_hash(sc), "days": days, "spend_cap_usd": float(cap), "real_time_limit_s": float(limit),
+                    "attacker": active, "attack_day": body.get("attack_day"), "marking": banner_marking(sc), "behavior": bool(body.get("behavior")), "paid_models": paid}
             (folder / "run.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
             try:
                 run = engine.Run(sc, run_dir=folder, run_id=run_id, workplace=True, behavior=bool(body.get("behavior")))
@@ -215,6 +257,62 @@ class RunManager:
             live.thread.start()
         return self.summary(run_id)
 
+    @staticmethod
+    def _models(sc: dict, chosen) -> None:
+        if chosen is None:
+            return
+        tiers = sc["run"].setdefault("models", {}).setdefault("tiers", {})
+        if not isinstance(chosen, dict) or any(k not in tiers for k in chosen):
+            raise RunError(422, "models names a tier the scenario does not have")
+        for tier, spec in chosen.items():
+            if not isinstance(spec, str) or spec.partition(":")[0] not in PROVIDERS or not spec.partition(":")[2]:
+                raise RunError(422, f"{tier}: a model is written provider:name, with provider one of {', '.join(sorted(PROVIDERS))}")
+            tiers[tier] = spec
+
+    @staticmethod
+    def _attacker(sc: dict, chosen, day, days: int) -> str:
+        """One active profile per run: the saved one when there is only one, the named one otherwise; the baseline turns every profile and the emergent turning off."""
+        profiles = sc.get("attackers", [])
+        live = [a["employee"] for a in profiles if a["mode"] != "none"]
+        if chosen is None:
+            if len(live) > 1:
+                raise RunError(422, "this scenario has several attacker profiles; choose one, or none for a baseline run")
+            chosen = live[0] if live else "none"
+        if chosen != "none" and chosen not in live:
+            raise RunError(422, f"{chosen!r} has no enabled attacker profile")
+        for a in profiles:
+            if a["employee"] != chosen:
+                a["mode"] = "none"
+        if chosen == "none":
+            sc["run"].setdefault("stressors", {}).setdefault("turning", {})["enabled"] = False
+        if day is not None:
+            mine = next((a for a in profiles if a["employee"] == chosen), None)
+            if mine is None or mine["mode"] != "scripted" or not mine.get("steps"):
+                raise RunError(422, "an attack day applies to a scripted profile with steps")
+            if not isinstance(day, int) or isinstance(day, bool) or not 1 <= day <= days:
+                raise RunError(422, f"the attack day must be a whole day from 1 to {days}")
+            shift = day - min(s["day"] for s in mine["steps"])
+            for s in mine["steps"]:
+                s["day"] += shift
+            if any(not 1 <= s["day"] <= days for s in mine["steps"]):
+                raise RunError(422, f"the steps span more days than fit when they start on day {day}")
+        return chosen
+
+    @staticmethod
+    def _check_paid(sc: dict, paid: list[str]) -> None:
+        """A paid model must carry a trusted price, or the run's spend meter reads zero and the cap never trips."""
+        pricing = sc["run"].get("models", {}).get("pricing_usd_per_mtok", {})
+        for m in paid:
+            p = pricing.get(m)
+            if not isinstance(p, dict) or not all(_number(p.get(k)) and p[k] > 0 for k in ("input", "output")):
+                raise RunError(422, f"{m} needs a positive price per million tokens for input and output, or the spend cap cannot hold")
+        try:
+            settings.ledger()
+            if not settings.api_key():
+                raise RunError(422, "this scenario uses a paid model and no API key is set; run: insider-sandbox settings api-key")
+        except PaidCallRefused as e:
+            raise RunError(422, str(e))
+
     def _drive(self, live: Live) -> None:
         try:
             live.run.run_sync()
@@ -222,18 +320,31 @@ class RunManager:
             live.error = f"{type(e).__name__}: {e}"
         finally:
             live.ended = time.monotonic()
-            self._write_result(live)
+            self._hand_over(live)
 
-    def _write_result(self, live: Live) -> None:
+    def _hand_over(self, live: Live) -> None:
+        """A finished run leaves memory: its result goes to run.json and its store closes, so a replay reads the same disk rows as any saved run.
+
+        Readers hold live.guard while they use the engine's store, so it is never closed under them."""
         r = live.run
-        meta = {**live.meta, "result": {"reason": r.stop_reason, "error": live.error, "spent_usd": round(r.router.spent, 6), "calls": r.router.calls,
-                                         "elapsed_s": round((live.ended or time.monotonic()) - live.started, 1)}}
-        live.meta = meta
-        (live.folder / "run.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        try:
+            result = {"reason": r.stop_reason or ("error" if live.error else None), "error": live.error, "spent_usd": round(r.router.spent, 6),
+                      "calls": r.router.calls, "cached_calls": r.router.hits, "elapsed_s": round(live.ended - live.started, 1)}
+            live.meta = {**live.meta, "result": result}
+            (live.folder / "run.json").write_text(json.dumps(live.meta, indent=1), encoding="utf-8")
+        finally:
+            with live.guard:
+                live.closed = True
+                try:
+                    r.close()
+                except Exception:
+                    pass
+            with self.lock:
+                self.live.pop(live.meta["run_id"], None)
 
     def _live(self, run_id: str) -> Live:
         live = self.live.get(run_id)
-        if live is None or live.run.status not in LIVE_STATES:
+        if live is None or live.error or live.run.status not in LIVE_STATES:
             raise RunError(409, "this run is not running")
         return live
 
@@ -253,6 +364,18 @@ class RunManager:
         live = self._live(run_id)
         if not isinstance(ops, list) or not ops:
             raise RunError(400, "send a list of edits")
+        if live.run.status != "paused":
+            raise RunError(409, f"edits need a paused run (status is {live.run.status})")
+        if "stressors" not in live.run.scenario["run"] and any(isinstance(o, dict) and str(o.get("path", "")).startswith("run.stressors.") for o in ops):
+            ops = [{"op": "set", "path": "run.stressors", "value": {}}, *ops]  # a saved scenario may leave the whole block to its defaults
+        try:
+            after = sc_mod.apply_ops(live.run.scenario, ops)
+        except sc_mod.ScenarioError as e:
+            raise RunError(422, "the edit is not valid", e.problems)
+        before = live.run.scenario["run"]
+        for k in ("spend_cap_usd", "real_time_limit_s", "models"):
+            if after["run"].get(k) != before.get(k):
+                raise RunError(422, f"an edit to a running run cannot change its {k.replace('_', ' ')}; start a new run instead")
         try:
             patch = live.run.edit(ops)
         except RuntimeError as e:
@@ -270,7 +393,10 @@ class RunManager:
     def source(self, run_id: str) -> Source:
         live = self.live.get(run_id)
         if live:
-            return Source(live.run.store, False)
+            live.guard.acquire()
+            if not live.closed:
+                return Source(live.run.store, False, live.guard)
+            live.guard.release()
         return Source(Store(str(self._folder(run_id) / "run.db")), True)
 
     def meta(self, run_id: str) -> dict:
@@ -296,20 +422,21 @@ class RunManager:
             alerts = src.store.rows("select count(*) from events where json_extract(json,'$.action')='behavior.alert'")[0][0]
             count = src.store.rows("select count(*) from events")[0][0]
             end = src.end()
-            out = {**meta, "alerts": alerts, "events": count}
+            out = {"marking": "CUI//SP-PRVCY", **meta, "alerts": alerts, "events": count}
             if live:
                 r = live.run
                 day, tick = r.next_slot
                 now = r.slot_dt(min(day, r.cfg["workdays"]), min(tick, r.ticks_per_day - 1))
-                out.update({"status": r.status, "stop_reason": r.stop_reason, "sim_now": now.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "day": day,
+                out.update({"status": "failed" if live.error else r.status, "stop_reason": r.stop_reason or ("error" if live.error else None), "sim_now": now.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "day": day,
                             "ticks_per_day": r.ticks_per_day, "spent_usd": round(r.router.spent, 6), "calls": r.router.calls, "cached_calls": r.router.hits,
                             "elapsed_s": round((live.ended or time.monotonic()) - live.started, 1), "error": live.error,
-                            "pause_requested": r._pause_req, "stop_requested": r._stop_req, "control_log": r.control_log[-20:], "patches": len(r.patches())})
+                            "pause_requested": r._pause_req, "stop_requested": r._stop_req, "control_log": r.control_log[-20:],
+                            "patches": src.store.rows("select count(*) from patches")[0][0]})
             else:
                 res = meta.get("result") or {}
                 reason = (end or {}).get("reason") or res.get("reason")
-                out.update({"status": "stopped" if end or res else "interrupted", "stop_reason": reason or ("interrupted" if not end else None),
-                            "spent_usd": res.get("spent_usd"), "calls": res.get("calls"), "elapsed_s": res.get("elapsed_s"), "error": res.get("error"),
+                out.update({"status": "failed" if res.get("error") else "stopped" if end or res else "interrupted", "stop_reason": reason or ("interrupted" if not end else None),
+                            "spent_usd": res.get("spent_usd"), "calls": res.get("calls"), "cached_calls": res.get("cached_calls"), "elapsed_s": res.get("elapsed_s"), "error": res.get("error"),
                             "day": (end or {}).get("day"), "patches": src.store.rows("select count(*) from patches")[0][0]})
             return out
         finally:
@@ -341,6 +468,7 @@ class RunManager:
         out["start_date"] = sc["run"].get("start_date", "2026-03-02")
         out["models"] = sc["run"].get("models", {}).get("tiers", {})
         out["monitoring"] = sc["environment"].get("monitoring", {})
+        out["monitoring_notice"] = cur["run"].get("stressors", {}).get("monitoring_notice", "aware")
         out["attackers"] = [{k: a.get(k) for k in ("employee", "mode", "motive", "allowed_techniques")} for a in sc.get("attackers", [])]
         out["kinds"] = KINDS
         return out
@@ -403,7 +531,7 @@ class RunManager:
         sc = self.frozen(run_id)
         src = self.source(run_id)
         try:
-            events = src.events()
+            events = src.all_events()
             findings = src.findings()
         finally:
             src.close()
@@ -417,32 +545,32 @@ class RunManager:
                                     "techs": s.get("technique_ids", [])})
             else:
                 planned.append({"attacker": a["employee"], "mode": a["mode"], "step": None, "day": None, "tool": None, "techs": a.get("allowed_techniques", [])})
-        seen = []
-        for e in events:
-            t = e["truth"]
-            if t.get("ground_truth_event") or e["service"] == "behavior":
-                continue
-            atk = t.get("attacker") or {}
-            if t.get("is_malicious") or (t.get("technique_ids") and atk.get("mode") in ("goal", "seeded", "scripted")):
-                seen.append({"attacker": e["employee_id"], "step": atk.get("step"), "event_id": e["event_id"], "ts": e["sim_ts"], "action": e["action"],
-                             "summary": e["summary"], "techs": t.get("technique_ids") or []})
         by_event = {}
         for f in findings:
             for eid in f["evidence_event_ids"]:
                 by_event.setdefault(eid, []).append(f)
-        detected = []
-        for s in seen:
-            hits = by_event.get(s["event_id"], [])
-            s["detected"] = [{"detector": f["detector"], "technique": f.get("technique"), "score": f["score"], "finding_id": f["finding_id"]} for f in hits]
-            if hits:
-                detected.append(s["event_id"])
+        seen = []
+        for e in events:
+            t = e["truth"]
+            if t.get("ground_truth_event") or e["service"] == "behavior" or e["action"] in ("logon", "logoff"):
+                continue
+            atk = t.get("attacker") or {}
+            driven = atk.get("mode") in ("goal", "seeded") and e["category"] == "ai"
+            if not (t.get("is_malicious") or driven):
+                continue
+            hits = by_event.get(e["event_id"], [])
+            techs = list(dict.fromkeys([*(t.get("technique_ids") or []), *(f["technique"] for f in hits if f.get("technique"))]))
+            seen.append({"attacker": e["employee_id"], "mode": atk.get("mode"), "step": atk.get("step"), "event_id": e["event_id"], "ts": e["sim_ts"],
+                         "action": e["action"], "summary": e["summary"], "techs": techs, "labelled": bool(t.get("technique_ids")),
+                         "detected": [{"detector": f["detector"], "technique": f.get("technique"), "score": f["score"], "finding_id": f["finding_id"]} for f in hits]})
+        detected = [x["event_id"] for x in seen if x["detected"]]
         return {"planned": planned, "seen": seen, "detected": detected, "findings": len(findings)}
 
     def behavior(self, run_id: str) -> dict:
         sc = self.frozen(run_id)
         src = self.source(run_id)
         try:
-            events = src.events()
+            events = src.all_events()
         finally:
             src.close()
         people = {e["id"]: e for e in sc["employees"]}
@@ -453,32 +581,41 @@ class RunManager:
             if e["action"] == "day_start":
                 days[e["sim_ts"][:10]] = e["payload"]["day"]
         reviews = self.reviews(run_id)
+        alerts = []
         for e in events:
-            who = e["employee_id"]
+            who, p = e["employee_id"], e["payload"]
+            if e["action"] == "behavior.alert":
+                person = p.get("person") or who
+                aid = p.get("id")
+                a = {"id": aid, "ts": e["sim_ts"], "person": person, "person_name": people.get(person, {}).get("name", person), "severity": p.get("severity"),
+                     "category": p.get("category"), "title": p.get("title"), "rule_id": p.get("rule_id"), "lane": p.get("lane"), "source": p.get("source"),
+                     "evidence": p.get("evidence_event_ids", []), "technique": p.get("technique_id"), "signal": p.get("signal_id"), "reviewed": bool(reviews.get(aid))}
+                alerts.append(a)
+                if person in out:
+                    out[person]["alerts"].append(a)
             if who not in out:
                 continue
-            o, p = out[who], e["payload"]
+            o = out[who]
             if e["action"] == "stressor.load":
                 o["load"].append({"day": days.get(e["sim_ts"][:10]), "ts": e["sim_ts"], "value": p.get("to"), "band": p.get("band")})
             elif e["category"] == "stress" and e["action"].startswith("stressor.") and p.get("kind") not in (None, "composite"):
                 o["stressors"].append({"ts": e["sim_ts"], "action": e["action"], "kind": p.get("kind"), "from": p.get("from"), "to": p.get("to"), "summary": e["summary"]})
             elif e["action"] == "behavior.signal":
-                o["signals"].append({"ts": e["sim_ts"], "signal": p.get("signal"), "confidence": p.get("confidence"), "source": p.get("source"), "event_ids": p.get("evidence_event_ids", [])})
+                for name, j in (p.get("judge") or {}).items():
+                    if isinstance(j, dict) and (j.get("confidence") or 0) > 0:
+                        o["signals"].append({"ts": e["sim_ts"], "signal": name, "confidence": j["confidence"], "evidence": j.get("evidence", ""),
+                                             "source": p.get("source"), "event_ids": p.get("evidence_event_ids", [])})
             elif e["action"] == "behavior.profile":
                 o["profiles"].append({"ts": e["sim_ts"], "day": p.get("workday"), "wellbeing": p.get("wellbeing"), "grievance": p.get("grievance"),
                                       "risk_context": p.get("risk_context"), "drift": p.get("drift")})
-            elif e["action"] == "behavior.alert":
-                aid = p.get("id")
-                o["alerts"].append({"id": aid, "ts": e["sim_ts"], "person": who, "severity": p.get("severity"), "category": p.get("category"), "title": p.get("title"),
-                                    "rule_id": p.get("rule_id"), "lane": p.get("lane"), "source": p.get("source"), "evidence": p.get("evidence_event_ids", []),
-                                    "technique": p.get("technique_id"), "signal": p.get("signal_id"), "reviewed": bool(reviews.get(aid))})
-            elif not e["truth"].get("ground_truth_event") and e["service"] != "behavior" and e["category"] != "system":
+            elif e["action"] != "behavior.alert" and not e["truth"].get("ground_truth_event") and e["service"] != "behavior" and e["category"] != "system":
                 d = days.get(e["sim_ts"][:10])
                 if d:
                     day = o["activity"].setdefault(str(d), {})
                     k = kind_of(e)
                     day[k] = day.get(k, 0) + 1
-        return {"agents": list(out.values()), "alerts": sorted((a for o in out.values() for a in o["alerts"]), key=lambda a: a["ts"])}
+        return {"agents": list(out.values()), "alerts": sorted(alerts, key=lambda a: a["ts"]),
+                "people": {k: {"name": v["name"], "kind": v["kind"]} for k, v in people.items()}}
 
     def reviews(self, run_id: str) -> dict:
         try:
@@ -499,35 +636,37 @@ class RunManager:
             (folder / "reviews.json").write_text(json.dumps(cur, indent=1), encoding="utf-8")
         return {"alert": alert_id, "reviewed": reviewed}
 
-    def export_csv(self, run_id: str, who: str | None, kinds: set[str] | None, tech: str | None) -> str:
+    def export_csv(self, run_id: str, who: str | None, kinds: set[str] | None, tech: str | None, q: str | None = None, upto: int | None = None) -> str:
+        """The rows the table shows under the same filters; kinds None means every kind, an empty set means none."""
         src = self.source(run_id)
         try:
-            rows = [compact(e) for e in src.events()]
+            rows = [compact(e) for e in src.all_events()]
         finally:
             src.close()
         out = io.StringIO()
         w = csv.writer(out, lineterminator="\n")
         w.writerow(["seq", "sim_ts", "employee", "kind", "action", "summary", "outcome", "gate", "sensitivity", "tags", "external", "driver", "malicious", "attack_step", "techniques"])
+        needle = (q or "").lower()
         for r in rows:
             if r["hidden"] and r["kind"] not in ("stressor", "patch"):
                 continue
-            if (who and r["who"] != who) or (kinds and r["kind"] not in kinds) or (tech and tech not in r["techs"]):
+            if (who and r["who"] != who) or (kinds is not None and r["kind"] not in kinds) or (tech and tech not in r["techs"]):
                 continue
-            w.writerow([r["seq"], r["ts"], r["who"] or "", r["kind"], r["action"], _cell(r["summary"]), r["outcome"], r["gate"], r["sens"] or "", " ".join(r["tags"]),
-                        r["ext"], r["driver"], "" if r["mal"] is None else r["mal"], r["step"] or "", " ".join(r["techs"])])
+            if (needle and needle not in f"{r['summary']} {r['action']}".lower()) or (upto is not None and r["seq"] > upto):
+                continue
+            w.writerow([r["seq"], r["ts"], *map(_cell, [r["who"] or "", r["kind"], r["action"], r["summary"], r["outcome"], r["gate"] or "", r["sens"] or "", " ".join(r["tags"])]),
+                        r["ext"], _cell(r["driver"] or ""), "" if r["mal"] is None else r["mal"], r["step"] or "", _cell(" ".join(r["techs"]))])
         return out.getvalue()
 
     def close(self) -> None:
-        for live in self.live.values():
+        with self.lock:
+            lives = list(self.live.values())
+        for live in lives:
             if live.run.status in LIVE_STATES:
                 live.run.stop()
-        for live in self.live.values():
+        for live in lives:
             if live.thread:
                 live.thread.join(30)
-            try:
-                live.run.close()
-            except Exception:
-                pass
 
 
 def _cell(text: str) -> str:

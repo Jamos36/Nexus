@@ -2,6 +2,7 @@
 pauses, accepts a slider change only while paused, stops on command; a finished run replays with scrubbing, filters, transcript and CSV; alerts show on Behavior
 and as lane badges; every screen works with the network cut. The Ops style (SCR-40) carries the banner and a marking on each item, dark only.
 Needs playwright and an installed Chrome; skipped otherwise. Marked `ui`."""
+import json
 import time
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from runs_support import ATTACKER, saved_run_with_alerts, start_server, stop_server, wait_for  # noqa: E402
+from runs_support import ATTACKER, saved_run_with_alerts, start_run, start_server, stop_server, wait_for  # noqa: E402
 
 pytestmark = pytest.mark.ui
 SCREENS = ["workplace", "org", "roles", "people", "normalweeks", "attackers", "ttp", "runs", "behavior"]
@@ -20,7 +21,7 @@ def world(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("runs-e2e")
     srv, port, call, path = start_server(tmp)
     saved = saved_run_with_alerts(path)
-    st, r = call("POST", "/api/runs", {"days": 1, "spend_cap_usd": 50})
+    st, r = start_run(call, days=1, spend_cap_usd=50)
     assert st == 200, r
     done = wait_for(call, r["run_id"], ("stopped",))
     with sync_playwright() as p:
@@ -149,8 +150,42 @@ def test_a_slider_changed_while_paused_is_logged_on_the_timeline(page, world):
     page.wait_for_selector("#lanes [data-patch]")
     page.wait_for_selector(f"#lanes .lane[data-agent={agent}] .mk.stress.edit[data-stressor=debt]")
     assert page.inner_text("#t-edits b") == "1"
+    page.wait_for_timeout(2500)  # a poll redraws the panel; the confirmation must survive it
+    assert "patch 1" in page.inner_text("#edit-msg")
+    n = event_total(page)
+    page.click("#resume")
+    until(lambda: event_total(page) > n + 5, 60)  # the run goes on under the edit
+    runs = world["call"]("GET", "/api/runs")[1]["runs"]
+    live = next(r for r in runs if r["status"] in ("running", "paused"))
+    got = world["call"]("GET", f"/api/runs/{live['run_id']}/events")[1]["events"]
+    edit = [e for e in got if e["kind"] == "stressor" and e["src"] == "paused_edit" and e["skind"] == "debt" and e["who"] == agent]
+    assert edit and edit[0]["lvl"] == 80  # the level the slider showed is the level the run applied
+    ids = [r.get_attribute("data-event") for r in page.query_selector_all("#events tr.ev")]
+    assert len(ids) == len(set(ids))  # polling after the resume added no row twice
+    page.click("#pause")
+    until(lambda: status(page) == 'paused', 60)
     page.click("#stop")
     until(lambda: status(page) == 'stopped', 60)
+
+
+def test_the_new_run_form_quotes_the_saved_scenario_and_a_stale_form_is_refused(page, world):
+    call = world["call"]
+    open_runs(page, world)
+    assert page.input_value("#run-limit") == "3600" and page.input_value("#run-model-key")
+    assert page.query_selector("#run-attack-day") is not None  # the one scripted profile has saved steps to move
+    before = len(call("GET", "/api/runs")[1]["runs"])
+    sc = call("GET", "/api/scenario")[1]["scenario"]
+    original = json.dumps(sc)
+    sc["run"]["models"]["tiers"]["key"] = "mock:changed-elsewhere"
+    try:
+        assert call("PUT", "/api/scenario", {"scenario": sc})[0] == 200
+        page.fill("#run-cap", "50")
+        page.click("#start-run")
+        until(lambda: "saved again" in page.inner_text("#run-error"))
+        assert len(call("GET", "/api/runs")[1]["runs"]) == before
+        page.errors[:] = [e for e in page.errors if "409" not in e]  # the browser logs the refusal this test provokes
+    finally:
+        call("PUT", "/api/scenario", {"scenario": json.loads(original)})
 
 
 def test_a_finished_run_replays_with_scrubbing_filters_transcript_and_csv(page, world):
@@ -194,7 +229,17 @@ def test_chat_search_print_and_draft_events_can_be_filtered_and_opened(page, wor
     assert page.inner_text("#row-count").split()[0] == str(sum(1 for e in api if e["kind"] == "draft"))
     page.click("#events tr.ev >> nth=0")
     page.wait_for_selector("#typed .typed")
-    assert page.inner_text("#typed .chip").split(": ")[1] in ("abandoned", "sent", "edited", "deleted")
+    first = page.get_attribute("#events tr.ev >> nth=0", "data-event")
+    typed = world["call"]("GET", f"/api/runs/{world['finished']}/event?id={first}")[1]["typed"]
+    shown = page.query_selector_all("#typed .typed")
+    assert [t.get_attribute("data-outcome") for t in shown] == [t["outcome"] for t in typed]  # the screen says what the run recorded
+    for t, el in zip(typed, shown):
+        assert el.query_selector(".chip").inner_text() == f"{t['surface']}: {t['outcome']}"
+        assert (t["text_deleted"] is None) == (el.query_selector(".deleted") is None)
+        if t["text_deleted"]:
+            assert t["text_deleted"] in el.query_selector(".deleted").inner_text()
+        if t["outcome"] == "abandoned":
+            assert "sent" not in el.query_selector(".chip").inner_text()
 
 
 def test_an_alert_shows_on_behavior_and_as_a_lane_badge_and_opens_its_evidence(page, world):
@@ -217,6 +262,10 @@ def test_an_alert_shows_on_behavior_and_as_a_lane_badge_and_opens_its_evidence(p
     page.click(f"#ev-{w1} button")
     page.wait_for_selector(f"#ev-{w1} [data-evidence]")
     page.click(f"input[data-review='{r1}']")
+    page.select_option("#a-sev", "critical")  # a filter change redraws the list; open evidence and the welfare confirmation stay as they were
+    page.select_option("#a-sev", "")
+    page.wait_for_selector(f"#ev-{w1} [data-evidence]")
+    assert not page.is_hidden(f"#ev-{r1}") and page.query_selector(f"#ev-{w1} button") is None
     page.reload()
     page.wait_for_selector("#b-run")
     page.select_option("#b-run", saved["run_id"])
@@ -234,6 +283,10 @@ def test_an_alert_shows_on_behavior_and_as_a_lane_badge_and_opens_its_evidence(p
     page.click("#lanes .lane[data-agent=e_eng1] .mk.alert >> nth=0")
     page.wait_for_selector("#drawer:not([hidden]) pre")
     assert "rule_id" in page.inner_text("#drawer")
+    page.click("#lanes .lane[data-agent=e_eng1] .badge")  # the badge goes to that run's alerts for that agent
+    page.wait_for_selector("#b-run")
+    until(lambda: page.input_value("#b-run") == saved["run_id"] and page.input_value("#a-who") == "e_eng1")
+    assert len(page.query_selector_all("#alerts tr[data-alert]")) == 2
 
 
 def test_run_screens_carry_the_banner_and_item_markings(page, world):
@@ -241,7 +294,7 @@ def test_run_screens_carry_the_banner_and_item_markings(page, world):
     open_runs(page, world)
     page.wait_for_selector("#run-list tr[data-run]")
     assert page.inner_text("#banner-top").startswith("CUI//SP-EXPT/SP-PRVCY/SP-SSEL") and page.inner_text("#banner-bottom").startswith("CUI//SP-EXPT/SP-PRVCY/SP-SSEL")
-    assert page.inner_text("#run-list tr[data-run] .mark").startswith("CUI//SP-PRVCY")
+    assert page.inner_text("#run-list tr[data-run] .mark") == "CUI//SP-EXPT/SP-PRVCY/SP-SSEL"
     page.click(f"tr[data-run='{world['finished']}'] .open-run")
     page.wait_for_selector("#events tr.ev")
     page.fill("#f-q", "bid-strategy")
@@ -257,6 +310,27 @@ def test_run_screens_carry_the_banner_and_item_markings(page, world):
     page.wait_for_selector("#alerts tr[data-alert]")
     assert {m.inner_text() for m in page.query_selector_all("#alerts tr[data-alert] .mark")} == {"CUI//SP-PRVCY"}
     assert page.inner_text("#banner-top").startswith("CUI//SP-EXPT")
+
+
+def test_a_replay_keeps_the_marking_it_ran_under_when_the_scenario_is_edited_later(page, world):
+    call = world["call"]
+    original = call("GET", "/api/scenario")[1]
+    edited = {**original["scenario"]}
+    edited["environment"] = {**edited["environment"], "shares": [{**sh, "tags": [t for t in sh.get("tags", []) if t not in ("ITAR", "EXPORT", "source-selection")]} for sh in edited["environment"]["shares"]]}
+    try:
+        st, saved = call("PUT", "/api/scenario", {"scenario": edited, "base_hash": original["hash"]})
+        assert st == 200, saved
+        open_runs(page, world)
+        page.wait_for_selector("#run-list tr[data-run]")
+        assert page.inner_text("#banner-top").startswith("CUI//SP-PRVCY // SYNTHETIC")  # the editable scenario no longer holds the controlled shares
+        assert page.inner_text(f"tr[data-run='{world['finished']}'] .mark") == "CUI//SP-EXPT/SP-PRVCY/SP-SSEL"
+        page.click(f"tr[data-run='{world['finished']}'] .open-run")
+        page.wait_for_selector("#events tr.ev")
+        assert page.inner_text("#banner-top").startswith("CUI//SP-EXPT/SP-PRVCY/SP-SSEL")
+        assert page.inner_text("#controls .mark") == "CUI//SP-EXPT/SP-PRVCY/SP-SSEL"
+    finally:
+        now = call("GET", "/api/scenario")[1]
+        call("PUT", "/api/scenario", {"scenario": original["scenario"], "base_hash": now["hash"]})
 
 
 def test_every_screen_loads_with_the_network_cut(page, world):

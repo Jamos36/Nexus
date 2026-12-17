@@ -7,7 +7,8 @@ import * as C from "./charts.js";
 import { runList, techChip } from "./runs.js";
 
 const HDR = { "Content-Type": "application/json" };
-const B = { id: null, runs: [], d: null, run: null, agent: null, sev: "", cat: "", who: "", timer: null };
+const B = { id: null, runs: [], d: null, run: null, agent: null, sev: "", cat: "", who: "", timer: null, gen: 0, open: new Set(), acked: new Set(), fills: new Map() };
+const ACTIVE = (r) => r && ["running", "paused", "created"].includes(r.status);
 const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3 };
 const WELFARE = (a) => ["W1", "W3"].includes(a.rule_id) || a.lane === "welfare";
 const day = (ts) => ts.slice(5, 10);
@@ -15,22 +16,32 @@ const day = (ts) => ts.slice(5, 10);
 export async function render(root, { rerender }) {
   clearInterval(B.timer);
   root.append(h("h2", null, "Behavior"));
+  B.gen++;
   B.runs = await runList();
+  if (S.sel.behaviorRun && B.runs.some((r) => r.run_id === S.sel.behaviorRun)) { // a lane badge on the Runs screen opens that run's alerts for that agent
+    Object.assign(B, { id: S.sel.behaviorRun, agent: S.sel.behaviorAgent, who: S.sel.behaviorAgent, sev: "", cat: "" });
+    S.sel.behaviorRun = S.sel.behaviorAgent = null;
+  }
   if (!B.runs.length) { root.append(h("p", { class: "note", id: "no-runs" }, "No runs yet. Start one on the Runs screen; its stress, signals and alerts appear here.")); return; }
   if (!B.runs.some((r) => r.run_id === B.id)) B.id = S.sel.run && B.runs.some((r) => r.run_id === S.sel.run) ? S.sel.run : B.runs[0].run_id;
   const sel = h("select", { id: "b-run", "aria-label": "Run" }, B.runs.map((r) => h("option", { value: r.run_id, selected: r.run_id === B.id }, `${r.run_id} (${r.status}, ${r.alerts} alerts)`)));
-  sel.addEventListener("change", () => { B.id = sel.value; B.agent = null; rerender(); });
+  sel.addEventListener("change", () => { B.id = sel.value; B.agent = null; B.who = ""; B.open.clear(); B.acked.clear(); B.fills.clear(); rerender(); });
   const body = h("div", { id: "b-body" });
-  root.append(h("div", { class: "toolbar" }, h("label", { class: "f", style: "width:420px" }, h("span", null, "Run"), sel), mark(personMarking()),
+  root.append(h("div", { class: "toolbar" }, h("label", { class: "f", style: "width:420px" }, h("span", null, "Run"), sel), mark(B.runs.find((r) => r.run_id === B.id)?.marking || personMarking()),
     h("span", { class: "muted" }, "Simulated people; scores are simulation aids, not diagnoses.")), body);
   await load(body, rerender);
-  if (B.runs.find((r) => r.run_id === B.id)?.status === "running" || B.runs.find((r) => r.run_id === B.id)?.status === "paused")
-    B.timer = setInterval(() => { if (!root.isConnected) clearInterval(B.timer); else load(body, rerender); }, 3000);
+  const gen = B.gen;
+  if (ACTIVE(B.run))
+    B.timer = setInterval(() => { if (!root.isConnected || gen !== B.gen || !ACTIVE(B.run)) clearInterval(B.timer); else load(body, rerender).catch(() => {}); }, 3000);
 }
 
 async function load(body, rerender) {
-  const [d, run] = await Promise.all([api(`/api/runs/${B.id}/behavior`), api(`/api/runs/${B.id}`)]);
+  const id = B.id, gen = B.gen;
+  const [d, run] = await Promise.all([api(`/api/runs/${id}/behavior`), api(`/api/runs/${id}`)]);
+  if (id !== B.id || gen !== B.gen) return; // an answer for a run or visit that is no longer on screen
   B.d = d; B.run = run;
+  S.banner = run.marking || null;
+  S.refreshBanner?.();
   if (!B.agent || !d.agents.some((a) => a.id === B.agent)) B.agent = d.agents[0]?.id;
   const keepScroll = body.scrollTop;
   body.replaceChildren(agentTable(rerender), alertSection(rerender), agentDetail(rerender));
@@ -61,37 +72,41 @@ function alertSection(rerender) {
   const rows = all.filter((a) => (!B.sev || a.severity === B.sev) && (!B.cat || a.category === B.cat) && (!B.who || a.person === B.who)).sort((x, y) => (SEV_ORDER[x.severity] ?? 9) - (SEV_ORDER[y.severity] ?? 9) || x.ts.localeCompare(y.ts));
   return h("section", { class: "panel" }, h("div", { class: "head-row" }, h("h3", { style: "margin:0" }, "Alerts across agents"),
     h("div", { class: "filter-row" }, mk("a-sev", "All severities", sevs, B.sev, "sev"), mk("a-cat", "All categories", cats, B.cat, "cat"),
-      mk("a-who", "All agents", B.d.agents.map((a) => ({ value: a.id, label: a.name })), B.who, "who"))),
+      mk("a-who", "All people", [...new Map(all.map((a) => [a.person, a.person_name])).entries()].map(([value, label]) => ({ value, label })), B.who, "who"))),
     rows.length ? h("div", { class: "nw-scroll" }, h("table", { id: "alerts" }, h("thead", null, h("tr", null, ["Severity", "Marking", "Time", "Agent", "Category", "Alert", "Source", "Indicator", "Evidence", "Reviewed"].map((c) => h("th", null, c)))),
       h("tbody", null, rows.flatMap((a) => alertRows(a, rerender)))))
       : h("p", { class: "note", id: "no-alerts" }, all.length ? "No alert matches these filters." : "No alerts in this run. Alerts come from the behavior analytics; start a run with Behavior analytics on."));
 }
 
 function alertRows(a, rerender) {
-  const name = B.d.agents.find((x) => x.id === a.person)?.name || a.person;
-  const out = h("div", { class: "evidence", id: `ev-${a.id}`, hidden: true });
-  const reveal = h("button", { class: "small show-evidence", "data-alert": a.id, onclick: async () => {
-    if (!out.hidden) { out.hidden = true; return; }
+  const name = a.person_name || a.person;
+  const out = h("div", { class: "evidence", id: `ev-${a.id}`, hidden: !B.open.has(a.id) });
+  const gate = () => out.replaceChildren(h("p", { class: "note" }, "This alert is about a simulated person's wellbeing. The agents are simulated; this is generated text, not a real person. Show it only if you need to review the alert."),
+    h("button", { class: "small", onclick: () => { B.acked.add(a.id); fill(); } }, "Show the evidence"));
+  const show = () => (WELFARE(a) && !B.acked.has(a.id) ? gate() : fill());
+  const reveal = h("button", { class: "small show-evidence", "data-alert": a.id, onclick: () => {
+    if (B.open.has(a.id)) { B.open.delete(a.id); out.hidden = true; return; }
+    B.open.add(a.id);
     out.hidden = false;
-    if (WELFARE(a) && !out.dataset.ack) {
-      out.replaceChildren(h("p", { class: "note" }, "This alert is about a simulated person's wellbeing. The agents are simulated; this is generated text, not a real person. Show it only if you need to review the alert."),
-        h("button", { class: "small", onclick: () => { out.dataset.ack = "1"; fill(); } }, "Show the evidence"));
-      return;
-    }
-    fill();
+    show();
   } }, `Show evidence (${a.evidence.length})`);
   async function fill() {
-    out.replaceChildren(h("p", { class: "note" }, "Loading..."));
-    const items = [];
-    for (const id of a.evidence.slice(0, 12)) {
-      try {
-        const r = await api(`/api/runs/${B.id}/event?id=${encodeURIComponent(id)}`);
-        const p = r.event.payload, text = p.text || p.body || p.query || p.subject || r.event.summary;
-        items.push(h("li", { "data-evidence": id }, h("span", { class: "mono muted" }, `${r.event.sim_ts.slice(5, 16).replace("T", " ")} ${r.event.action} `), h("span", null, String(text).slice(0, 400))));
-      } catch (e) { items.push(h("li", null, `event ${id}: ${e.message}`)); }
+    if (!B.fills.has(a.id)) {
+      out.replaceChildren(h("p", { class: "note" }, "Loading..."));
+      const items = [];
+      for (const id of a.evidence.slice(0, 12)) {
+        try {
+          const r = await api(`/api/runs/${B.id}/event?id=${encodeURIComponent(id)}`);
+          const p = r.event.payload, text = p.text || p.body || p.query || p.subject || r.event.summary;
+          items.push({ id, when: `${r.event.sim_ts.slice(5, 16).replace("T", " ")} ${r.event.action} `, text: String(text).slice(0, 2000) });
+        } catch (e) { items.push({ id: null, when: `event ${id}: ${e.message}`, text: "" }); }
+      }
+      B.fills.set(a.id, items);
     }
-    out.replaceChildren(h("ul", { class: "ev-list" }, items), a.evidence.length > 12 ? h("p", { class: "note" }, `${a.evidence.length - 12} more events behind this alert.`) : null);
+    out.replaceChildren(h("ul", { class: "ev-list" }, B.fills.get(a.id).map((i) => h("li", i.id ? { "data-evidence": i.id } : null, h("span", { class: "mono muted" }, i.when), h("span", null, i.text)))),
+      a.evidence.length > 12 ? h("p", { class: "note" }, `${a.evidence.length - 12} more events behind this alert.`) : null);
   }
+  if (B.open.has(a.id)) show();
   const review = h("input", { type: "checkbox", checked: a.reviewed, "aria-label": "Reviewed", "data-review": a.id });
   review.addEventListener("change", async () => { await api(`/api/runs/${B.id}/alerts/${a.id}/review`, { method: "POST", headers: HDR, body: JSON.stringify({ reviewed: review.checked }) }); rerender(); });
   return [h("tr", { "data-alert": a.id, class: a.reviewed ? "done" : "" },
