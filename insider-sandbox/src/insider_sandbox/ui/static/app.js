@@ -8,6 +8,8 @@ import * as people from "./people.js";
 import * as attackers from "./attackers.js";
 import * as ttp from "./ttp.js";
 import * as normalweeks from "./normalweeks.js";
+import * as runs from "./runs.js";
+import * as behavior from "./behavior.js";
 
 const SCREENS = [
   { id: "workplace", label: "Workplace", mod: workplace },
@@ -17,8 +19,9 @@ const SCREENS = [
   { id: "normalweeks", label: "Normal weeks", mod: normalweeks, count: () => (S.sc.tasking || []).length + (S.sc.surges || []).length + (S.sc.travel || []).length },
   { id: "attackers", label: "Attackers", mod: attackers, count: () => (S.sc.attackers || []).filter((a) => a.mode !== "none").length },
   { id: "ttp", label: "TTP library", mod: ttp },
+  { id: "runs", label: "Runs", mod: runs },
+  { id: "behavior", label: "Behavior", mod: behavior },
 ];
-const LATER = ["Runs", "Behavior"]; // built in the next part of the plan
 
 const el = {
   top: h("div", { class: "banner", id: "banner-top" }),
@@ -54,7 +57,7 @@ function header() {
 function nav() {
   el.nav.replaceChildren(...SCREENS.map((s) => h("a", { role: "link", tabindex: 0, "aria-current": s.id === S.view ? "page" : false, "data-screen": s.id,
     onclick: () => go(s.id), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") go(s.id); } }, s.label, s.count ? h("span", { class: "count" }, s.count()) : null)),
-  h("div", { class: "later" }, "Next part", LATER.map((l) => h("div", null, l))));
+);
 }
 
 export function toast(msg, err) {
@@ -69,7 +72,7 @@ export function render() {
   const screen = SCREENS.find((s) => s.id === S.view) || SCREENS[0];
   const pane = h("div");
   const wasDirty = S.dirty;
-  screen.mod.render(pane, { rerender: render });
+  screen.mod.render(pane, { rerender: render })?.catch?.((e) => pane.append(h("p", { class: "status-bad", role: "alert" }, "Cannot draw this screen: " + e.message)));
   if (!wasDirty) S.saved = JSON.stringify(S.sc); // rendering fills empty containers; that is not an edit
   el.main.replaceChildren(h("div", { id: "problems" }), pane);
   banner(); header(); nav(); problemsPanel();
@@ -80,4 +83,4 @@ onChange(() => { header(); nav(); banner(); problemsPanel(); });
 window.addEventListener("beforeunload", (e) => { if (S.dirty) e.preventDefault(); });
 
 document.body.append(el.top, el.head, el.nav, el.main, el.bot);
-load().then(() => { S.view = location.hash.slice(1) || "workplace"; render(); }).catch((e) => { el.main.textContent = "Cannot load the scenario: " + e.message; });
+load().then(() => { const [v, id] = (location.hash.slice(1) || "workplace").split("/"); S.view = v; if (v === "runs") runs.openFromHash(id, () => {}); render(); }).catch((e) => { el.main.textContent = "Cannot load the scenario: " + e.message; });

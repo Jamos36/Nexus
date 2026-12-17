@@ -137,8 +137,25 @@ Roles, People (persona, personal data, stressor sliders), Attackers (scripted, g
 (ATT&CK Enterprise v20.1 and ATLAS 2026.11, `ui/static/ttp_library.json`, rebuilt with `tools/build_ttp_library.py`). The server binds to
 127.0.0.1, refuses other hosts and origins, validates every save with the scenario schema and keeps each saved version in `<file>.versions/`.
 Stressor sliders use the same 0–100 scale as the stored `stress[].level` values. The Ops style carries a
-classification banner (the roll-up of the scenario's markings) and a marking on each item; it is dark only. Runs and Behavior are the next part.
+classification banner (the roll-up of the scenario's markings) and a marking on each item; it is dark only.
 `pytest -m ui` drives the editor in Chrome and needs `playwright` (skipped otherwise).
+
+### Runs and Behavior screens
+
+**Runs** starts a run from a frozen copy of the scenario, and watches or replays it. The form takes simulated workdays (1 to 60), a required spend cap in US dollars
+and an optional real-time limit (at least 1 s); a scenario that names a paid model is refused unless the key and spend limit are set (see below). One run is live at a time.
+A run lives in `<scenario>.runs/<run-id>/` (`run.db` events, `scenario.yaml` the frozen copy, `run.json`, and `reviews.json` for alert reviews), so a finished run replays from
+saved events with no model. The live view has a simulated clock, one lane per agent with attack steps (technique chips, ATT&CK and ATLAS) and alert badges, kind and person
+filters, an event drawer (typed text of chat, search, print and draft events, the agent's transcript step, detail JSON), plots, the planned, seen and detected attack trace, and CSV export of the
+filtered events. Pause, Resume and Stop take effect at the next tick, and the spend cap and real-time limit are checked at the same boundary, so a run can overshoot either
+by one tick of calls. Stressor sliders unlock only while paused; each change is a numbered patch and a timeline event. The view shows ground truth (the attacker, hidden stress), so it is an operator view, not a defender feed.
+
+**Behavior** shows per agent the stress load against the concern signals, wellbeing and grievance, activity counts and alerts with their evidence, and one alert list across agents with severity, category and agent filters.
+Welfare alerts (W1, W3) show their evidence only after a second click that says the agents are simulated. Reviewed marks persist in `reviews.json`. The screen reads `behavior.*` events, which the run writes only with
+Behavior analytics switched on in the new-run form.
+
+The server adds `GET /api/runs`, `/api/runs/<id>`, `/events`, `/event/<id>`, `/trace`, `/behavior`, `/export.csv` and `POST /api/runs`, `/api/runs/<id>/{pause,resume,stop,edit}` and `/alerts/<id>/review`. The page polls once a second while a run is active.
+`pytest -m ui` also covers these screens (`tests/test_ui_runs_e2e.py`, `tests/test_ui_runs_server.py`).
 
 ## Commands
 
