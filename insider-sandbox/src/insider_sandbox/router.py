@@ -2,14 +2,17 @@
 
 Responses are cached by request hash. Spend counts cached replies too, so a replay hits the same cap at the same point. A run records through the cache; a replay reads only from it, so it reproduces without any model.
 The router sends no sampling parameters: variety comes from persona and seed, and Haiku 5.5 rejects non-default sampling.
+Every call, cached or not, also writes one `model_calls` row (who asked, model, tokens, wall-clock latency), which the Model usage screen reads.
 """
 from __future__ import annotations
 
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 from . import settings, spend
 from .bus import Store
@@ -17,6 +20,16 @@ from .util import canonical, sha256_hex
 
 
 log = logging.getLogger(__name__)
+
+
+# Providers that cost nothing per token through this sandbox: the offline stand-in, a model on this computer, and a subscription login.
+# Their calls count $0 whatever the scenario's pricing table says; the example scenario prices its mock tiers, which made a run on free
+# models show dollars it never spent. An openai: endpoint may be a paid service, so a price the table gives it still counts.
+UNMETERED = frozenset({"mock", "ollama", "claudecli"})
+
+
+def metered(model_spec: str) -> bool:
+    return model_spec.partition(":")[0] not in UNMETERED
 
 
 class BudgetExceeded(Exception):
@@ -193,14 +206,28 @@ class ModelRouter:
         self.calls = self.hits = 0
         self._lock = threading.Lock()
         store.db.execute("create table if not exists llm_cache(k text primary key, json text)")
+        # latency_ms is null for a cached reply, where no model ran. who is an agent id or a helper's name, such as "web page writer".
+        store.db.execute("create table if not exists model_calls(n integer primary key autoincrement, wall_ts text not null, who text, model text not null,"
+                         " input_tokens integer, output_tokens integer, latency_ms real, cached integer not null, outcome text not null)")
 
-    def complete(self, model_spec: str, system: str, messages: list[dict]) -> dict:
-        return self._complete(model_spec, system, messages)
+    def complete(self, model_spec: str, system: str, messages: list[dict], who: str | None = None) -> dict:
+        return self._complete(model_spec, system, messages, who=who)
 
-    def complete_json(self, model_spec: str, system: str, messages: list[dict], schema: dict, attempt: int) -> dict:
-        return self._complete(model_spec, system, messages, schema, attempt)
+    def complete_json(self, model_spec: str, system: str, messages: list[dict], schema: dict, attempt: int, who: str | None = None) -> dict:
+        return self._complete(model_spec, system, messages, schema, attempt, who=who)
 
-    def _complete(self, model_spec: str, system: str, messages: list[dict], schema: dict | None = None, attempt: int = 0) -> dict:
+    def price(self, model_spec: str) -> dict:
+        """USD per million tokens this router charges: the scenario's table for a metered provider, nothing for a free one."""
+        p = self.pricing.get(model_spec) if metered(model_spec) else None
+        return p or {"input": 0.0, "output": 0.0}
+
+    def _log(self, who, model_spec, out, latency_s, cached, outcome) -> None:
+        out = out or {}
+        self.store.put("insert into model_calls(wall_ts, who, model, input_tokens, output_tokens, latency_ms, cached, outcome) values(?,?,?,?,?,?,?,?)",
+                       (datetime.now(timezone.utc).isoformat(timespec="milliseconds"), who, model_spec, out.get("input_tokens"), out.get("output_tokens"),
+                        None if latency_s is None else round(latency_s * 1000, 1), int(cached), outcome))
+
+    def _complete(self, model_spec: str, system: str, messages: list[dict], schema: dict | None = None, attempt: int = 0, who: str | None = None) -> dict:
         request = {"model": model_spec, "system": system, "messages": messages}
         if schema is not None:
             request.update(schema=schema, attempt=attempt)
@@ -215,16 +242,23 @@ class ModelRouter:
                 raise CacheMiss(f"no cached response for request {key[:12]} (model {model_spec})")
             provider, _, name = model_spec.partition(":")
             selected = self.providers[provider]
-            if schema is not None and not isinstance(selected, MockProvider):
-                out = selected.complete(name or model_spec, system, messages, schema=schema)
-            else:
-                out = selected.complete(name or model_spec, system, messages)
+            t0 = time.perf_counter()
+            try:
+                if schema is not None and not isinstance(selected, MockProvider):
+                    out = selected.complete(name or model_spec, system, messages, schema=schema)
+                else:
+                    out = selected.complete(name or model_spec, system, messages)
+            except BaseException as e:
+                self._log(who, model_spec, None, time.perf_counter() - t0, False, f"error: {type(e).__name__}")
+                raise
+            latency = time.perf_counter() - t0
             with self._lock:
                 self.store.put("insert or ignore into llm_cache values(?,?)", (key, json.dumps(out)))
-        price = self.pricing.get(model_spec, {"input": 0.0, "output": 0.0})
+        price = self.price(model_spec)
         with self._lock:
             self.calls += 1
             self.spent += (out["input_tokens"] * price["input"] + out["output_tokens"] * price["output"]) / 1e6
+        self._log(who, model_spec, out, None if row else latency, bool(row), "ok")
         out = {**out, "llm_call_id": "llm-" + key[:12], "cached": bool(row)}
         return out
 

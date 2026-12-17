@@ -29,8 +29,8 @@ class _LazyRouter:
     def __init__(self, get):
         self._get = get
 
-    def complete(self, model, system, messages):
-        return self._get().complete(model, system, messages)
+    def complete(self, model, system, messages, who=None):
+        return self._get().complete(model, system, messages, who=who)
 
 
 def workplace_plugins(scenario: dict, get_router) -> list:

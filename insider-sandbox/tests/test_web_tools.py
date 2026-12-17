@@ -192,11 +192,10 @@ def test_pages_are_written_by_the_cheapest_model_and_a_replay_reuses_them_withou
     pages = [e for e in run.events() if e["action"] == "web.search"]
     assert prov.calls >= 1 and any(p["payload"]["result_count"] == 1 for p in pages)
     before = prov.calls
-    spent = run.router.spent
     rep = engine.replay(run)
     rep.run_sync()
     assert engine.events_digest(rep.events()) == engine.events_digest(run.events())
-    assert spent > 0 and rep.router.calls == rep.router.hits
+    assert run.router.calls > run.router.hits and rep.router.calls == rep.router.hits
     assert prov.calls == before  # the replay made no model call
 
 

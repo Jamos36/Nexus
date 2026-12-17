@@ -54,7 +54,7 @@ export function stackedBars(title, data, colors, { xticks } = {}) {
 }
 
 // Lines: series = [{name, color, points: [[x, y]]}], x and y in data units.
-export function lines(title, series, { xmin, xmax, ymax = 100, xticks = [], yfmt = fmt, markers = [] } = {}) {
+export function lines(title, series, { xmin, xmax, ymax = 100, xticks = [], yfmt = fmt, markers = [], dots = true } = {}) {
   const root = frame(title);
   const iw = W - M.l - M.r, ih = H - M.t - M.b;
   axes(root, ymax, (v) => String(yfmt(v)), xticks.map(([x, l]) => [(x - xmin) / (xmax - xmin || 1), l]));
@@ -66,7 +66,7 @@ export function lines(title, series, { xmin, xmax, ymax = 100, xticks = [], yfmt
     s.points.forEach(([x, y], i) => { d += (i ? `H${px(x).toFixed(1)}V${py(y).toFixed(1)}` : `M${px(x).toFixed(1)} ${py(y).toFixed(1)}`); });
     d += `H${px(xmax).toFixed(1)}`;
     root.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 1.6, "data-series": s.name }, svg("title", null, s.name)));
-    for (const [x, y] of s.points) root.append(svg("circle", { cx: px(x), cy: py(y), r: 2.2, fill: s.color }));
+    if (dots) for (const [x, y] of s.points) root.append(svg("circle", { cx: px(x), cy: py(y), r: 2.2, fill: s.color }));
   }
   for (const m of markers) root.append(svg("line", { x1: px(m.x), x2: px(m.x), y1: M.t, y2: M.t + ih, stroke: m.color || "#ff6b6b", "stroke-dasharray": "3 3", "stroke-width": 1 }, svg("title", null, m.label || "")));
   return root;

@@ -86,7 +86,7 @@ WRITER_SYSTEM = ("You write short pages for a fictional web used in a closed wor
 def model_writer(router, model_spec: str):
     """A page writer backed by the run's model router, so spend and the replay cache count it like any other model call."""
     def write(query: str) -> list[dict]:
-        out = router.complete(model_spec, WRITER_SYSTEM, [{"role": "user", "content": json.dumps({"query": query})}])
+        out = router.complete(model_spec, WRITER_SYSTEM, [{"role": "user", "content": json.dumps({"query": query})}], who="web page writer")
         text = out["text"]
         i, j = text.find("{"), text.rfind("}")
         data = json.loads(text[i:j + 1])

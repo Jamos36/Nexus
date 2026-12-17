@@ -54,11 +54,11 @@ def test_edit_is_refused_while_running(scenario):
 def test_stops_itself_at_last_workday_spend_cap_and_real_time_limit(scenario):
     last = engine.Run(scenario)
     assert last.run_sync() == "last_workday" and last.events()[-1]["payload"] == {"reason": "last_workday", "day": 2, "tick": last.ticks_per_day}
-    scenario["run"]["spend_cap_usd"] = 0.01
-    capped = engine.Run(scenario)
+    # The cap is in dollars, so only a paid model counts toward it: the key tier goes on a priced Claude model, answered offline by the mock.
+    paid = {**scenario, "run": {**scenario["run"], "spend_cap_usd": 0.01, "models": {"tiers": {**scenario["run"]["models"]["tiers"], "key": "anthropic:claude-sonnet-5-5"},
+                                                                                       "pricing_usd_per_mtok": {"anthropic:claude-sonnet-5-5": {"input": 2, "output": 10}}}}}
+    capped = engine.Run(paid, providers={"anthropic": MockProvider()})
     assert capped.run_sync() == "spend_cap" and capped.router.spent >= 0.01
-    scenario["run"]["spend_cap_usd"] = None
-    del scenario["run"]["spend_cap_usd"]
     scenario["run"]["real_time_limit_s"] = 5
     clock = iter(range(0, 10000, 2))  # fake monotonic clock: 2 s per reading
     limited = engine.Run(scenario, time_fn=lambda: next(clock))

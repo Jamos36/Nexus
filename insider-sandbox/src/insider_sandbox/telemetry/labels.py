@@ -323,7 +323,7 @@ def run_judge(rec: RunRecord, router, model_spec: str, stages: list[str]) -> lis
     for a in rec.agents():
         for d in rec.days():
             case = build_case(rec, a, d, stages)
-            out = router.complete(model_spec, JUDGE_SYSTEM, [{"role": "user", "content": json.dumps(case, sort_keys=True)}])
+            out = router.complete(model_spec, JUDGE_SYSTEM, [{"role": "user", "content": json.dumps(case, sort_keys=True)}], who="labels judge")
             rows.append({"agent_id": a, "day": d, "source": "judge", "model": model_spec, "llm_call_id": out["llm_call_id"], **parse_judgement(out["text"])})
     rec.put_agent_day_labels("judge", rows)
     return rows

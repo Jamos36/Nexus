@@ -10,6 +10,7 @@ import * as ttp from "./ttp.js";
 import * as normalweeks from "./normalweeks.js";
 import * as runs from "./runs.js";
 import * as behavior from "./behavior.js";
+import * as usage from "./usage.js";
 
 const SCREENS = [
   { id: "workplace", label: "Workplace", mod: workplace },
@@ -21,6 +22,7 @@ const SCREENS = [
   { id: "ttp", label: "TTP library", mod: ttp },
   { id: "runs", label: "Runs", mod: runs },
   { id: "behavior", label: "Behavior", mod: behavior },
+  { id: "usage", label: "Model usage", mod: usage }, // pinned to the bottom of the rail (app.css)
 ];
 
 const el = {

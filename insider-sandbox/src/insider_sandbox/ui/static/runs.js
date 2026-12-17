@@ -15,7 +15,7 @@ const V = {}; // named containers of the open view
 const ACTIVE = (d) => d && (d.status === "running" || d.status === "paused" || d.status === "created");
 const hhmm = (ts) => ts.slice(11, 16);
 const mins = (ts) => Number(ts.slice(11, 13)) * 60 + Number(ts.slice(14, 16));
-const money = (v) => (v == null ? "n/a" : "$" + Number(v).toFixed(v < 1 ? 4 : 2));
+const money = (v) => (v == null ? "n/a" : "$" + Number(v).toFixed(v > 0 && v < 1 ? 4 : 2));
 const dur = (s) => (s == null ? "n/a" : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 const chipClass = (t) => (t.startsWith("AML.") ? "atlas" : "attack");
 export const techChip = (t) => h("span", { class: `chip ${chipClass(t)}`, "data-technique": t }, t);
@@ -271,7 +271,8 @@ function paintTiles(D) {
   V.tiles.replaceChildren(
     tile("Simulated clock", clock, d.status === "stopped" || d.status === "failed" ? d.stop_reason : `${d.days} workdays, ${d.workday.join("-")}`, "t-clock"),
     tile("Events", String(vis.length), `${(vis.length / hours).toFixed(1)} per simulated hour`, "t-events"),
-    tile("Spend", `${money(d.spent_usd)}`, `cap ${money(d.spend_cap_usd)} | ${d.calls ?? 0} calls, ${d.cached_calls ?? 0} cached`, "t-spend", bar),
+    tile("Spend", `${money(d.spent_usd)}`, `${(d.paid_models || []).length ? `cap ${money(d.spend_cap_usd)}` : "free models; nothing billed"} | ${d.calls ?? 0} calls, ${d.cached_calls ?? 0} cached`, "t-spend",
+      [h("a", { class: "lnk", id: "t-usage", onclick: () => S.go?.("usage") }, "Usage by agent"), bar]),
     tile("Real time", dur(d.elapsed_s), d.real_time_limit_s ? `limit ${dur(d.real_time_limit_s)}` : "no limit", "t-real"),
     tile("Alerts", String(d.alerts ?? 0), `${R.ev.reduce((n, e) => n + (e.judged?.length || 0), 0)} scored signals`, "t-alerts"),
     tile("Attack trace", `${t.seen.length} seen`, `${plannedSteps} planned | ${t.detected.length} detected`, "t-trace"),

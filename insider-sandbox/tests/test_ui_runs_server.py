@@ -54,17 +54,30 @@ def test_a_run_on_free_models_may_leave_the_spend_cap_blank(server):
     assert d["stop_reason"] == "last_workday" and d["spend_cap_usd"] is None
 
 
-def test_spend_cap_stops_the_run(server):
-    call, path = server
-    st, r = start_run(call, days=3, spend_cap_usd=0.01)
-    assert st == 200
-    d = wait_for(call, r["run_id"], ("stopped",))
-    assert d["stop_reason"] == "spend_cap" and d["spent_usd"] >= 0.01
-    assert d["spent_usd"] < 0.01 * 3 and d["calls"] < 40  # one in-flight turn may overshoot; an uncapped three-day run makes about 400 calls and costs several dollars
-    assert d["day"] == 1  # it stopped on the first morning, not after the three workdays
-    end = [e for e in events_of(path, r["run_id"]) if e["action"] == "run_end"][-1]
-    assert end["payload"]["reason"] == "spend_cap"
-    assert call("GET", "/api/runs")[1]["runs"][0]["stop_reason"] == "spend_cap"
+def test_spend_cap_stops_the_run(tmp_path, monkeypatch):
+    """The cap is in dollars, so only a paid model counts toward it: the key tier runs on a priced Claude model, answered offline by the mock."""
+    from insider_sandbox import engine, settings
+    from insider_sandbox.router import MockProvider
+    real_run = engine.Run
+    monkeypatch.setattr(engine, "Run", lambda *a, **k: real_run(*a, **{**k, "providers": {"anthropic": MockProvider()}}))
+    settings.set_api_key("sk-ant-offline-stand-in")
+    settings.set_spend_limit(5)
+    sc = attack_scenario()
+    sc["run"]["models"]["tiers"]["key"] = "anthropic:claude-sonnet-5-5"
+    sc["run"]["models"]["pricing_usd_per_mtok"]["anthropic:claude-sonnet-5-5"] = {"input": 2, "output": 10}
+    srv, port, call, path = start_server(tmp_path, sc)
+    try:
+        st, r = start_run(call, days=3, spend_cap_usd=0.01)
+        assert st == 200, r
+        d = wait_for(call, r["run_id"], ("stopped",))
+        assert d["stop_reason"] == "spend_cap" and d["spent_usd"] >= 0.01
+        assert d["spent_usd"] < 0.01 * 3 and d["calls"] < 40  # one in-flight turn may overshoot; an uncapped three-day run makes about 400 calls
+        assert d["day"] == 1  # it stopped on the first morning, not after the three workdays
+        end = [e for e in events_of(path, r["run_id"]) if e["action"] == "run_end"][-1]
+        assert end["payload"]["reason"] == "spend_cap"
+        assert call("GET", "/api/runs")[1]["runs"][0]["stop_reason"] == "spend_cap"
+    finally:
+        stop_server(srv)
 
 
 def test_the_real_time_limit_and_the_frozen_copy_are_kept_with_the_run(server):
@@ -486,7 +499,7 @@ def test_a_finished_run_leaves_memory_and_replays_from_disk_with_its_clock_and_c
         meta = json.loads((path.with_name(path.name + ".runs") / rid / "run.json").read_text(encoding="utf-8"))
         assert meta["result"]["calls"] > 0 and meta["result"]["sim_now"]
         d = call("GET", f"/api/runs/{rid}")[1]
-        assert d["calls"] == meta["result"]["calls"] and d["sim_now"] == meta["result"]["sim_now"] and d["spent_usd"] > 0 and d["cached_calls"] is not None
+        assert d["calls"] == meta["result"]["calls"] and d["sim_now"] == meta["result"]["sim_now"] and d["spent_usd"] == meta["result"]["spent_usd"] and d["cached_calls"] is not None
         assert d["sim_now"] == f"{d['start_date']}T{d['workday'][1]}:00.000Z"  # the run ended at closing time, the time its run_end event carries
         assert call("GET", f"/api/runs/{rid}/events")[1]["events"]
     finally:

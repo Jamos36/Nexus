@@ -158,7 +158,9 @@ The built-in catalog has 12 home and work stressors, and a scenario can add defi
 
 `Run.pause()`, `edit(ops)` (only while paused or before start; stored as numbered patch with simulated time and applied at the tick
 boundary), `resume()`, `stop()`. A run also stops itself at `last_workday`, `spend_cap` (the scenario's own cap, at its pricing table),
-`real_time_limit` or `spend_limit` (your spend limit for paid calls, below).
+`real_time_limit` or `spend_limit` (your spend limit for paid calls, below). Only metered models count toward spend: the offline
+`mock:` stand-in, `ollama:` and `claudecli:` count $0 whatever the pricing table says, and an `openai:` endpoint counts only at a price
+the table gives it, since an endpoint may be a paid service. A run saved earlier on free models only reads $0 too.
 `engine.replay(run)` reapplies the patches at the same boundaries and answers every model call from the response cache; a missing cache
 entry stops it with `cache_miss`. Edit paths address list items by id: `employees[id=e_pm].persona.home_life`.
 
@@ -188,7 +190,8 @@ use of the same key is not seen. Replays read the response cache and never call 
 
 ## Running on free models: Ollama or any OpenAI-compatible endpoint
 
-Both go through Pydantic AI (`pip install -e ".[models]"`) and cost nothing here: no key, no spend limit and no dollar cap are needed.
+Both go through Pydantic AI (`pip install -e ".[models]"`) and cost nothing here: no key, no spend limit and no dollar cap are needed,
+and a run's Spend reads $0 for them (see the Model usage screen for what they did instead).
 Settings live in the UI (the "Models for the attacker and judge" panel above the new-run form) or on the command line:
 
 ```
@@ -265,7 +268,7 @@ scenario was saved again since the form opened. It takes simulated workdays (1 t
 saved scenario or 3600), a model per tier (the run uses these, not the saved ones), and the attacker profile: with several saved profiles you choose one, "none" runs the baseline with no attacker and
 no turning, and a scripted profile can start its saved steps on a later attack day (blank keeps the saved timing). A paid model needs a positive price per million tokens in the scenario
 as well as the key and spend limit (see below), or the cap could not hold. One run is live at a time. A run that dies with an error ends as failed with a short reason; its controls are refused.
-A run lives in `<scenario>.runs/<run-id>/` (`run.db` events, `scenario.yaml` the frozen copy, `run.json`, and `reviews.json` for alert reviews), so a finished run replays from
+A run lives in `<scenario>.runs/<run-id>/` (`run.db` events, `scenario.yaml` the frozen copy, `run.json`, `reviews.json` for alert reviews, and `machine.jsonl`, this computer's load read every five seconds while the run was live), so a finished run replays from
 saved events with no model. The live view has a simulated clock, one lane per agent with attack steps (technique chips, ATT&CK and ATLAS) and alert badges, kind and person
 filters, an event drawer (typed text of chat, search and draft events, and the recorded detail of a print, the agent's transcript step, detail JSON), plots, the planned, seen and detected attack trace, and CSV export of the
 filtered events (the export uses the table's search, scrub position, kinds and lane selection). Pause, Resume and Stop take effect at the next tick, and the spend cap and real-time limit are checked at the same boundary, so a run can overshoot either
@@ -275,7 +278,16 @@ by one tick of calls. Stressor sliders, custom stressors, Reset and the monitori
 Welfare alerts (W1, W3) show their evidence only after a second click that says the agents are simulated. Reviewed marks persist in `reviews.json`. The screen reads `behavior.*` events, which the run writes only with
 Behavior analytics switched on in the new-run form.
 
-The server adds `GET /api/runs`, `/api/runs/form`, `/api/runs/<id>`, `/events` (read in pages, `since` and `limit`), `/event?id=<event id>`, `/trace`, `/behavior`, `/export.csv` and `POST /api/runs`, `/api/runs/<id>/{pause,resume,stop,edit}` and `/alerts/<id>/review`.
+**Model usage** (the last item in the left rail) answers how much each agent uses its model and how busy this computer is. For the chosen run it shows,
+per agent and helper (the web page writer and the behavior judge also call models) and per model: calls, cached and failed calls, input and output tokens,
+each one's share of the tokens, average and 95th-percentile latency, and output tokens per second. Totals add the average number of calls in flight (time spent
+waiting on a model over the run's real time), and Spend. Charts show tokens per slice of real time by agent, and this computer's CPU, memory, GPU and GPU memory
+during the run. A panel above reads this computer now, every three seconds: CPU and memory (Windows and Linux), NVIDIA GPUs through `nvidia-smi`, and the
+models Ollama holds with how much of each sits in GPU memory (`/api/ps`). Each model call writes one row to `model_calls` in `run.db` (who asked, model, tokens,
+latency, cached); a run saved before that table existed shows its agent turns from their transcripts, without timing. A run on the offline mock model says so:
+it calls no model, so its calls show no latency or speed, and its token counts are estimates.
+
+The server adds `GET /api/runs`, `/api/runs/form`, `/api/runs/<id>`, `/events` (read in pages, `since` and `limit`), `/event?id=<event id>`, `/trace`, `/behavior`, `/usage`, `/export.csv`, `GET /api/machine` and `POST /api/runs`, `/api/runs/<id>/{pause,resume,stop,edit}` and `/alerts/<id>/review`.
 The Runs screen polls once a second and Behavior every three seconds while a run is active, and both stop when it ends. A print event opens with its recorded detail only; typed text is shown for drafts, chat and search, from the typed-text record.
 `tests/test_ui_runs_server.py` runs without a browser as part of plain `pytest`; the browser journeys in `tests/test_ui_runs_e2e.py` need Chrome and run with `pytest -m ui`.
 

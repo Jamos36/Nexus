@@ -1,7 +1,7 @@
 """Models reached through Pydantic AI: Ollama on this computer, or any OpenAI-compatible endpoint (base URL, model name, optional key).
 
-Neither costs money through this sandbox, so the router prices them from the scenario's table (zero when absent) and the Anthropic
-spend ledger is never touched. pydantic_ai is an optional install (`pip install -e .[models]`); it is imported when a call is made.
+Neither costs money through this sandbox: the router counts Ollama at zero, an endpoint at the scenario table's price when it gives one
+(an endpoint may be a paid service) and zero otherwise, and the Anthropic spend ledger is never touched. pydantic_ai is an optional install (`pip install -e .[models]`); it is imported when a call is made.
 """
 from __future__ import annotations
 

@@ -17,11 +17,12 @@ from urllib.parse import parse_qs, urlparse
 
 import yaml
 
-from .. import chimera, engine
+from .. import chimera, engine, usage
 from .. import scenario as sc_mod
 from .runs import RunError, RunManager
 
 STATIC = Path(__file__).parent / "static"
+CPU = usage.CpuMeter()  # one meter for the server, so each reading of /api/machine measures CPU use since the one before
 class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = False  # on Windows SO_REUSEADDR lets a second editor bind the same port and answer some requests
     runs = None
@@ -161,6 +162,8 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
             try:
                 if path == "/api/settings/models":
                     return self._json(200, model_settings())
+                if path == "/api/machine":
+                    return self._json(200, usage.machine_snapshot(CPU))
                 if path == "/api/scenario":
                     return self._json(200, store.read())
                 if path == "/api/history":
@@ -196,6 +199,8 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
                     return self._json(200, runs.trace(rid))
                 if what == "behavior":
                     return self._json(200, runs.behavior(rid))
+                if what == "usage":
+                    return self._json(200, runs.usage(rid))
                 if what == "export.csv":
                     kinds = None if one("kinds") is None else set(filter(None, one("kinds").split(",")))
                     upto = int(one("upto")) if one("upto") else None

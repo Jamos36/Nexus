@@ -109,7 +109,7 @@ class RouterLLMClient:
     async def complete(self, messages, *, tools=None, temperature=0.0, max_tokens=None, seed=None):
         system = "\n".join(m.content for m in messages if m.role == "system")
         msgs = [{"role": m.role, "content": m.content} for m in messages if m.role != "system"]
-        out = await asyncio.to_thread(self.router.complete, self.model_id, system, msgs)
+        out = await asyncio.to_thread(self.router.complete, self.model_id, system, msgs, who="MOLE judge")
         return self.mole.llm.ChatResponse(content=out["text"], usage=self.mole.llm.TokenUsage(out["input_tokens"], out["output_tokens"]), backend=self.backend, model_id=self.model_id)
 
 

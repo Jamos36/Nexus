@@ -1,7 +1,8 @@
 """Runs for the local browser app: start a run from a frozen copy of the scenario, control it, and read its saved events.
 
 One run is one folder `<scenario file>.runs/<run id>/` holding `run.db` (the engine's own store), `scenario.yaml` (the frozen copy), `run.json`
-(the settings it started with and how it ended) and `reviews.json` (alerts a person marked reviewed). A live run is an `engine.Run` in this process;
+(the settings it started with and how it ended), `reviews.json` (alerts a person marked reviewed) and `machine.jsonl` (this computer's load,
+read every few seconds while the run was live). A live run is an `engine.Run` in this process;
 a finished one is read from its `run.db`, so the live view and the replay draw from the same rows.
 
 The operator view shows ground truth (who is the attacker, which step, the hidden stress). It is for the person running the simulation, never a defender feed.
@@ -22,9 +23,10 @@ from pathlib import Path
 
 import yaml
 
-from .. import engine, settings
+from .. import engine, settings, usage
 from .. import scenario as sc_mod
 from ..bus import Store
+from ..router import metered
 from ..spend import PaidCallRefused
 
 LIVE_STATES = ("created", "running", "paused")
@@ -184,6 +186,7 @@ class Live:
         self.ended: float | None = None
         self.guard = threading.RLock()  # readers hold it while they use the engine's store; handover closes the store only after they let go
         self.closed = False
+        self.load: usage.LoadRecorder | None = None
 
 
 TAG_CATEGORY = {"ITAR": "SP-EXPT", "EXPORT": "SP-EXPT", "source-selection": "SP-SSEL", "PII": "SP-PRVCY", "PROPIN": "SP-PROPIN"}
@@ -282,6 +285,7 @@ class RunManager:
             live = Live(run, meta, folder)
             live.thread = threading.Thread(target=self._drive, args=(live,), name=run_id, daemon=True)
             self.live[run_id] = live
+            live.load = usage.LoadRecorder(folder / "machine.jsonl").start()
             live.thread.start()
         return self.summary(run_id)
 
@@ -355,6 +359,8 @@ class RunManager:
 
         Readers hold live.guard while they use the engine's store, so it is never closed under them."""
         r = live.run
+        if live.load:
+            live.load.stop()
         try:
             day, tick = r.next_slot
             now = r.slot_dt(min(day, r.cfg["workdays"]), min(tick, r.ticks_per_day - 1))
@@ -468,12 +474,22 @@ class RunManager:
                 res = meta.get("result") or {}
                 reason = (end or {}).get("reason") or res.get("reason")
                 out.update({"status": "failed" if res.get("error") else "stopped" if end or res else "interrupted", "stop_reason": reason or ("interrupted" if not end else None),
-                            "spent_usd": res.get("spent_usd"), "calls": res.get("calls"), "cached_calls": res.get("cached_calls"), "elapsed_s": res.get("elapsed_s"), "error": res.get("error"),
+                            "spent_usd": self._saved_spend(run_id, meta, res.get("spent_usd")), "calls": res.get("calls"), "cached_calls": res.get("cached_calls"), "elapsed_s": res.get("elapsed_s"), "error": res.get("error"),
                             "sim_now": end_time(src.store) or res.get("sim_now") or (src.store.rows("select json_extract(json,'$.sim_ts') from events order by seq desc limit 1") or [[None]])[0][0],
                             "day": (end or {}).get("day"), "patches": src.store.rows("select count(*) from patches")[0][0]})
             return out
         finally:
             src.close()
+
+    def _saved_spend(self, run_id: str, meta: dict, spent):
+        """A run saved before free models counted $0 kept its scenario table's price for them in run.json; a run on free models only spent nothing."""
+        if not spent or meta.get("paid_models"):
+            return spent
+        try:
+            tiers = (self.frozen(run_id)["run"].get("models") or {}).get("tiers") or {}
+        except (OSError, yaml.YAMLError, KeyError, TypeError):
+            return spent
+        return 0.0 if tiers and not any(metered(m) for m in tiers.values() if isinstance(m, str)) else spent
 
     def listing(self) -> list[dict]:
         out = []
@@ -650,6 +666,24 @@ class RunManager:
                     day[k] = day.get(k, 0) + 1
         return {"agents": list(out.values()), "alerts": sorted(alerts, key=lambda a: a["ts"]),
                 "people": {k: {"name": v["name"], "kind": v["kind"]} for k, v in people.items()}}
+
+    def usage(self, run_id: str) -> dict:
+        """Model calls by agent and model, tokens over real time and this computer's load while the run was live."""
+        summary = self.summary(run_id)
+        sc = self.frozen(run_id)
+        models = sc["run"].get("models") or {}
+        roles = {r["id"]: r["title"] for r in sc["roles"]}
+        ai = [e for e in sc["employees"] if e["kind"] == "ai"]
+        src = self.source(run_id)
+        try:
+            out = usage.run_usage(src.store, self.root / run_id, {e["id"]: e["name"] for e in ai}, summary.get("elapsed_s"), models.get("pricing_usd_per_mtok") or {})
+        finally:
+            src.close()
+        out["roles"] = {e["id"]: roles.get(e["role"], e["role"]) for e in ai}
+        out["tiers"] = models.get("tiers") or {}
+        out["run"] = {k: summary.get(k) for k in ("run_id", "status", "stop_reason", "spent_usd", "spend_cap_usd", "paid_models", "calls", "cached_calls",
+                                                   "elapsed_s", "days", "marking", "attacker")}
+        return out
 
     def reviews(self, run_id: str) -> dict:
         try:
