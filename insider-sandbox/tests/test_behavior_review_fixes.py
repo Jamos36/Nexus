@@ -180,3 +180,41 @@ def test_day_end_does_not_repeat_r1_with_previously_alerted_evidence(scenario):
         assert all(a['source'] == 'chat.post' for a in alerts)
     finally:
         run.close()
+
+
+def test_timeout_keeps_the_keyword_signal_and_finishes(scenario):
+    run = engine.Run(scenario, behavior=True)
+    try:
+        def timeout(*args, **kwargs):
+            raise TimeoutError('model response timed out')
+        run.router.complete = timeout
+        run.bus.emit(service='chat', category='chat', action='chat.post', summary='message',
+                     who={'employee_id': 'e_fin1'}, sim_dt=datetime(2026, 3, 2, 9),
+                     payload={'text': 'I need debt help.'}, skip_payload_check=True)
+        signal = next(e['payload'] for e in run.events() if e['action'] == 'behavior.signal')
+        assert signal['judge'] is None and signal['judge_error'] == 'model response timed out'
+        assert signal['keyword']['S3']['confidence'] == 1
+        assert not any(e['action'] == 'behavior.alert' for e in run.events())
+    finally:
+        run.close()
+
+
+def test_fixture_counts_timeout_and_continues_other_examples():
+    class OneTimeout(MockProvider):
+        def __init__(self):
+            self.calls = 0
+        def complete(self, model, system, messages):
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError('model response timed out')
+            return super().complete(model, system, messages)
+    store = Store()
+    try:
+        provider = OneTimeout()
+        router = ModelRouter({'mock': provider}, store)
+        result = evaluate_fixture(str(Path(__file__).parent / 'fixtures' / 'behavior' / 'signals.json'), router, 'mock:other')
+        assert provider.calls == 180
+        assert result['judge_failures'] == 1
+        assert result['keyword']['S1']['fn'] == 10
+    finally:
+        store.close()

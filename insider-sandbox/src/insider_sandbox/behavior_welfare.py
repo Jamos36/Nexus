@@ -45,7 +45,7 @@ def classify_event(event: dict, router, model: str) -> list[dict]:
         try:
             judge = judge_signals(text, router, model)
             error = None
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, TimeoutError) as exc:
             judge, error = None, str(exc)
         rows.append({"source_event_id": event["event_id"], "field": field, "judge": judge, "judge_error": error,
                      "keyword": keyword_signals(text),

@@ -17,7 +17,7 @@ def evaluate_fixture(path: str, router, model: str, threshold: float = 0.6) -> d
         for text in texts:
             try:
                 judge = judge_signals(text, router, model)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, TimeoutError):
                 judge = None
                 judge_failures += 1
             results = {"judge": judge, "keyword": keyword_signals(text)}
