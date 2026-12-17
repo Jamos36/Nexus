@@ -56,6 +56,7 @@ def test_edit_is_refused_while_running(scenario):
 
 
 def test_stops_itself_at_last_workday_spend_cap_and_real_time_limit(scenario):
+    scenario["run"]["workdays"] = 2  # the example scenario is user-editable; pin the length this test counts on
     last = engine.Run(scenario)
     assert last.run_sync() == "last_workday" and last.events()[-1]["payload"] == {"reason": "last_workday", "day": 2, "tick": last.ticks_per_day}
     # The cap is in dollars, so only a paid model counts toward it: the key tier goes on a priced Claude model, answered offline by the mock.
