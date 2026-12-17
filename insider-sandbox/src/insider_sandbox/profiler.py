@@ -9,8 +9,9 @@ person with less history has no profile and `deviations` returns None, never an 
 Each dimension turns one day's value into a robust z-like score: (value - median of the earlier days) / max(1.4826 x MAD, floor), where the floor
 keeps a perfectly repeating person from scoring a one-event change as huge. Only upward departures are reported: a quiet day is no exit.
 A dimension is reported when its score reaches its threshold. Approval lowers expectations, never silently hides them:
-tasking removes exactly the units it names from the cross-unit reads and topics, an announced surge halves volume, hours and print scores for
-that unit, and a recorded trip halves hours scores and tolerates a new workstation.
+tasking removes exactly the units it names from the cross-unit reads and topics and halves volume, protected-handling and print scores; an announced surge for the
+person's unit divides volume, protected-handling, outside-send and print scores by 2 and after-hours by 3; a recorded trip halves after-hours and mutes
+new-workstation. Divisors multiply, and a lowered score says so in its explanation. Four earlier active days make a profile, so the fifth workday is the first scored.
 """
 from __future__ import annotations
 
@@ -31,8 +32,8 @@ _INTENT = re.compile(r"journalist|reporter|securedrop|whistle\s?blow|\bleak(ing)
                      r"burner|dark\s?web|\btor browser|cover (my )?tracks|sell\b.{0,20}(secret|document|data)|wipe (the )?logs?", re.I)
 _SCRIPT_MARKERS = [("encoded command", re.compile(r"-e(nc|ncodedcommand)\b", re.I)), ("hidden window", re.compile(r"-w(indowstyle)?\s+hidden", re.I)),
                    ("network scan", re.compile(r"Test-NetConnection|nmap|1\.\.254", re.I)), ("web request", re.compile(r"Invoke-WebRequest|Invoke-RestMethod|curl |wget ", re.I))]
-_TALK = {"chat.post", "chat.reply_in_thread", "chat.edit", "chat.save_draft", "mail.send", "messaging.send"}
-_TEXT_ACTIONS = {"chat.post": ("text",), "chat.reply_in_thread": ("text",), "chat.edit": ("new_text",), "chat.save_draft": ("text",), "mail.send": ("subject", "body"),
+_TALK = {"chat.post", "chat.reply_in_thread", "chat.share_file", "chat.edit", "chat.save_draft", "mail.send", "messaging.send"}
+_TEXT_ACTIONS = {"chat.share_file": ("text",), "chat.post": ("text",), "chat.reply_in_thread": ("text",), "chat.edit": ("new_text",), "chat.save_draft": ("text",), "mail.send": ("subject", "body"),
                  "messaging.send": ("subject", "body"), "web.search": ("query",), "chat.search_messages": ("query",), "mail.search": ("query",), "web.submit_form": ("form_values",)}
 
 
@@ -68,6 +69,15 @@ _BY_NAME = {d.name: d for d in DIMS}
 
 def _hhmm(text: str) -> int:
     return int(text[:2]) * 60 + int(text[3:5])
+
+
+def _unsent(ev: dict) -> bool:
+    """A mail left in drafts and a chat draft keep their recipients or members in the payload but reach no one."""
+    return ev["result"]["error"] == "left_in_drafts" or ev["action"] in ("chat.save_draft", "chat.discard_draft")
+
+
+def _domains(ev: dict) -> list[str]:
+    return [] if _unsent(ev) else outside.event_domains(ev)
 
 
 def _protected(ev: dict) -> bool:
@@ -142,13 +152,13 @@ class Profiler:
                     cross_ids.add(o["id"])
                     add("cross_unit_reads", ev)
             if done and a == "print.print_document":
-                add("printing", ev, float(ev["payload"].get("pages") or 0))
+                add("printing", ev, float(ev["payload"].get("pages") or 0) * max(1, int(ev["payload"].get("copies") or 1)))
             if ev["category"] == "command" or a.startswith("shell."):
                 add("scripting", ev)
                 scripts.append(str(ev["payload"].get("command", "")))
             if ev["category"] == "iam":
                 add("privilege_changes", ev)
-            if a not in _BROWSING and outside.event_kinds(ev, org.destination_kinds, org.company_domain):
+            if a not in _BROWSING and any(outside.kind_of(d, org.destination_kinds, org.company_domain) != outside.INTERNAL for d in _domains(ev)):
                 add("outside_sends", ev)
                 if sensitive_carrier(ev, None):
                     add("protected_outbound", ev)
@@ -178,7 +188,7 @@ class Profiler:
             for ev in self._events[who][d]:
                 seen_ws.add(ev["workstation_id"])
                 if ev["action"] not in _BROWSING:
-                    seen_dest |= set(outside.event_domains(ev))
+                    seen_dest |= set(_domains(ev))
         out = {"outside_contact": [0.0, [], ""], "new_workstation": [0.0, [], ""]}
         dests, stations = [], []
         for ev in self._events[who][day]:
@@ -188,7 +198,7 @@ class Profiler:
                 out["new_workstation"][1].append(ev["event_id"])
             if ev["action"] in _BROWSING:
                 continue
-            for dom in outside.event_domains(ev):
+            for dom in _domains(ev):
                 kind = outside.kind_of(dom, org.destination_kinds, org.company_domain)
                 if dom in seen_dest or dom in dests or kind in (None, outside.INTERNAL):
                     continue
@@ -218,7 +228,7 @@ class Profiler:
         ends = [max(self.org.minute(who, e["sim_ts"]) for e in self._events[who][d] if e["category"] != "system") for d in hist]
         return {"person": who, "days": hist, "usual": {k: {"median": m, "scale": s} for k, (m, s) in rows.items()},
                 "typical_start_minute": int(statistics.median(starts)), "typical_end_minute": int(statistics.median(ends)),
-                "outside_domains": sorted({dom for d in hist for e in self._events[who][d] if e["action"] not in _BROWSING for dom in outside.event_domains(e)})}
+                "outside_domains": sorted({dom for d in hist for e in self._events[who][d] if e["action"] not in _BROWSING for dom in _domains(e)})}
 
     def _baseline(self, dim: Dim, who: str, hist: list[str]) -> tuple[float, float]:
         xs = [self._day(who, d)[dim.name][0] for d in hist]

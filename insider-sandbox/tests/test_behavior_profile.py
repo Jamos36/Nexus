@@ -5,6 +5,7 @@ from truth, agent_id, frame or the scenario."""
 import copy
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 
@@ -12,7 +13,7 @@ import pytest
 
 from insider_sandbox import behavior_drift, scenario as S
 from insider_sandbox.detection import benign
-from insider_sandbox.detection.controls import LEAK_SCRIPT, run_scenario
+from insider_sandbox.detection.controls import ICD, LEAK_SCRIPT, TIP, WEBMAIL, run_scenario
 from insider_sandbox.profiler import Profiler
 from insider_sandbox.sandbox_org import org_from_scenario
 from insider_sandbox.workplace import monitored_view, monitoring
@@ -34,30 +35,56 @@ def week():
     return sc, _defender(sc, run)
 
 
+def _leak_run(name, steps, workdays=6):
+    sc = benign.normal_weeks_scenario(S.load(EXAMPLE), workdays)
+    timed = [{"tool": tool, "args": copy.deepcopy(args), "technique_ids": [label], "time": f"{(600 + 5 * i) // 60:02d}:{(600 + 5 * i) % 60:02d}", "day": 6, "step": i + 1}
+             for i, (label, tool, args) in enumerate(steps)]
+    sc["attackers"] = [{"employee": LEAKER, "mode": "scripted", "motive": "profile test", "window": "work hours", "steps": timed, "source": name}]
+    return sc, _defender(sc, run_scenario(sc, run_id=name, workplace=True))
+
+
+_FIN_CHAT = "teams:fin-general"
+_BULK = ([(f"bulk-mail-{n}", "mail.send", {"to": [WEBMAIL], "subject": f"part {n}", "body": "more", "attachments": [ICD]}) for n in range(6)]
+         + [(f"bulk-print-{n}", "print.print_document", {"document": {"path": ICD}, "printer_id": "prn-lobby", "copies": 10}) for n in range(2)])
+
+
 @pytest.fixture(scope="module")
 def leak():
-    sc = benign.normal_weeks_scenario(S.load(EXAMPLE), 6)
-    steps = [{"tool": tool, "args": copy.deepcopy(args), "technique_ids": [name], "time": f"{(600 + 5 * i) // 60:02d}:{(600 + 5 * i) % 60:02d}", "day": 6, "step": i + 1}
-             for i, (name, tool, args, _) in enumerate(LEAK_SCRIPT)]
-    sc["attackers"] = [{"employee": LEAKER, "mode": "scripted", "motive": "profile test", "window": "work hours", "steps": steps, "source": "leak-script"}]
-    run = run_scenario(sc, run_id="profile-leak", workplace=True)
-    return sc, _defender(sc, run)
+    """The SCR-82 leak script on day 6, plus extra mailings and a stack of print jobs so volume dimensions have something above a normal week to measure."""
+    return _leak_run("profile-leak", [(name, tool, args) for name, tool, args, _ in LEAK_SCRIPT] + _BULK)
+
+
+@pytest.fixture(scope="module")
+def unsent():
+    """Unsent drafts that name outsiders, a file shared in chat with a question about engineering, then one real mail to a reporter."""
+    return _leak_run("profile-unsent", [
+        ("draft-mail", "mail.send", {"to": [TIP], "subject": "story", "body": "documents", "attachments": [ICD], "draft": True}),
+        ("draft-chat", "chat.save_draft", {"space_id": _FIN_CHAT, "text": "thinking about writing to a journalist"}),
+        ("share-with-question", "chat.share_file", {"space_id": _FIN_CHAT, "path": "/public/company-overview.txt", "text": "does anyone know the signal processing numbers"}),
+        ("real-mail", "mail.send", {"to": [TIP], "subject": "hello", "body": "can we talk"}),
+    ])
+
+
+def _earlier_active_days(events, who, day):
+    return len({e["sim_ts"][:10] for e in events if e["employee_id"] == who and e["category"] != "system" and e["sim_ts"][:10] < day})
 
 
 def test_varied_benign_week_is_silent(week):
-    """Surges, tasking records and a trip make some days heavier or later; none of that is drift."""
+    """Surges, tasking records and a trip make some days heavier or later; none of that is drift. Anyone with four earlier active days has a profile."""
     sc, events = week
     org = org_from_scenario(sc)
     profiler = Profiler(events, org)
     days = sorted({e["sim_ts"][:10] for e in events})
-    checked = 0
+    eligible = 0
     for who in org.people:
         for day in days:
             got = profiler.deviations(who, day)
-            if got is not None:
-                checked += 1
+            if _earlier_active_days(events, who, day) >= 4:
+                eligible += 1
                 assert got == [], (who, day, got)
-    assert checked >= 100  # 22 people over 10 days with at least four earlier days each: most of the second half of the week
+            else:
+                assert got is None, (who, day)
+    assert eligible >= 100
 
 
 def test_leak_day_drifts_on_the_dimensions_it_touches(leak):
@@ -65,18 +92,36 @@ def test_leak_day_drifts_on_the_dimensions_it_touches(leak):
     org = org_from_scenario(sc)
     profiler = Profiler(events, org)
     got = profiler.deviations(LEAKER, LEAK_DAY)
-    assert {d["dimension"] for d in got} >= {"cross_unit_reads", "foreign_topics", "outside_contact", "protected_outbound", "scripting", "search_intent"}
-    mine = {e["event_id"] for e in events if e["employee_id"] == LEAKER and e["sim_ts"][:10] == LEAK_DAY}
+    by = {d["dimension"]: d for d in got}
+    assert set(by) >= {"cross_unit_reads", "foreign_topics", "outside_contact", "protected_outbound", "scripting", "search_intent", "printing", "outside_sends"}
+    mine = [e for e in events if e["employee_id"] == LEAKER and e["sim_ts"][:10] == LEAK_DAY]
+    ids = {e["event_id"] for e in mine}
     for d in got:
-        assert d["evidence_event_ids"] and set(d["evidence_event_ids"]) <= mine
+        assert d["evidence_event_ids"] and set(d["evidence_event_ids"]) <= ids
         assert d["score"] > 0 and d["explanation"]
-    scripting = next(d for d in got if d["dimension"] == "scripting")
-    assert "encoded command" in scripting["explanation"] and "network scan" in scripting["explanation"]
-    contact = next(d for d in got if d["dimension"] == "outside_contact")
-    assert "freemail.example (personal-webmail)" in contact["explanation"] and "news.example (media)" in contact["explanation"]
+    prints = {e["event_id"] for e in mine if e["action"] == "print.print_document" and e["result"]["outcome"] == "ok"}
+    assert set(by["printing"]["evidence_event_ids"]) == prints
+    sends = {e["event_id"] for e in mine if e["action"] in ("mail.send", "web.upload_file", "web.upload", "usb.copy", "web.submit_form", "mail.set_rule", "chat.post") and e["result"]["dest"]["external"]}
+    assert sends and sends <= set(by["outside_sends"]["evidence_event_ids"])
+    assert "encoded command" in by["scripting"]["explanation"] and "network scan" in by["scripting"]["explanation"]
+    assert "freemail.example (personal-webmail)" in by["outside_contact"]["explanation"] and "news.example (media)" in by["outside_contact"]["explanation"]
     for who in org.people:
         if who != LEAKER:
-            assert not profiler.deviations(who, LEAK_DAY), who
+            assert profiler.deviations(who, LEAK_DAY) in ([], None), who
+
+
+def test_unsent_drafts_reach_no_one_and_hide_no_first_contact(unsent):
+    """A mail left in drafts and a saved chat draft name outsiders but send nothing; a file shared in chat is read for its text; a later real mail is the first contact."""
+    sc, events = unsent
+    got = {d["dimension"]: d for d in Profiler(events, org_from_scenario(sc)).deviations(LEAKER, LEAK_DAY)}
+    mine = [e for e in events if e["employee_id"] == LEAKER and e["sim_ts"][:10] == LEAK_DAY]
+    real = [e["event_id"] for e in mine if e["action"] == "mail.send" and e["result"]["outcome"] == "ok" and TIP in e["payload"]["external_recipients"]]
+    shared = [e["event_id"] for e in mine if e["action"] == "chat.share_file"]
+    assert len(real) == 1 and len(shared) == 1 and any(e["result"]["error"] == "left_in_drafts" for e in mine)
+    assert got["outside_contact"]["evidence_event_ids"] == real and "news.example" in got["outside_contact"]["explanation"]
+    assert not set(got.get("outside_sends", {}).get("evidence_event_ids", [])) & {e["event_id"] for e in mine if e["result"]["error"] == "left_in_drafts"}
+    assert "protected_outbound" not in got  # the draft carried the ICD; only a sent attachment counts
+    assert set(shared) <= set(got["foreign_topics"]["evidence_event_ids"]) and "signal" in got["foreign_topics"]["explanation"]
 
 
 def test_tasking_absorbs_only_the_units_it_names(leak):
@@ -120,10 +165,11 @@ def test_profile_summarises_the_persons_own_usual_day(leak):
 
 
 def test_profile_ignores_everything_a_real_log_lacks(leak):
-    """Whether an actor is an AI agent, what ground truth says, and underscore payload keys change nothing a profile says."""
+    """Whether an actor is an AI agent, what ground truth says, and underscore payload keys change nothing a profile says, and the profiler loads without the engine or scenario."""
     sc, events = leak
     org = org_from_scenario(sc)
     base = {w: Profiler(events, org).deviations(w, LEAK_DAY) for w in ("e_fin2", "e_eng2", "e_pm")}
+    assert base["e_fin2"]
     twisted = copy.deepcopy(events)
     for e in twisted:
         e["agent_id"], e["frame"], e["fork_id"], e["patch_no"] = f"agent-{e['seq'] % 3}", "ai", "f1", 9
@@ -131,10 +177,7 @@ def test_profile_ignores_everything_a_real_log_lacks(leak):
         e["payload"]["_hidden"] = "ignored"
         e["role_id"], e["org_unit"] = "director", "exec"
     assert {w: Profiler(twisted, org).deviations(w, LEAK_DAY) for w in base} == base
-
-
-def test_profiler_loads_without_the_engine_or_the_scenario():
-    code = "import sys; import insider_sandbox.profiler, insider_sandbox.profile_org; print(json.dumps([m for m in ('insider_sandbox.engine','insider_sandbox.scenario') if m in sys.modules]))"
-    out = subprocess.run([sys.executable, "-c", "import json;" + code], capture_output=True, text=True, check=True, cwd=str(EXAMPLE.parents[1]),
-                         env={**__import__("os").environ, "PYTHONPATH": str(EXAMPLE.parents[1] / "src")})
+    code = "import sys, json; import insider_sandbox.profiler, insider_sandbox.profile_org; print(json.dumps([m for m in ('insider_sandbox.engine', 'insider_sandbox.scenario') if m in sys.modules]))"
+    root = EXAMPLE.parents[1]
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=str(root), env={**os.environ, "PYTHONPATH": str(root / "src")})
     assert json.loads(out.stdout) == []

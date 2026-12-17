@@ -239,10 +239,10 @@ trip records; destination kinds; each unit's own vocabulary). The profiler reads
 Each of 13 dimensions turns a day's value into `(value - median of earlier days) / max(1.4826 x MAD, floor)` and reports it at its threshold (`profiler.DIMS`): `activity_volume`,
 `after_hours` (person's own hours plus 45 minutes), `cross_unit_reads` (non-public files whose owner unit is outside the person's need-to-know and tasked units), `protected_handling`,
 `foreign_topics` (chat and mail text using another unit's own file vocabulary), `outside_contact` and `new_workstation` (first use ever, so the baseline is always zero),
-`outside_sends`, `protected_outbound`, `printing` (pages), `scripting` (shell commands; the explanation names encoded, hidden, scan and web-request markers), `search_intent`
+`outside_sends`, `protected_outbound`, `printing` (pages times copies; unsent drafts reach no one and count for neither sends nor first contact), `scripting` (shell commands; the explanation names encoded, hidden, scan and web-request markers), `search_intent`
 (a fixed lexicon about reporters, anonymity, removing markings) and `privilege_changes`. Only upward departures count.
-Approval lowers expectations and is shown in the explanation: tasking removes exactly the units it names from the cross-unit and topic dimensions and halves volume, protected and print scores;
-an announced surge divides volume, sends and print scores by 2 and after-hours by 3; a recorded trip halves after-hours and mutes `new_workstation`.
+Approval lowers expectations and is shown in the explanation: tasking removes exactly the units it names from the cross-unit and topic dimensions and halves volume, protected-handling and print scores;
+an announced surge divides volume, protected-handling, send and print scores by 2 and after-hours by 3; a recorded trip halves after-hours and mutes `new_workstation`. Divisors multiply. A profile needs four earlier active days, so the fifth workday is the first scored.
 
 Known limits: the baseline is only ten days and a robust median, so the first week of a new person has no profile; a first-ever visit to a legitimate partner or unlisted destination with
 protected content raises `outside_contact` once; AI agents run by the mock model have little history; command text, process and network records stay for the endpoint part (SCR-82 endpoint-sim).
