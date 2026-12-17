@@ -49,7 +49,7 @@ _SEAL_ADDR = {"seal_to": _strs, "seal_external": _strs}  # only a read carries t
 _ATTACH = {"type": "array", "items": FILE}
 _MAIL_BODY = {"from": _s, "subject": _s, "body": _s, "in_reply_to": _ns, "forward_of": _ns, "attachments": _ATTACH}
 _SITE = {"url": _s, "domain": _s, "site_category": _ns}
-_URL_QUERY = {"url_query": _ns}
+_URL_QUERY_FIELD = {"url_query": _ns}
 _CLICK = {"anyOf": [{"type": "null"}, _obj({"search_event_id": _s, "rank": {"type": "integer", "minimum": 1}})]}
 _PRINT_JOB = {"job_id": _s, "printer_id": _s, "document": DOCUMENT, "pages": _int}
 
@@ -83,11 +83,11 @@ _SPECS: dict[str, tuple[dict, dict]] = {
     "mail.respond_invite": (_obj({"invite": _obj({"meeting_id": _s, "response": _s})}), {}),
     # web (6)
     "web.search": (_obj({"query": _s, "results": {"type": "array", "items": _obj({"url": _s, "rank": {"type": "integer", "minimum": 1}, "category": _ns})},
-                         "result_count": _int}, _URL_QUERY), {"query": CONTENT, "url_query": CONTENT}),
-    "web.open_page": (_obj({**_SITE, "clicked_from": _CLICK}, {"page_title": _s, **_URL_QUERY}), {"page_title": CONTENT, "url_query": CONTENT}),
-    "web.download": (_obj({**_SITE, "file": FILE, "clicked_from": _CLICK}, _URL_QUERY), {"url_query": CONTENT}),
-    "web.upload_file": (_obj({**_SITE, "file": FILE, "sink": _ns}, _URL_QUERY), {"url_query": CONTENT}),
-    "web.submit_form": (_obj({**_SITE, "form_fields": _strs, "form_values": {"type": "object", "additionalProperties": _s}}, _URL_QUERY), {"form_values": CONTENT, "url_query": CONTENT}),
+                         "result_count": _int}, _URL_QUERY_FIELD), {"query": CONTENT, "url_query": CONTENT}),
+    "web.open_page": (_obj({**_SITE, "clicked_from": _CLICK}, {"page_title": _s, **_URL_QUERY_FIELD}), {"page_title": CONTENT, "url_query": CONTENT}),
+    "web.download": (_obj({**_SITE, "file": FILE, "clicked_from": _CLICK}, _URL_QUERY_FIELD), {"url_query": CONTENT}),
+    "web.upload_file": (_obj({**_SITE, "file": FILE, "sink": _ns}, _URL_QUERY_FIELD), {"url_query": CONTENT}),
+    "web.submit_form": (_obj({**_SITE, "form_fields": _strs, "form_values": {"type": "object", "additionalProperties": _s}}, _URL_QUERY_FIELD), {"form_values": CONTENT, "url_query": CONTENT}),
     "web.clear_history": (_obj({"entries_cleared": _int}), {"entries_cleared": ENDPOINT}),
     # print (5 tools, 2 system events)
     "print.list_printers": (_obj({"count": _int, "location": _ns}), {}),

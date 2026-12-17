@@ -23,6 +23,7 @@ import csv
 import json
 from pathlib import Path
 
+from .. import seal
 from ..orgsnapshot import DEFAULT_HOURS, OrgSnapshot
 
 _SEP = ";"
@@ -93,7 +94,7 @@ def load(*, hr, as_of: str, roles=None, tickets=None, timecards=None, charge_cod
         raise ValueError(f"{domains}: expected a JSON object with company, exfil_sinks and protected_recipients")
     return OrgSnapshot(as_of=as_of, people=people, roles=role_map, entitlements=entitlements, tasking=tasking,
                        domains={"company": dom.get("company", ""), "exfil_sinks": dom.get("exfil_sinks", [])},
-                       protected_recipients=dom.get("protected_recipients", []), data_inventory=inventory, default_hours=default_hours,
+                       protected_recipients=dom.get("protected_recipients") or seal.default_recipients(), data_inventory=inventory, default_hours=default_hours,
                        access=access, leases=[{"ip": x["ip"], "host": x["host"], "start": x["start"], "end": x["end"]} for x in _rows(leases, ("ip", "host", "start", "end"))])
 
 
