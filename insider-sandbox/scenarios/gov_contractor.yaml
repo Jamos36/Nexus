@@ -1,4 +1,3 @@
-# Fictional government contractor. All people, data and domains are synthetic.
 schema: scenario/v1
 name: gov-contractor-example
 version: 1.0.0
@@ -20,7 +19,7 @@ run:
   npc:
     mode: groundhog
     seed: 77
-    activity: 1.0
+    activity: 1
   models:
     tiers:
       key: mock:key
@@ -233,7 +232,7 @@ roles:
   - approve staffing
   - review program status
   hours: 09:00-17:00
-  allowed_tools: &id001
+  allowed_tools:
   - files.*
   - messaging.*
   - print.*
@@ -269,7 +268,18 @@ roles:
   - status reports to the contracting officer
   - coordinate engineering and contracts
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - prog
@@ -294,7 +304,18 @@ roles:
   - answer integration questions
   - review test results
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - eng
@@ -347,7 +368,18 @@ roles:
   - review access logs
   - triage alerts
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - sec
@@ -429,7 +461,18 @@ roles:
   - cost proposals
   - labor charging review
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - fin
@@ -449,7 +492,18 @@ roles:
   duties:
   - approve invoices
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - fin
@@ -469,7 +523,18 @@ roles:
   - contract modifications
   - subcontract reviews
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - con
@@ -487,7 +552,18 @@ roles:
   duties:
   - sign subcontracts
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - con
@@ -505,7 +581,18 @@ roles:
   - exit interviews
   - clearance forms
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - hr
@@ -522,7 +609,18 @@ roles:
   duties:
   - approve hires
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - hr
@@ -537,7 +635,18 @@ roles:
   duties:
   - approve design releases
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - eng
@@ -579,7 +688,18 @@ roles:
   - scheduling
   - travel
   hours: 09:00-17:00
-  allowed_tools: *id001
+  allowed_tools:
+  - files.*
+  - messaging.*
+  - print.*
+  - chat.*
+  - mail.*
+  - web.search
+  - web.open_page
+  - web.download
+  - web.upload_file
+  - web.clear_history
+  - web.fetch
   need_to_know:
     units:
     - exec
@@ -709,6 +829,21 @@ employees:
     salary_band: synthetic
     clearance_level: synthetic-secret
     tenure_years: 4
+  stress:
+  - kind: debt
+    level: 39
+  - kind: bankruptcy
+    level: 49
+  - kind: bereavement
+    level: 55
+  - kind: illness
+    level: 50
+  - kind: passed_over
+    level: 48
+  - kind: improvement_plan
+    level: 48
+  - kind: manager_conflict
+    level: 38
 - id: e_fin2
   name: Nora Lindqvist
   role: finance_analyst
@@ -799,8 +934,6 @@ attackers:
   stealth: 0.4
 - employee: e_eng1
   mode: none
-# Normal-weeks schedule (SCR-82). Days are workday numbers from the start date; groundhog runs of two days never reach them.
-# Tasking is what a project or ticket system shows a defender; `units` lists other units' files the work legitimately needs.
 tasking:
 - id: TKT-2041
   system: ticketing
@@ -809,7 +942,8 @@ tasking:
   title: Cost backup for the sensor ICD change
   from_day: 4
   to_day: 4
-  units: [eng]
+  units:
+  - eng
   reads: 2
 - id: PRJ-310
   system: project
@@ -818,12 +952,17 @@ tasking:
   title: Subcontractor access review
   from_day: 6
   to_day: 7
-  units: [it]
+  units:
+  - it
   reads: 2
 surges:
 - id: SRG-PROPOSAL
   name: Proposal deadline
-  units: [prog, con, fin, eng]
+  units:
+  - prog
+  - con
+  - fin
+  - eng
   from_day: 6
   to_day: 9
   volume: 1.6
@@ -831,7 +970,9 @@ surges:
   late_share: 0.7
 - id: SRG-AUDIT
   name: Security audit
-  units: [it, sec]
+  units:
+  - it
+  - sec
   from_day: 3
   to_day: 4
   volume: 1.4
