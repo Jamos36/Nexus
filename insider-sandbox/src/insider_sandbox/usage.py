@@ -114,7 +114,8 @@ def summarize(rows: list[dict], people: dict[str, str], elapsed_s: float | None,
     if elapsed_s:
         # Busy time over real time: on average this many calls were waiting on a model at once.
         totals["in_flight_avg"] = round(totals["busy_s"] / elapsed_s, 2) if totals["timed_calls"] else None
-        totals["throughput_tps"] = round(sum(r["output_tokens"] or 0 for r in rows if r["outcome"] == "ok" and not r["cached"]) / elapsed_s, 2)
+        ran = [r for r in rows if r["outcome"] == "ok" and not r["cached"] and not r["model"].startswith("mock:")]
+        totals["throughput_tps"] = round(sum(r["output_tokens"] or 0 for r in ran) / elapsed_s, 2) if ran else None
     present = [w for w in order if any(g["who"] == w for g in by_who)]
     return {"totals": totals, "by_who": by_who, "by_model": by_model, "who_order": present, "names": {w: label(w) for w in present}}
 
