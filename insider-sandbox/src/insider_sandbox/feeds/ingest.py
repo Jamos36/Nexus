@@ -275,9 +275,13 @@ def _link(home: _Group, at, open_by_key: dict[str, list[_Group]]) -> None:
     A draft is matched only on its own keys, but an unresolved DLP row sits in a bucket of the destination too. When the file upload later proves who it was,
     the proxy request under that destination, which the upload never names, is the same act: without this a transfer would be one event or two by the order
     the sensors reported it. The same rules hold as for a draft: other feeds, no contradiction, and no person-for-unresolved join on a destination alone."""
-    for g in sorted({id(x): x for k in home.keys for x in open_by_key[k] if x is not home and x.alive}.values(), key=lambda x: x.start):
-        mine, theirs = _profile(home.drafts, home.people), _profile(g.drafts, g.people)
-        if (at - parse_iso(g.start)).total_seconds() <= MERGE_WINDOW_SECONDS and _same_act(mine, theirs) and bool(mine[0]) == bool(theirs[0]):
+    mine = _profile(home.drafts, home.people)
+    fits = sorted((g for g in {id(x): x for k in home.keys for x in open_by_key[k] if x is not home and x.alive}.values()
+                   if (at - parse_iso(g.start)).total_seconds() <= MERGE_WINDOW_SECONDS and _same_act(mine, _profile(g.drafts, g.people))
+                   and bool(_profile(g.drafts, g.people)[0]) == bool(mine[0])), key=lambda x: x.start)
+    profiles = [_profile(g.drafts, g.people) for g in fits]
+    if all(_same_act(x, y) for i, x in enumerate(profiles) for y in profiles[i + 1:]):  # two requests that could each be the one transfer stay apart
+        for g in fits:
             _absorb(home, g, open_by_key)
 
 

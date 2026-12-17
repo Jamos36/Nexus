@@ -460,7 +460,7 @@ def test_the_same_dlp_row_does_join_the_proxy_request_and_the_upload_when_both_a
 @pytest.mark.parametrize("order", [("proxy.access", "dlp.events", "uam.json"), ("proxy.access", "uam.json", "dlp.events"), ("dlp.events", "proxy.access", "uam.json"),
                                    ("dlp.events", "uam.json", "proxy.access"), ("uam.json", "proxy.access", "dlp.events"), ("uam.json", "dlp.events", "proxy.access")])
 def test_one_transfer_is_one_event_whichever_sensor_reports_first(org, tmp_path, order):
-    """Round 4: the proxy request, the unresolved DLP row and the confirming upload join in any order, since the upload names the person last in some of them."""
+    """The upload that names the person can come last, so the proxy request and the unresolved DLP row must still join it."""
     proxy, uam, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost")
     base = calendar.timegm((2026, 3, 2, 15, 0, 0))
     stamp = lambda feed: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base + 10 * order.index(feed)))
@@ -470,6 +470,25 @@ def test_one_transfer_is_one_event_whichever_sensor_reports_first(org, tmp_path,
     res = run([proxy, uam, dlp], org)
     (up,) = res.events
     assert sorted(s["feed"] for s in up["source"]["sources"]) == ["dlp.events", "proxy.access", "uam.json"] and up["employee_id"] == "e_eng1" and not res.unresolved
+
+
+def test_two_requests_that_could_each_be_the_transfer_stay_apart_until_unique_evidence_names_one(org, tmp_path):
+    proxy, _, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\sokafor")
+    proxy[1].write_text(squid("2026-03-02T15:00:20Z", "https://file-drop.example/a", user="-", ip="10.10.7.40", method="POST") + "\n"
+                        + squid("2026-03-02T15:00:25Z", "https://file-drop.example/b", user="-", ip="10.10.7.40", method="POST") + "\n")
+    row = json.loads(dlp[1].read_text())
+    dlp[1].write_text(json.dumps({**row, "time": "2026-03-02T15:00:30Z"}) + chr(10))
+    res = run([proxy, dlp], org)
+    assert sorted(e["source"]["feed"] for e in res.all_events()) == ["dlp.events", "proxy.access", "proxy.access"] and not any("sources" in e["source"] for e in res.all_events())
+
+
+@pytest.mark.parametrize("content", [False, True])
+def test_a_query_string_merged_into_an_upload_is_content_in_the_combined_event(org, tmp_path, content):
+    proxy, uam, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost")
+    proxy[1].write_text(squid("2026-03-02T15:00:20Z", "https://file-drop.example/up?term=zebrastripe", user="-", ip="10.10.7.40", method="POST") + "\n")
+    (up,) = run([proxy, uam, dlp], org).events
+    assert up["action"] == "web.upload" and len(up["source"]["sources"]) == 3
+    assert ("zebrastripe" in json.dumps(workplace.monitored_view(up, {"monitor_content": content}, org))) is content
 
 
 def test_a_dlp_mail_row_with_no_recipients_joins_only_the_message_it_names(org, tmp_path):
@@ -589,7 +608,7 @@ def test_a_held_recipient_the_monitor_saw_in_the_attempt_is_not_a_destination_of
 
 @pytest.mark.parametrize("with_monitor", [False, True])
 def test_a_message_held_for_every_recipient_reaches_no_one_outside_but_keeps_the_attempt(org, tmp_path, with_monitor):
-    """Round 4: the held addresses stay in the audit evidence and stop counting as a reach, so a blocked send is not counted as an outside send."""
+    """Held addresses stay in the audit evidence but are no reach, so a blocked send is not counted as an outside send."""
     trace = _trace(tmp_path, "t.csv", [("x@rival.example", "Quarantined"), ("z@other.example", "Quarantined")])
     inputs = [("mail.trace", trace)]
     if with_monitor:
@@ -607,7 +626,7 @@ def test_a_message_held_for_every_recipient_reaches_no_one_outside_but_keeps_the
 @pytest.mark.parametrize("url, words", [("https://search.example/search?q=merger+leak+plan", "merger"), ("https://search.example/find?term=merger+leak+plan", "merger"),
                                          ("https://wiki.example/page?p=2", "p=2")])
 def test_what_follows_the_question_mark_is_content_in_every_feed_and_the_url_is_not(org, tmp_path, url, words):
-    """Round 4: the query string is split off for any parameter name, so `term=` is hidden when content monitoring is off and `?p=2` is shown when it is on."""
+    """The query string is content whatever its parameter is called, so `term=` is hidden with content monitoring off and `?p=2` is shown with it on."""
     proxy = tmp_path / "p.log"
     proxy.write_text(squid("2026-03-02T14:00:00Z", url, method="POST") + "\n")
     uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:05:00Z", "tmType": "Web", "tmUrl": url, "tmTitle": "t"}])

@@ -199,6 +199,8 @@ def apply_layers(out: dict, mon: dict | None) -> dict | None:
         out["payload"] = {k: v for k, v in out["payload"].items() if marks.get(k, METADATA) in on}
         if has_content and CONTENT not in on:
             out["summary"] = f"{action} (content not monitored)"
+    elif CONTENT not in on:
+        out["payload"].pop("url_query", None)  # a merged web.upload has no marks of its own, but the query string it carries is content
     if (mon or {}).get("metadata_only"):
         if action in TEXT_FIELDS:
             out["payload"] = {k: v for k, v in out["payload"].items() if k not in TEXT_FIELDS[action]}
