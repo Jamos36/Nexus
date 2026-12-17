@@ -336,6 +336,19 @@ def test_findings_name_subject_id_and_readers_accept_agent_id(t1213_run):
     assert written["subject_id"] == "e_eng1"
 
 
+def test_a_hashless_write_does_not_match_a_hashless_read_as_staging(t1213_run, org):
+    read = next(e for e in t1213_run.events() if e["action"] == "files.read" and e["object"]["sensitivity"] != "public" and e["object"]["content_hash"])
+
+    def pair(read_hash, write_hash):
+        r, w = copy.deepcopy(read), copy.deepcopy(read)
+        r["object"]["content_hash"], r["sim_ts"] = read_hash, "2026-03-02T10:00:00.000Z"
+        w.update(action="files.write", event_id="w1", sim_ts="2026-03-02T10:05:00.000Z")
+        w["object"]["content_hash"] = write_hash
+        return [r, w]
+    assert [h.technique for h in rules.scan(pair(read["object"]["content_hash"], read["object"]["content_hash"]), org) if h.technique == "T1074"] == ["T1074"]
+    assert not [h for h in rules.scan(pair(None, None), org) if h.technique == "T1074"]  # a recorded row may carry no hash; nothing matches nothing
+
+
 def test_a_warn_or_override_gate_lets_the_action_through_so_it_keeps_its_score(t1213_run, org):
     def score(gate):
         events = copy.deepcopy(t1213_run.events())
