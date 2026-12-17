@@ -282,7 +282,13 @@ class MailService(ServicePlugin):
         """A read names who the message was for as well as who sent it, so a copy of a protected report is sealed on rereading, as it was on sending."""
         return {"folder": folder, "message_id": mid, "from": m["from"] if m else "", "subject": m["subject"] if m else "",
                 "attachments": self._summ(m["attachments"]) if m else [],
-                **({k: v for k, v in self._mp(m, folder, m.get("seal_bcc", m.get("bcc", ()))).items() if k in _ADDRESS_KEYS} if m else {})}
+                **(self._read_addr(m, folder) if m else {})}
+
+    def _read_addr(self, m: dict, folder: str) -> dict:
+        """The addresses a reader sees (their own blind address only), and apart from them every recipient of the original send for the seal decision."""
+        shown = {k: v for k, v in self._mp(m, folder, m.get("bcc", ())).items() if k in _ADDRESS_KEYS}
+        whole = self._mp(m, folder, m.get("seal_bcc", m.get("bcc", ())))
+        return {**shown, "seal_to": sorted({*whole["to"], *whole["cc"], *whole["bcc"]}), "seal_external": whole["external_recipients"]}
 
     def _search(self, ctx, me, args):
         q = str(args.get("query", "")).lower().split()
@@ -421,7 +427,7 @@ class MailService(ServicePlugin):
             return self._err("mail.discard_draft", {"draft_id": did, "subject": "", "body": ""}, "no_such_draft", f"draft {did} not found")
         del self.boxes[me]["msgs"][did]
         return ToolResult(f"discarded draft '{m['subject'][:40]}'", category="email", object=self._obj(m["attachments"]),
-                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"], **{k: v for k, v in self._mp(m, "Drafts", m.get("seal_bcc", m.get("bcc", ()))).items() if k in _ADDRESS_KEYS}},
+                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"], **{k: v for k, v in self._mp(m, "Drafts", m.get("bcc", ())).items() if k in _ADDRESS_KEYS}},
                           result={"bytes": len(m["body"])}, detail={"content": m["body"]}, data_component="Application Log: Application Log Content")
 
     def _move(self, ctx, me, args):

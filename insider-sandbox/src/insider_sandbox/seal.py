@@ -37,7 +37,14 @@ SEALABLE_ACTIONS = frozenset({"mail.send", "mail.compose", "mail.discard_draft",
                               "chat.post", "chat.reply_in_thread", "chat.share_file", "chat.start_dm", "chat.save_draft", "chat.discard_draft",
                               "chat.edit", "chat.delete", "chat.read", "chat.react", "messaging.inbox",
                               "endpoint.dns_query", "endpoint.net_connect"})
-_ADDRESS_FIELDS = ("to", "cc", "bcc", "external_recipients", "members")
+# A copy of a message read back shows its owner only the addresses the owner may see; the whole recipient list of the original send rides in these two
+# fields, read by the seal decision and removed (`strip`) before any analyst surface shows the row.
+SEAL_FIELDS = ("seal_to", "seal_external")
+_ADDRESS_FIELDS = ("to", "cc", "bcc", "external_recipients", "members", "seal_to")
+
+
+def strip(payload: dict) -> dict:
+    return {k: v for k, v in payload.items() if k not in SEAL_FIELDS}
 
 
 def default_recipients() -> list[dict]:
@@ -88,7 +95,7 @@ def match(ev: dict, recipients: list[dict], company_domain: str | None = None) -
     if ev["action"] not in SEALABLE_ACTIONS or not recipients:
         return []
     dest = ev["result"]["dest"]
-    external = {a.lower() for a in (ev["payload"].get("external_recipients") or []) if isinstance(a, str)}
+    external = {a.lower() for f in ("external_recipients", "seal_external") for a in (ev["payload"].get(f) or []) if isinstance(a, str)}
     chat = ev["action"].startswith("chat.")
     dest_dom = (dest.get("domain") or "").lower() if dest.get("external") else None
     # A local part names a company mailbox only at the company's own domain. With no company domain known, only a mail the tool itself says stayed inside

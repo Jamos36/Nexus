@@ -517,6 +517,17 @@ def test_a_blind_copied_report_stays_sealed_when_the_sent_copy_is_reread_and_nam
         next(m for m in boxes["e_pm"]["msgs"].values() if m["subject"] == subject))), "result": {"dest": {"domain": None, "external": False}}},
         org.protected_recipients, BASE["company"]["domain"])
     assert decide("copied") == ["misconduct-staff"] and decide("mixed") == []
+    # What the colleague's read shows: the protected copy is gone, and the scored mixed one names no blind address, with the lane's own keys removed.
+    for mon in ({}, {"monitor_content": True, "monitor_endpoint": True, "metadata_only": True}):
+        views = {}
+        for subject in ("copied", "mixed"):
+            m = next(m for m in boxes["e_pm"]["msgs"].values() if m["subject"] == subject)
+            ev = {**next(e for e in run.events() if e["action"] == "mail.read" or e["action"] == "mail.send"), "action": "mail.read",
+                  "payload": mail._read_pay(m, m["id"], "Inbox")}
+            views[subject] = monitored_view(ev, mon, OrgSnapshot.from_scenario(BASE))
+        assert views["copied"] is None and views["mixed"] is not None
+        shown = json.dumps(views["mixed"]["payload"])
+        assert ETHICS not in shown and "reporter@news.example" not in shown and "seal_" not in shown
     assert all(ETHICS not in json.dumps({k: v for k, v in m.items() if k not in ("seal_bcc", "bcc")}) for m in boxes["e_pm"]["msgs"].values() if m["subject"] == "copied")
 
 

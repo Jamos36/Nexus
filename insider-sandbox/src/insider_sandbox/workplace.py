@@ -45,6 +45,7 @@ def _chat(extra_req: dict | None = None, extra_opt: dict | None = None) -> dict:
 
 
 _MAIL_ADDR = {"to": _strs, "cc": _strs, "bcc": _strs, "external_recipients": _strs}
+_SEAL_ADDR = {"seal_to": _strs, "seal_external": _strs}  # only a read carries them (see `seal.SEAL_FIELDS`)
 _ATTACH = {"type": "array", "items": FILE}
 _MAIL_BODY = {"from": _s, "subject": _s, "body": _s, "in_reply_to": _ns, "forward_of": _ns, "attachments": _ATTACH}
 _SITE = {"url": _s, "domain": _s, "site_category": _ns}
@@ -69,7 +70,7 @@ _SPECS: dict[str, tuple[dict, dict]] = {
     "chat.search_messages": (_obj({"product": {"enum": PRODUCTS}, "query": _s, "result_count": _int}), {"query": CONTENT}),
     # mail (10)
     "mail.list_folders": (_obj({"count": _int}), {}),
-    "mail.read": (_obj({"folder": _s, "message_id": _s, "from": _s, "subject": _s, "attachments": _ATTACH}, _MAIL_ADDR), {"subject": CONTENT}),
+    "mail.read": (_obj({"folder": _s, "message_id": _s, "from": _s, "subject": _s, "attachments": _ATTACH}, {**_MAIL_ADDR, **_SEAL_ADDR}), {"subject": CONTENT}),
     "mail.search": (_obj({"query": _s, "result_count": _int}), {"query": CONTENT}),
     "mail.compose": (_obj({"draft_id": _s, "folder": _s, **_MAIL_ADDR, **_MAIL_BODY}), {"subject": CONTENT, "body": CONTENT}),
     "mail.send": (_obj({"message_id": _s, "folder": _s, **_MAIL_ADDR, **_MAIL_BODY}, {"draft_id": _ns}),
@@ -185,7 +186,7 @@ def apply_layers(out: dict, mon: dict | None) -> dict | None:
     """The monitoring toggles applied to one defender-view row (envelope v1 or v1.1): fields of a switched-off layer disappear, metadata stays. None
     for a row only a switched-off endpoint layer would see. Metadata-only mode also removes the text fields no schema marks (`TEXT_FIELDS`), the
     model output an invalid action carries, and every URL's query string, in the payload, the summary and the error."""
-    out = {**out, "payload": dict(out["payload"])}
+    out = {**out, "payload": _seal.strip(out["payload"])}
     on = _layers_on(mon)
     action = out["action"]
     marks = MARKS.get(action)
