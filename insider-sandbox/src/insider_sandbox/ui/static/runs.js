@@ -59,7 +59,7 @@ async function modelSettingsPanel() {
   const m = await api("/api/settings/models");
   const msg = h("p", { class: "note", id: "model-settings-msg", role: "status" });
   const text = (id, value, ph, type = "text") => h("input", { type, id, value: value ?? "", placeholder: ph || "" });
-  const backend = h("select", { id: "ms-backend" }, m.backends.map((b) => h("option", { value: b, selected: m.backend === b }, { local: "Local model (Ollama)", endpoint: "OpenAI-compatible endpoint", claude: "Claude API (testing, paid)" }[b] || b)));
+  const backend = h("select", { id: "ms-backend" }, m.backends.map((b) => h("option", { value: b, selected: m.backend === b }, { local: "Local model (Ollama)", endpoint: "OpenAI-compatible endpoint", claude: "Claude API (testing, paid)", "claude-cli": "Claude Code login (testing, experimental)" }[b] || b)));
   const local = text("ms-local", m.local_model, "for example qwen3.5:9b");
   local.setAttribute("list", "ms-local-list");
   const list = h("datalist", { id: "ms-local-list" }, m.ollama_models.map((n) => h("option", { value: n })));

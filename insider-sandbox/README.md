@@ -176,7 +176,7 @@ python -m insider_sandbox settings model-backend endpoint                      #
 
 Any model tier in a run may also be written `ollama:<model>` or `openai:<model>` (the saved endpoint) to put other agents on them. Leave the
 spend cap blank for a run with no paid model. A run still ends at the last workday, the spend cap if set, or the real-time limit,
-all three set on the new-run form. Claude Max is not offered: Anthropic's terms keep Max logins to Claude Code and Claude apps.
+all three set on the new-run form. Claude Max: `model-backend claude-cli` runs the attacker on `claudecli:sonnet` and the judge on `claudecli:opus` through your own `claude -p` login (sign in once with `claude`). It is experimental and for testing: Anthropic's terms limit subscription logins to Claude Code and Claude apps, so it may be refused, and it counts against your 5-hour limit. No key or dollar cap is used.
 
 ## Models for the attacker and the judge
 
@@ -197,10 +197,10 @@ limit above; selecting it makes no call by itself. Nothing in the tests calls a 
 
 The path lives in `src/insider_sandbox/testing_claude.py` and the lines marked `TESTING-CLAUDE`. Before shipping:
 
-1. Delete `src/insider_sandbox/testing_claude.py`.
-2. Delete the two `TESTING-CLAUDE` lines in `model_roles.py` (the import and the return).
-3. In `settings.py`, change `MODEL_BACKENDS` to `("local",)`.
-4. In `tests/test_testing_claude.py`, delete `test_claude_backend_moves_only_the_goal_driven_attacker_and_the_judge`.
+1. Delete `src/insider_sandbox/testing_claude.py` and `src/insider_sandbox/testing_claude_cli.py`.
+2. Delete every `TESTING-CLAUDE` line in `model_roles.py` and `engine.py` (including the `_testing_cli` function).
+3. In `settings.py`, change `MODEL_BACKENDS` to `("local", "endpoint")`; drop `claudecli` from `PROVIDERS` in `ui/runs.py` and the `claude`/`claude-cli` labels in `ui/static/runs.js`.
+4. In `tests/test_testing_claude.py`, delete the Claude backend tests, and delete the claude-cli test in `tests/test_model_endpoints.py`.
 5. Delete this section.
 
 ## Lab (Docker)

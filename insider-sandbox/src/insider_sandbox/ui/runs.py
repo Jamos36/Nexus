@@ -198,7 +198,7 @@ def banner_marking(sc: dict) -> str:
     return "CUI//" + "/".join(c for c in CATEGORY_ORDER if c in cats)
 
 
-PROVIDERS = {"mock", "ollama", "openai", "anthropic"}
+PROVIDERS = {"mock", "ollama", "openai", "anthropic", "claudecli"}
 DEFAULT_LIMIT_S = 3600
 
 

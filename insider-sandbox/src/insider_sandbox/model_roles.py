@@ -17,6 +17,9 @@ def resolve(role: str, spec: str) -> str:
     if settings.model_backend() == "claude":
         from . import testing_claude  # TESTING-CLAUDE
         return testing_claude.MODELS[role]  # TESTING-CLAUDE
+    if settings.model_backend() == "claude-cli":  # TESTING-CLAUDE
+        from . import testing_claude_cli  # TESTING-CLAUDE
+        return testing_claude_cli.MODELS[role]  # TESTING-CLAUDE
     if settings.model_backend() == "endpoint":
         ep = settings.endpoint()
         return f"openai:{ep['model']}" if ep else spec

@@ -91,3 +91,19 @@ def test_the_ui_settings_endpoint_saves_models_and_never_returns_the_key(tmp_pat
         assert settings.local_model() is None
     finally:
         stop_server(srv)
+
+
+def test_claude_cli_backend_runs_the_roles_through_the_claude_command_under_the_users_login(tmp_path, scenario):
+    """Captain, SCR-157: use the Claude Max login via `claude -p`. A stand-in script plays the command; no Claude call is made."""
+    import sys
+    from insider_sandbox.testing_claude_cli import ClaudeCLIProvider
+    fake = tmp_path / "claude_fake.py"
+    fake.write_text("import sys, json\nprint(json.dumps({'result': json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read()}), 'usage': {'input_tokens': 5, 'output_tokens': 3}}))\n")
+    wrapper = tmp_path / "claude.cmd"
+    wrapper.write_text(f'@"{sys.executable}" "{fake}" %*\n')
+    out = ClaudeCLIProvider(command=str(wrapper)).complete("sonnet", "be brief", [{"role": "user", "content": "go"}])
+    got = json.loads(out["text"])
+    assert got["stdin"] == "go" and got["argv"][:3] == ["-p", "--model", "sonnet"] and "--no-session-persistence" in got["argv"]
+    assert (out["input_tokens"], out["output_tokens"]) == (5, 3)
+    settings.set_model_backend("claude-cli")
+    assert model_roles.resolve("attacker", "x") == "claudecli:sonnet" and model_roles.resolve("judge", "x") == "claudecli:opus"

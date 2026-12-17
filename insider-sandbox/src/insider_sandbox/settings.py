@@ -14,7 +14,7 @@ from pathlib import Path
 from .spend import Ledger, PaidCallsOff
 
 KEY_PREFIX = "sk-ant-"
-MODEL_BACKENDS = ("local", "endpoint", "claude")  # TESTING-CLAUDE: shipped, this is ("local", "endpoint")
+MODEL_BACKENDS = ("local", "endpoint", "claude", "claude-cli")  # TESTING-CLAUDE: shipped, this is ("local", "endpoint")
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
 

@@ -95,6 +95,11 @@ class World:
             p.restore(json.loads(json.dumps(state[n])))
 
 
+def _testing_cli() -> dict:  # TESTING-CLAUDE
+    from .testing_claude_cli import ClaudeCLIProvider  # TESTING-CLAUDE
+    return {"claudecli": ClaudeCLIProvider()}  # TESTING-CLAUDE
+
+
 class Run:
     def __init__(self, scenario: dict, run_dir: str | Path | None = None, run_id: str = "run-1", providers: dict[str, Provider] | None = None,
                  patches: list[dict] | None = None, replay_cache_from: Store | None = None, replay_end: dict | None = None,
@@ -154,7 +159,7 @@ class Run:
                 self.store.put("insert or ignore into llm_cache values(?,?)", (k, j))
         from .pai_provider import PydanticAIProvider
         self.providers = {"mock": MockProvider(), "ollama": PydanticAIProvider("ollama"), "openai": PydanticAIProvider("openai"),
-                          "anthropic": AnthropicProvider(), **(providers or {})}
+                          "anthropic": AnthropicProvider(), **_testing_cli(), **(providers or {})}
         self._mk_router()
         self.behavior_enabled = behavior
         self.behavior_drift = drift
