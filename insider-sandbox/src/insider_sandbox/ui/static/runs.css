@@ -26,7 +26,7 @@ a.lane-name { color: var(--text); font-weight: 700; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 10px; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .tile .lab { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
 .tile b { font: 700 17px var(--font-mono); }
-.tile .sub { color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .sub { color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
 .meter { height: 4px; background: var(--bg); border: 1px solid var(--line); margin-top: 3px; }
 .meter i { display: block; height: 100%; }
 .scrub { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
