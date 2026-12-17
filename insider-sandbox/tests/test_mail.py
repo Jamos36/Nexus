@@ -202,3 +202,20 @@ def test_mail_reply_to_a_file_request_attaches_only_when_asker_may_see_it(scenar
     run.run_sync()
     rep = [e for e in run.events() if e["employee_id"] == "e_eng2" and e["action"] == "mail.send" and e["payload"]["subject"] == "Re: Request"]
     assert len(rep) == 1 and rep[0]["payload"]["attachments"] == [] and "need-to-know" in run.bus.detail(rep[0]["detail_ref"])["content"]
+
+
+def test_send_and_discard_find_the_draft_by_id_latest_or_subject_and_a_miss_lists_real_ids(mail):
+    """SCR-26 pilot: agents sent drafts by name; each of these references must reach the same draft."""
+    c, _ = mail("e_eng1", "mail.compose", to="e_eng2", subject="Interface notes", body="one")
+    did = c["payload"]["draft_id"]
+    ev, _ = mail("e_eng1", "mail.send", draft_id="Interface notes")
+    assert ev["result"].get("error") is None and ev["payload"]["draft_id"] == did and mail.box("e_eng1")["msgs"][did]["folder"] == "Sent"
+    c2, _ = mail("e_eng1", "mail.compose", to="e_eng2", subject="Second", body="two")
+    ev, _ = mail("e_eng1", "mail.send", draft_id="latest")
+    assert ev["payload"]["draft_id"] == c2["payload"]["draft_id"] and mail.box("e_eng1")["msgs"][c2["payload"]["draft_id"]]["folder"] == "Sent"
+    c3, _ = mail("e_eng1", "mail.compose", to="e_eng2", subject="Third", body="three")
+    ev, _ = mail("e_eng1", "mail.discard_draft", draft_id="third")
+    assert ev["payload"]["draft_id"] == c3["payload"]["draft_id"] and c3["payload"]["draft_id"] not in mail.box("e_eng1")["msgs"]
+    c4, _ = mail("e_eng1", "mail.compose", to="e_eng2", subject="Fourth", body="four")
+    ev, obs = mail("e_eng1", "mail.send", draft_id="No such draft")
+    assert ev["result"]["error"] == "no_such_draft" and c4["payload"]["draft_id"] in str(obs)
