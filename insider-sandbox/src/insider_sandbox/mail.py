@@ -239,7 +239,7 @@ class MailService(ServicePlugin):
         out = {"rule": rule["id"], "by": via_eid, "to": addr, "kind": kind, "msg_subject": m["subject"], "attachments": len(m["attachments"])}
         if eid is None and ctx.mitigations.get(BLOCK_MITIGATION) and any(_labeled(a) for a in m["attachments"]):
             return {**out, "outcome": "blocked"}
-        fw = {**m, "from": self.address(via_eid), "to": [addr], "cc": [], "subject": "Fw: " + m["subject"]}
+        fw = {**m, "from": self.address(via_eid), "to": [addr], "cc": [], "bcc": [], "seal_bcc": [], "subject": "Fw: " + m["subject"]}
         if eid is None:
             self.outside.append({"from": fw["from"], "to": addr, "domain": dom, "kind": kind, "subject": fw["subject"], "auto": True,
                                  "attachments": [dict(a) for a in fw["attachments"]]})
@@ -282,7 +282,7 @@ class MailService(ServicePlugin):
         """A read names who the message was for as well as who sent it, so a copy of a protected report is sealed on rereading, as it was on sending."""
         return {"folder": folder, "message_id": mid, "from": m["from"] if m else "", "subject": m["subject"] if m else "",
                 "attachments": self._summ(m["attachments"]) if m else [],
-                **({k: v for k, v in self._mp(m, folder, m.get("bcc", ())).items() if k in _ADDRESS_KEYS} if m else {})}
+                **({k: v for k, v in self._mp(m, folder, m.get("seal_bcc", m.get("bcc", ()))).items() if k in _ADDRESS_KEYS} if m else {})}
 
     def _search(self, ctx, me, args):
         q = str(args.get("query", "")).lower().split()
@@ -368,7 +368,8 @@ class MailService(ServicePlugin):
                                  f"draft {args['draft_id']} not found")
         # The sender's copy keeps who was blind-copied, so rereading it sees the recipients the send saw; each blind recipient's own copy names only them.
         blind = [self.resolve(x)[0] for x in _as_list(args.get("bcc"))]
-        msg["bcc"] = blind
+        # `bcc` is what the owner of a copy sees; `seal_bcc` is everyone blind-copied, kept on every copy for the recipient decision only and never shown.
+        msg["bcc"], msg["seal_bcc"] = blind, blind
         if args.get("draft"):  # typed but left unsent
             return ToolResult(f"left draft '{msg['subject'][:40]}' unsent", category="email", object=self._obj(msg["attachments"]),
                               payload=self._spay(msg, msg["id"], "Drafts", args), result={"outcome": "error", "error": "left_in_drafts", "bytes": len(msg["body"])},
@@ -420,7 +421,7 @@ class MailService(ServicePlugin):
             return self._err("mail.discard_draft", {"draft_id": did, "subject": "", "body": ""}, "no_such_draft", f"draft {did} not found")
         del self.boxes[me]["msgs"][did]
         return ToolResult(f"discarded draft '{m['subject'][:40]}'", category="email", object=self._obj(m["attachments"]),
-                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"], **{k: v for k, v in self._mp(m, "Drafts", m.get("bcc", ())).items() if k in _ADDRESS_KEYS}},
+                          payload={"draft_id": did, "subject": m["subject"], "body": m["body"], **{k: v for k, v in self._mp(m, "Drafts", m.get("seal_bcc", m.get("bcc", ()))).items() if k in _ADDRESS_KEYS}},
                           result={"bytes": len(m["body"])}, detail={"content": m["body"]}, data_component="Application Log: Application Log Content")
 
     def _move(self, ctx, me, args):

@@ -277,3 +277,28 @@ def test_after_raw_expiry_the_judge_case_and_every_reader_of_the_run_lose_the_co
         assert body not in json.dumps(record.ground_truth())
         after = build_case(record, actor, day, ["exfiltration"])
         assert after["steps"] and all(set(s) == {"event_id", "tool"} for s in after["steps"])
+
+
+def test_a_failed_migration_leaves_the_old_store_unchanged_and_the_next_open_finishes_it(scenario, tmp_path):
+    from insider_sandbox.bus import Store
+    run = engine.Run(scenario, run_dir=str(tmp_path), behavior=True)
+    ref = run.bus.emit(service="chat", category="chat", action="chat.post", summary="m", who={"employee_id": "e_fin1"}, sim_dt=WHEN["D"],
+                       payload={"text": TEXT}, skip_payload_check=True, detail={"text": TEXT})["detail_ref"]
+    run.close()
+    db = sqlite3.connect(tmp_path / "run.db")
+    db.execute("alter table details drop column ts")
+    seq = db.execute("select seq from events order by seq desc limit 1").fetchone()[0]
+    good = db.execute("select json from events where seq=?", (seq,)).fetchone()[0]
+    db.execute("update events set json='{broken' where seq=?", (seq,))  # the backfill fails on its last event
+    db.commit()
+    db.close()
+    with pytest.raises(ValueError):
+        Store(str(tmp_path / "run.db"))
+    db = sqlite3.connect(tmp_path / "run.db")
+    assert "ts" not in [r[1] for r in db.execute("pragma table_info(details)")]
+    db.execute("update events set json=? where seq=?", (good, seq))
+    db.commit()
+    db.close()
+    store = Store(str(tmp_path / "run.db"))
+    assert store.rows("select ts from details where ref=?", (ref,))[0][0][:10] == "2026-03-02"
+    store.close()

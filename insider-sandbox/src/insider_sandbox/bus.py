@@ -130,12 +130,19 @@ class Store:
         if "ts" not in {r[1] for r in self.db.execute("pragma table_info(details)")}:
             # Runs recorded before retention had a clock for raw logs. Each existing detail takes its event's time now, so its age survives the event being
             # purged first; hidden ground-truth rows keep none. One pass over the events, updating details by their key, in the same transaction as the column.
-            with self.db:
+            # The transaction opens before the ALTER (sqlite3 starts none for DDL), so a failed backfill leaves no column behind and the next open retries.
+            self.db.execute("begin immediate")
+            try:
                 self.db.execute("alter table details add column ts text")
                 for (raw,) in self.db.execute("select json from events").fetchall():
                     ev = json.loads(raw)
                     if ev.get("detail_ref") and not (ev.get("truth") or {}).get("ground_truth_event"):
                         self.db.execute("update details set ts=? where ref=?", (ev["sim_ts"], ev["detail_ref"]))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                self.db.close()
+                raise
         self.lock = threading.RLock()
 
     def close(self):

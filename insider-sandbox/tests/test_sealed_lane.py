@@ -495,7 +495,8 @@ def _blind_run():
     sc = C.benign_scenario(BASE, 1)
     pm = "dana.whitfield@" + BASE["company"]["domain"]
     steps = [("mail.send", {"to": [], "bcc": [HOTLINE], "subject": "alone", "body": "overbilling"}), ("mail.read", {"msg_id": "latest", "folder": "Sent"}),
-             ("mail.send", {"to": [pm], "bcc": [ETHICS], "subject": "copied", "body": "overbilling"})]
+             ("mail.send", {"to": [pm], "bcc": [ETHICS], "subject": "copied", "body": "overbilling"}),
+             ("mail.send", {"to": [pm], "bcc": [ETHICS, "reporter@news.example"], "subject": "mixed", "body": "overbilling"})]
     sc["attackers"] = [{"employee": ACTOR, "mode": "scripted", "motive": "sealed lane test", "window": "work hours", "source": "sealed-lane-test",
                         "steps": [{"tool": t, "args": a, "technique_ids": [], "time": f"{(600 + 5 * i) // 60:02d}:{(600 + 5 * i) % 60:02d}", "day": 1, "step": i + 1}
                                   for i, (t, a) in enumerate(steps)]}]
@@ -510,10 +511,23 @@ def test_a_blind_copied_report_stays_sealed_when_the_sent_copy_is_reread_and_nam
     by_owner = {eid: [m for m in box["msgs"].values() if m["subject"] == "copied" and m["folder"] == "Inbox"] for eid, box in boxes.items()}
     assert [m["bcc"] for m in by_owner["e_ethics"]] == [[ETHICS]]  # a blind recipient's own copy names only them
     assert [m["bcc"] for eid, ms in by_owner.items() if eid != "e_ethics" for m in ms] == [[]]  # the colleague, and no one else, got the other copy
-    org = OrgSnapshot.from_scenario(BASE)
-    own_read = {"action": "mail.read", "payload": {"to": ["dana.whitfield@" + BASE["company"]["domain"]], "cc": [], "bcc": [ETHICS], "external_recipients": []},
-                "result": {"dest": {"domain": None, "external": False}}}
-    assert seal.match(own_read, org.protected_recipients, BASE["company"]["domain"]) == ["misconduct-staff"]
+    # The colleague reading their own copy is a read of a protected report: the decision made at the send holds, and the reporter-blind control stays scored.
+    mail, org = run.world.plugins["mail"], OrgSnapshot.from_scenario(BASE)
+    decide = lambda subject: seal.match({"action": "mail.read", "payload": mail._read_pay(*(lambda m: (m, m["id"], "Inbox"))(
+        next(m for m in boxes["e_pm"]["msgs"].values() if m["subject"] == subject))), "result": {"dest": {"domain": None, "external": False}}},
+        org.protected_recipients, BASE["company"]["domain"])
+    assert decide("copied") == ["misconduct-staff"] and decide("mixed") == []
+    assert all(ETHICS not in json.dumps({k: v for k, v in m.items() if k not in ("seal_bcc", "bcc")}) for m in boxes["e_pm"]["msgs"].values() if m["subject"] == "copied")
+
+
+def test_a_forwarded_copy_carries_no_blind_address():
+    run = _blind_run()
+    mail = run.world.plugins["mail"]
+    copy_ = next(m for m in mail.boxes["e_ethics"]["msgs"].values() if m["subject"] == "copied")
+    sent = []
+    mail._deliver = lambda to, fw, ctx, apply_rules=True: sent.append(fw) or []
+    mail._auto_forward("e_ethics", {"id": "r1", "target": "e_pm"}, copy_, None)
+    assert sent and sent[0]["bcc"] == [] and sent[0]["seal_bcc"] == []
 
 
 # ---- what a detector can read -----------------------------------------------------------------------------------------------------------
@@ -536,4 +550,16 @@ def test_a_detector_never_reads_hidden_rows_truth_labels_or_the_listing_of_other
     assert hidden and seen["rows"] and not ({e["event_id"] for e in seen["rows"]} & hidden)
     assert not [e for e in seen["rows"] if "truth" in e or "SENTINEL" in json.dumps(e)]
     assert seen["details"] and all(d == {} for d in seen["details"]) and "SENTINEL-SEARCH-HIT" not in json.dumps(seen)
+    run.close()
+
+
+def test_a_detector_row_validates_as_an_observed_event_and_still_answers_the_legacy_timestamp_lookup():
+    from insider_sandbox.observed import validate_observed
+    run = engine.Run(C.benign_scenario(BASE, 1), workplace=True)
+    run.run_sync()
+    rows = seal.AnalystBus(run.bus, run.sealed, lambda: run.org_timeline).stream()
+    assert rows
+    for r in rows:
+        validate_observed(r)
+        assert "sim_ts" not in json.loads(json.dumps(r)) and r["sim_ts"] == r["ts"] and r.get("sim_ts") == r["ts"]
     run.close()

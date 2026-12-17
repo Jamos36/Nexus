@@ -132,6 +132,18 @@ def is_sealed(ev: dict, org=None) -> bool:
 _UNFILTERED_DETAIL = frozenset({"chat.search_messages", "chat.list_spaces", "mail.search"})
 
 
+class _Row(dict):
+    """An observed row that also answers `sim_ts`, the field plug-ins were written against, without holding it: the row serializes and validates as v1.1."""
+
+    def __missing__(self, key):
+        if key == "sim_ts":
+            return self["ts"]
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        return self[key] if key in self or key == "sim_ts" else default
+
+
 class AnalystBus:
     """The bus as a detector sees it, and nothing else: the stream and lookups without sealed events, each event under the monitoring switches in force when
     it happened (metadata-only mode removes text from the raw rows too), and no subscription, store or findings handle. The run's own bus keeps the full
@@ -154,13 +166,13 @@ class AnalystBus:
 
     def _visible(self, ev: dict, sealed: set[str]) -> dict | None:
         """The monitored observed view of a row, as every other analyst surface reads it: ground-truth rows, the truth object, sealed events and switched-off
-        layers are gone, under the monitoring in force on its date. `sim_ts` stays beside `ts`, the field name plug-ins were written against."""
+        layers are gone, under the monitoring in force on its date. a plug-in written against the engine row can still look `sim_ts` up."""
         from .workplace import monitored_view
         if ev["event_id"] in sealed:
             return None
         snap = self._snap(ev)
         v = monitored_view(ev, snap.monitoring if snap is not None else {}, snap)
-        return None if v is None else {**v, "sim_ts": v["ts"]}
+        return None if v is None else _Row(v)
 
     def stream(self, since_seq: int = 0) -> list[dict]:
         sealed = self._lane._ids()
