@@ -457,6 +457,8 @@ class RunManager:
                             "elapsed_s": round((live.ended or time.monotonic()) - live.started, 1), "error": live.error,
                             "pause_requested": r._pause_req, "stop_requested": r._stop_req, "control_log": r.control_log[-20:],
                             "patches": src.store.rows("select count(*) from patches")[0][0]})
+                if r.status == "stopped" and end_time(src.store):  # the worker has ended but not yet handed over: the clock already reads the recorded end
+                    out["sim_now"] = end_time(src.store)
             else:
                 res = meta.get("result") or {}
                 reason = (end or {}).get("reason") or res.get("reason")

@@ -528,3 +528,12 @@ def test_a_finding_on_an_already_labelled_step_adds_its_technique_to_the_row_and
     assert t["found"][step["event_id"]] == ["T1048"]  # the live screen merges this into rows it already holds
     row = next(e for e in call("GET", f"/api/runs/{rid}/events")[1]["events"] if e["id"] == step["event_id"])
     assert row["techs"] == ["T1005", "T1048"]
+
+
+def test_a_stopped_run_still_in_memory_reports_the_recorded_end_time_not_the_last_tick(server, monkeypatch):
+    monkeypatch.setattr(R.RunManager, "_hand_over", lambda self, live: None)  # the window between the worker ending and the handover
+    call, path = server
+    st, r = start_run(call, days=1, spend_cap_usd=50)
+    rid = r["run_id"]
+    d = wait_for(call, rid, ("stopped",))
+    assert d["sim_now"] == f"{d['start_date']}T{d['workday'][1]}:00.000Z"
