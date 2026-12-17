@@ -311,6 +311,10 @@ def scan(events: list[dict], org, rules: dict[str, Rule] | None = None) -> list[
     muted: dict[tuple, datetime] = {}
     hits: list[Hit] = []
     for raw in events:
+        # The behavior analytics write their conclusions about a person back into the run under that person's employee_id. They are not the
+        # person's activity, and a hit on one would come back to the analytics as that person's technique finding, feeding R2 from its own output.
+        if raw["service"] == "behavior":
+            continue
         org = timeline.at(event_ts(raw))
         ctx.use(org)
         ev = monitored_view(raw, org.monitoring, org)

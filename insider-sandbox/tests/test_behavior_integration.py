@@ -144,6 +144,24 @@ def test_scr17_detector_finding_reaches_r2_on_run_end(scenario):
     run.close()
 
 
+def test_scr125_analytics_records_are_not_the_persons_activity(scenario):
+    """SCR-125: the MITRE rules read every behavior.* record as its person calling a tool outside their role (AML.T0053), and with distress
+    observed each such finding came back as an R2 alert built on the analytics' own output."""
+    scenario["run"]["workdays"] = 1
+    run = engine.Run(scenario, behavior=True)
+    run.bus.emit(service="chat", category="chat", action="chat.post", summary="message",
+                 who={"employee_id": "e_fin1"}, sim_dt=datetime(2026, 3, 2, 9),
+                 payload={"text": "I need debt help."}, skip_payload_check=True)
+    assert run.run_sync() == "last_workday"
+    events = run.events()
+    records = {e["event_id"] for e in events if e["service"] == "behavior"}
+    assert any(e["action"] == "behavior.signal" and e["employee_id"] == "e_fin1" for e in events if e["event_id"] in records)
+    assert [f["technique"] for f in run.findings.all() if records & set(f["evidence_event_ids"])] == []
+    r2 = [e["payload"] for e in events if e["action"] == "behavior.alert" and e["payload"]["rule_id"] == "R2"]
+    assert [a["technique_id"] for a in r2 if records & set(a["evidence_event_ids"])] == []
+    run.close()
+
+
 def test_scr17_live_and_replay_use_identical_cached_judgments(scenario):
     scenario["run"]["workdays"] = 1
     original = engine.Run(scenario, workplace=True, behavior=True)
