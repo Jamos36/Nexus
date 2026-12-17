@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Iterator
 
 from ...util import sha256_hex
-from ..core import Draft, MapContext, RawRecord, epoch_ms, json_object, without_search_words
+from ..core import Draft, MapContext, RawRecord, epoch_ms, json_object, split_query
 from .windows import _hk, _norm_cmd
 
 FIELDS = {"agent": "tmAgent", "computer": "tmComputer", "ip": "tmAgentIp", "time": "wTime", "type": "tmType", "from": "tmFrom", "to": "tmTo", "cc": "tmCC",
@@ -162,13 +162,13 @@ class _Uam:
 
     @staticmethod
     def _web(base, g, ctx) -> Draft:
-        url = without_search_words(g("url") or "")
+        url, query = split_query(g("url") or "")
         m = re.match(r"^[a-z]+://([^/:?#]+)", url, re.I)
         dom = m.group(1).lower() if m else None
         return Draft(**base, service="web", category="web", action="web.open_page", summary=f"opened {url[:80]}",
                      data_component="Network Traffic: Network Connection Creation",
                      result={"dest": {"domain": dom, "external": ctx.is_out(dom, base["ts"])}} if dom else {},
-                     payload={"url": url, "domain": dom, "page_title": g("title")})
+                     payload={"url": url, **query, "domain": dom, "page_title": g("title")})
 
     @staticmethod
     def _file(base, g) -> Draft:

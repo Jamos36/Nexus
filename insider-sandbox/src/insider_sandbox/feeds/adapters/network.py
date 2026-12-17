@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .windows import _hk
-from ..core import SEARCH_WORDS, Draft, MapContext, RawRecord, csv_rows, epoch_ms, json_object, without_search_words
+from ..core import SEARCH_WORDS, Draft, MapContext, RawRecord, csv_rows, epoch_ms, json_object, split_query
 
 _DOWNLOAD = re.compile(r"\.(?:zip|7z|rar|exe|msi|pdf|docx?|xlsx?|pptx?|csv|iso)(?:\?|$)", re.I)
 
@@ -60,12 +60,12 @@ class ProxyFeed:
         result = {"gate": "block" if denied else "allow", "dest": {"domain": host, "external": ctx.is_out(host, ts)}}
         if not ok:
             result.update(outcome="error", error=f"http_{status}" if status.isdigit() and status != "000" else code)
-        url = without_search_words(r["url"])
+        url, query = split_query(r["url"])
         return [Draft(ts=ts, action=action, category="web", service="web", ip=r["client"],
                       account=user.rsplit("\\", 1)[-1].lower() if user else None, hints={"account": user, "ip": r["client"]},
                       summary=f"{r['method']} {url[:80]}", data_component="Network Traffic: Network Connection Creation",
                       result=result, merge_key=f"xfer|{host}" if sends else None,
-                      payload={"url": url, "domain": host, "method": r["method"], "status": status, "cache_code": code,
+                      payload={"url": url, **query, "domain": host, "method": r["method"], "status": status, "cache_code": code,
                                "response_bytes": int(r["bytes"]), **({"query": search.group(1)} if action == "web.search" else {})})]
 
 

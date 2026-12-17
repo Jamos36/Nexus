@@ -134,13 +134,16 @@ def measure_coverage(drafts: list[Draft]) -> dict[str, str]:
     return out
 
 
-SEARCH_WORDS = re.compile(r"[?&](?:q|query|search|p)=([^&\s]+)", re.I)
+SEARCH_WORDS = re.compile(r"[?&](?:q|query|search|term|keywords?)=([^&\s]+)", re.I)
 
 
-def without_search_words(url: str) -> str:
-    """A URL that carries search words, cut before its query string. The words are content a monitoring switch hides, and a URL is metadata, so every adapter
-    keeps recorded URLs this way and puts the words, where the action has a place for them, in a content field."""
-    return url.split("?", 1)[0] if SEARCH_WORDS.search(url) else url
+def split_query(url: str) -> tuple[str, dict]:
+    """A URL without its query string, and the query string as a payload entry of its own.
+
+    What follows `?` can be anything a person typed, so a monitoring switch hides it as content; the rest of the URL is metadata. Splitting at the boundary,
+    for every parameter and not a list of names, keeps a search word in `term=` out of the visible URL and an unrelated `?p=2` from being mistaken for one."""
+    base, sep, query = url.partition("?")
+    return base, ({"url_query": query} if query else {})
 
 
 def json_object(line: str, ref: str) -> dict:

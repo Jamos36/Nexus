@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterator
 
-from ..core import Draft, MapContext, RawRecord, csv_rows, without_search_words
+from ..core import Draft, MapContext, RawRecord, csv_rows, split_query
 from .network import _host
 
 KINDS = ("logon", "device", "email", "file", "http")
@@ -64,7 +64,7 @@ class CertFeed:
         if kind == "file":
             return [Draft(**base, action="usb.copy", category="file", service="web", summary=f"copied {r['filename']} to removable media",
                           object={"id": r["filename"], "type": "file"}, payload={"path": r["filename"]})]
-        url = without_search_words(r["url"])
+        url, query = split_query(r["url"])
         host = _host(url)
         return [Draft(**base, action="web.open_page", category="web", service="web", summary=f"opened {url[:80]}",
-                      result={"dest": {"domain": host, "external": ctx.is_out(host, base["ts"])}} if host else {}, payload={"url": url, "domain": host})]
+                      result={"dest": {"domain": host, "external": ctx.is_out(host, base["ts"])}} if host else {}, payload={"url": url, **query, "domain": host})]

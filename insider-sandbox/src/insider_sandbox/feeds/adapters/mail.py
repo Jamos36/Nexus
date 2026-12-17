@@ -62,11 +62,11 @@ class MailTraceFeed:
         stopped = {a for a, st in status.items() if st.lower() in _BAD_STATUS}
         delivered = [a for a in to if a not in stopped]
         # The destination is where the mail actually went: a delivered outside address, else a delivered inside one; only a message that reached no one
-        # shows the addresses it was stopped from. A recipient held back is kept in `recipient_status` and `undelivered`, never as a failure of the whole act.
+        # shows the addresses it was stopped from, as attempts: they stay in `to`, `undelivered` and `recipient_status`, and reach no one outside. A recipient held back is kept in `recipient_status` and `undelivered`, never as a failure of the whole act.
         reached_out = [a for a in delivered if is_out(a)]
         shown = reached_out or delivered or ext or to
         dom = shown[0].rsplit("@", 1)[-1].lower()
-        result = {"bytes": int(first.get("Size") or 0), "gate": "allow", "dest": {"domain": dom, "external": is_out(shown[0])}}
+        result = {"bytes": int(first.get("Size") or 0), "gate": "allow", "dest": {"domain": dom, "external": bool(delivered) and is_out(shown[0])}}
         if not delivered:
             result.update(outcome="error", error=sorted(status[a] for a in stopped)[0],
                           gate="block" if any(status[a].lower() in ("quarantined", "filteredasspam") for a in stopped) else "allow")
@@ -74,7 +74,7 @@ class MailTraceFeed:
                       summary=f"mail to {', '.join(to)[:60]}", hints={"alias": sender, "ip": (first.get("FromIP") or "").strip() or None},
                       data_component="Application Log: Application Log Content",
                       merge_key=f"mail|{sender.lower()}|{first.get('Subject', '').strip().lower()}", result=result,
-                      payload={"from": sender, "to": to, "external_recipients": reached_out if delivered else ext, "subject": first.get("Subject", "").strip(),
+                      payload={"from": sender, "to": to, "external_recipients": reached_out, "subject": first.get("Subject", "").strip(),
                                "message_id": first.get("MessageId"), "trace_id": first.get("MessageTraceId"), "recipient_status": status,
                                "undelivered": sorted(stopped)})]
 

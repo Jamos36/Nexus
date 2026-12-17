@@ -457,6 +457,21 @@ def test_the_same_dlp_row_does_join_the_proxy_request_and_the_upload_when_both_a
     assert not res.unresolved
 
 
+@pytest.mark.parametrize("order", [("proxy.access", "dlp.events", "uam.json"), ("proxy.access", "uam.json", "dlp.events"), ("dlp.events", "proxy.access", "uam.json"),
+                                   ("dlp.events", "uam.json", "proxy.access"), ("uam.json", "proxy.access", "dlp.events"), ("uam.json", "dlp.events", "proxy.access")])
+def test_one_transfer_is_one_event_whichever_sensor_reports_first(org, tmp_path, order):
+    """Round 4: the proxy request, the unresolved DLP row and the confirming upload join in any order, since the upload names the person last in some of them."""
+    proxy, uam, dlp = _upload_rows(tmp_path, "10.10.7.40", "ACME\\ghost")
+    base = calendar.timegm((2026, 3, 2, 15, 0, 0))
+    stamp = lambda feed: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base + 10 * order.index(feed)))
+    proxy[1].write_text(squid(stamp("proxy.access"), "https://file-drop.example/up", user="-", ip="10.10.7.40", method="POST") + "\n")
+    uam[1].write_text(json.dumps({**json.loads(uam[1].read_text()), "wTime": stamp("uam.json")}) + "\n")
+    dlp[1].write_text(json.dumps({**json.loads(dlp[1].read_text()), "time": stamp("dlp.events")}) + "\n")
+    res = run([proxy, uam, dlp], org)
+    (up,) = res.events
+    assert sorted(s["feed"] for s in up["source"]["sources"]) == ["dlp.events", "proxy.access", "uam.json"] and up["employee_id"] == "e_eng1" and not res.unresolved
+
+
 def test_a_dlp_mail_row_with_no_recipients_joins_only_the_message_it_names(org, tmp_path):
     head = "Received,SenderAddress,RecipientAddress,Subject,Status,ToIP,FromIP,Size,MessageId,MessageTraceId\n"
     trace = tmp_path / "t.csv"
@@ -572,8 +587,27 @@ def test_a_held_recipient_the_monitor_saw_in_the_attempt_is_not_a_destination_of
     assert e["payload"]["to"] == ["x@rival.example", "y@acme.example"] and e["payload"]["undelivered"] == ["x@rival.example"]
 
 
-def test_search_words_are_in_no_recorded_url_whatever_feed_recorded_it(org, tmp_path):
-    url = "https://search.example/search?q=merger+leak+plan"
+@pytest.mark.parametrize("with_monitor", [False, True])
+def test_a_message_held_for_every_recipient_reaches_no_one_outside_but_keeps_the_attempt(org, tmp_path, with_monitor):
+    """Round 4: the held addresses stay in the audit evidence and stop counting as a reach, so a blocked send is not counted as an outside send."""
+    trace = _trace(tmp_path, "t.csv", [("x@rival.example", "Quarantined"), ("z@other.example", "Quarantined")])
+    inputs = [("mail.trace", trace)]
+    if with_monitor:
+        uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:20:03Z", "tmType": "Email", "tmFrom": "dana.reyes@acme.example",
+                                           "tmTo": "x@rival.example; z@other.example", "tmSubject": "plans"}])
+        inputs.insert(0, ("uam.json", uam))
+    (d,) = drafts("mail.trace", trace)  # the gateway feed alone already says no one outside was reached
+    assert d.payload["external_recipients"] == [] and d.result["dest"]["external"] is False and d.payload["to"] == ["x@rival.example", "z@other.example"]
+    (e,) = run(inputs, org).events
+    assert outside.event_domains(e) == [] and e["result"]["dest"]["external"] is False
+    assert e["payload"]["to"] == ["x@rival.example", "z@other.example"] and e["payload"]["undelivered"] == ["x@rival.example", "z@other.example"]
+    assert e["result"]["outcome"] == "error" and e["result"]["error"] == "Quarantined"
+
+
+@pytest.mark.parametrize("url, words", [("https://search.example/search?q=merger+leak+plan", "merger"), ("https://search.example/find?term=merger+leak+plan", "merger"),
+                                         ("https://wiki.example/page?p=2", "p=2")])
+def test_what_follows_the_question_mark_is_content_in_every_feed_and_the_url_is_not(org, tmp_path, url, words):
+    """Round 4: the query string is split off for any parameter name, so `term=` is hidden when content monitoring is off and `?p=2` is shown when it is on."""
     proxy = tmp_path / "p.log"
     proxy.write_text(squid("2026-03-02T14:00:00Z", url, method="POST") + "\n")
     uam = write(tmp_path, "u.jsonl", [{**UAM_HEAD, "wTime": "2026-03-02T14:05:00Z", "tmType": "Web", "tmUrl": url, "tmTitle": "t"}])
@@ -581,7 +615,11 @@ def test_search_words_are_in_no_recorded_url_whatever_feed_recorded_it(org, tmp_
     cert.mkdir()
     (cert / "http.csv").write_text("id,date,user,pc,url,content" + chr(10) + f"{{x1}},03/02/2026 14:10:00,DTAA/dreyes,PC-FIN-01,{url},words" + chr(10))
     res = ingest(all_feeds(), [("proxy.access", proxy), ("uam.json", uam)], IdentityResolver.from_org(org), org)
-    seen = [workplace.monitored_view(e, {"monitor_content": False}, org) for e in res.events]
-    assert len(seen) == 2 and not [e for e in seen if "merger" in json.dumps(e)]
+    assert len(res.events) == 2
+    assert all("?" not in ev["payload"]["url"] and "?" not in ev["summary"] for ev in res.events)
+    for ev in res.events:
+        off = json.dumps(workplace.monitored_view(ev, {"monitor_content": False}, org))
+        on = json.dumps(workplace.monitored_view(ev, {"monitor_content": True}, org))
+        assert words not in off and words in on
     (c,) = drafts("cert.r42", cert, tz="UTC")
-    assert "merger" not in json.dumps(c.payload) and "merger" not in c.summary
+    assert "?" not in c.payload["url"] and "?" not in c.summary and words in c.payload["url_query"]

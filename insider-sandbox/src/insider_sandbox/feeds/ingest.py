@@ -265,7 +265,20 @@ def _merge(scored: list[tuple[Draft, Resolution, bool]]) -> list[_Group]:
         home.drafts.append(d)
         home.people.append(res)
         home.late = home.late and behind  # an act another feed saw on time is not late
+        _link(home, at, open_by_key)
     return [g for g in groups if g.alive]
+
+
+def _link(home: _Group, at, open_by_key: dict[str, list[_Group]]) -> None:
+    """Join the groups that share a key with this one once a new draft has made them fit.
+
+    A draft is matched only on its own keys, but an unresolved DLP row sits in a bucket of the destination too. When the file upload later proves who it was,
+    the proxy request under that destination, which the upload never names, is the same act: without this a transfer would be one event or two by the order
+    the sensors reported it. The same rules hold as for a draft: other feeds, no contradiction, and no person-for-unresolved join on a destination alone."""
+    for g in sorted({id(x): x for k in home.keys for x in open_by_key[k] if x is not home and x.alive}.values(), key=lambda x: x.start):
+        mine, theirs = _profile(home.drafts, home.people), _profile(g.drafts, g.people)
+        if (at - parse_iso(g.start)).total_seconds() <= MERGE_WINDOW_SECONDS and _same_act(mine, theirs) and bool(mine[0]) == bool(theirs[0]):
+            _absorb(home, g, open_by_key)
 
 
 def _absorb(home: _Group, other: _Group, open_by_key: dict[str, list[_Group]]) -> None:
@@ -317,12 +330,12 @@ def _event(g: _Group, timeline: OrgTimeline, ingested_at: str | None = None) -> 
                 res["dest"] = {"domain": r["dest"]["domain"], "external": outside}
     held = {x.lower() for d in g.drafts for x in d.payload.get("undelivered", [])}
     reached = [x for x in payload.get("to", []) if x.lower() not in held]
-    if held and reached:
-        # The gateway's per-recipient status outranks a feed that saw only the attempt: what was held back is no destination of the mail. The attempts stay in
-        # `to`, `undelivered` and `recipient_status`.
+    if held:
+        # The gateway's per-recipient status outranks a feed that saw only the attempt: what was held back is no destination of the mail, and a message held
+        # for everyone reached no one. The attempts stay in `to`, `undelivered` and `recipient_status`.
         payload["external_recipients"] = [x for x in payload.get("external_recipients", []) if x.lower() not in held]
         out = next((x for x in reached if external(x.rsplit("@", 1)[-1], company)), None)
-        pick = out or reached[0]
+        pick = out or (reached or payload["to"])[0]
         res["dest"] = {"domain": pick.rsplit("@", 1)[-1].lower(), "external": out is not None}
     label = org.label_for(obj["id"])
     if label:
