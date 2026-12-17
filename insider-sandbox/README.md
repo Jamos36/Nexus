@@ -244,7 +244,7 @@ Each of 13 dimensions turns a day's value into `(value - median of earlier days)
 Approval lowers expectations and is shown in the explanation: tasking removes exactly the units it names from the cross-unit and topic dimensions and halves volume, protected-handling and print scores;
 an announced surge divides volume, protected-handling, send and print scores by 2 and after-hours by 3; a recorded trip halves after-hours and mutes `new_workstation`. Divisors multiply. A profile needs four earlier active days, so the fifth workday is the first scored.
 
-Known limits: the baseline is only ten days and a robust median, so the first week of a new person has no profile; a first-ever visit to a legitimate partner or unlisted destination with
+Known limits: the baseline is only ten days and a robust median, so a new person is scored from their fifth active day; a first-ever visit to a legitimate partner or unlisted destination with
 protected content raises `outside_contact` once; AI agents run by the mock model have little history; command text, process and network records stay for the endpoint part (SCR-82 endpoint-sim).
 
 ## Print service (`print_service.py`)

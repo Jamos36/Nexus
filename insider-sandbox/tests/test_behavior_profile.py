@@ -2,6 +2,7 @@
 SCR-29's drift contract (None when unavailable, else records with dimension, finite score, explanation and defender-visible evidence ids); a varied
 normal week with surges, tasking and trips raises nothing, the SCR-82 leak script does, and roles, hours and tasking come through the org view, never
 from truth, agent_id, frame or the scenario."""
+import ast
 import copy
 import dataclasses
 import json
@@ -18,6 +19,28 @@ from insider_sandbox.profiler import Profiler
 from insider_sandbox.sandbox_org import org_from_scenario
 from insider_sandbox.workplace import monitored_view, monitoring
 from conftest import EXAMPLE
+
+SRC = EXAMPLE.parents[1] / "src" / "insider_sandbox"
+# What a real log lacks, plus the run's own start record; a profiler that names any of them in code works in the sandbox and breaks on recorded data.
+_SIM_ONLY = {"agent_id", "frame", "truth", "fork_id", "patch_no", "scenario_hash", "run_start"}
+
+
+def _source_reads(source: str) -> list[str]:
+    """Every string, attribute, keyword or import in code (docstrings aside) that names a sim-only field, the engine or the scenario module."""
+    tree = ast.parse(source)
+    docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body
+            and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and n.value in _SIM_ONLY:
+            out.append(n.value)
+        elif isinstance(n, ast.Attribute) and n.attr in _SIM_ONLY or isinstance(n, ast.keyword) and n.arg in _SIM_ONLY:
+            out.append(getattr(n, "attr", None) or n.arg)
+        elif isinstance(n, ast.Import):
+            out += [a.name for a in n.names if {"engine", "scenario"} & set(a.name.split("."))]
+        elif isinstance(n, ast.ImportFrom) and ({"engine", "scenario"} & set((n.module or "").split(".")) or {"engine", "scenario"} & {a.name for a in n.names}):
+            out.append(f"from {n.module or '.'} import {[a.name for a in n.names]}")
+    return out
 
 LEAKER = "e_fin2"  # a finance analyst scripted by an NPC; the AI agent e_fin1 has no earlier days under the mock model
 LEAK_DAY = "2026-03-09"  # workday 6 of the shipped example, after one weekend
@@ -107,7 +130,7 @@ def test_leak_day_drifts_on_the_dimensions_it_touches(leak):
     assert "freemail.example (personal-webmail)" in by["outside_contact"]["explanation"] and "news.example (media)" in by["outside_contact"]["explanation"]
     for who in org.people:
         if who != LEAKER:
-            assert profiler.deviations(who, LEAK_DAY) in ([], None), who
+            assert profiler.deviations(who, LEAK_DAY) == ([] if _earlier_active_days(events, who, LEAK_DAY) >= 4 else None), who
 
 
 def test_unsent_drafts_reach_no_one_and_hide_no_first_contact(unsent):
@@ -122,6 +145,14 @@ def test_unsent_drafts_reach_no_one_and_hide_no_first_contact(unsent):
     assert not set(got.get("outside_sends", {}).get("evidence_event_ids", [])) & {e["event_id"] for e in mine if e["result"]["error"] == "left_in_drafts"}
     assert "protected_outbound" not in got  # the draft carried the ICD; only a sent attachment counts
     assert set(shared) <= set(got["foreign_topics"]["evidence_event_ids"]) and "signal" in got["foreign_topics"]["explanation"]
+    # A saved chat draft in a space with an outside member reaches no one: copy the real draft event onto an earlier day with a webmail member added.
+    draft = next(e for e in mine if e["action"] == "chat.save_draft")
+    outer = copy.deepcopy(draft)
+    outer["event_id"], outer["sim_ts"] = "01KK0000000000000000000000", "2026-03-05T11:00:00.000Z"
+    outer["payload"]["members"] = [*outer["payload"]["members"], "friend@freemail.example"]
+    org = org_from_scenario(sc)
+    assert "freemail.example" not in Profiler([*events, outer], org).profile(LEAKER, LEAK_DAY)["outside_domains"]
+    assert "freemail.example" not in Profiler(events, org).profile(LEAKER, LEAK_DAY)["outside_domains"]
 
 
 def test_tasking_absorbs_only_the_units_it_names(leak):
@@ -181,3 +212,6 @@ def test_profile_ignores_everything_a_real_log_lacks(leak):
     root = EXAMPLE.parents[1]
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=str(root), env={**os.environ, "PYTHONPATH": str(root / "src")})
     assert json.loads(out.stdout) == []
+    for name in ("profiler.py", "profile_org.py"):
+        assert _source_reads((SRC / name).read_text(encoding="utf-8")) == [], name
+    assert set(_source_reads('x = ev["run_start"]\nfrom . import engine\ny = e.agent_id\nimport insider_sandbox.scenario')) == {"run_start", "from . import ['engine']", "agent_id", "insider_sandbox.scenario"}
