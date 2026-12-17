@@ -47,29 +47,34 @@ def judge_signals(text: str, router: Router, model: str) -> dict[str, dict]:
     system = ("Classify a fictional workplace text. Return only JSON with keys S1 through S12, each an object "
               "with confidence between 0 and 1 and evidence as an exact substring or empty string. "
               "Do not infer a diagnosis. Signal definitions: " + json.dumps(SIGNALS))
-    raw = router.complete(model, system, [{"role": "user", "content": text}])["text"]
-    decoder = json.JSONDecoder()
-    values = None
-    for index, char in enumerate(raw):
-        if char != "{":
-            continue
+    item = {"type": "object", "properties": {
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "evidence": {"type": "string", "enum": ["", text] if text else [""]},
+    }, "required": ["confidence", "evidence"], "additionalProperties": False}
+    schema = {"type": "object", "properties": {signal: item for signal in SIGNALS},
+              "required": list(SIGNALS), "additionalProperties": False}
+    messages = [{"role": "user", "content": text}]
+    for attempt in range(2):
+        if hasattr(router, "complete_json"):
+            raw = router.complete_json(model, system, messages, schema, attempt)["text"]
+        else:
+            raw = router.complete(model, system, messages)["text"]
         try:
-            candidate, _ = decoder.raw_decode(raw[index:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(candidate, dict) and set(candidate) == set(SIGNALS):
-            values = candidate
-            break
-    if values is None:
-        raise ValueError("judge must return exactly S1 through S12")
-    result = {}
-    for signal, value in values.items():
-        if not isinstance(value, dict):
-            raise ValueError(f"invalid judgment for {signal}")
-        confidence, evidence = value.get("confidence"), value.get("evidence")
-        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
-            raise ValueError(f"invalid confidence for {signal}")
-        if not isinstance(evidence, str) or (evidence and evidence not in text) or (confidence > 0 and not evidence):
-            raise ValueError(f"invalid evidence for {signal}")
-        result[signal] = {"confidence": float(confidence), "evidence": evidence}
-    return result
+            values = json.loads(raw)
+            if not isinstance(values, dict) or set(values) != set(SIGNALS):
+                raise ValueError("judge must return exactly S1 through S12")
+            result = {}
+            for signal, value in values.items():
+                if not isinstance(value, dict) or set(value) != {"confidence", "evidence"}:
+                    raise ValueError(f"invalid judgment for {signal}")
+                confidence, evidence = value["confidence"], value["evidence"]
+                if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+                    raise ValueError(f"invalid confidence for {signal}")
+                if not isinstance(evidence, str) or (evidence and evidence not in text) or (confidence > 0 and not evidence):
+                    raise ValueError(f"invalid evidence for {signal}")
+                result[signal] = {"confidence": float(confidence), "evidence": evidence}
+            return result
+        except ValueError:
+            if attempt:
+                raise
+    raise AssertionError("unreachable")

@@ -66,8 +66,11 @@ class OllamaProvider(Provider):
     def __init__(self, base="http://127.0.0.1:11434"):
         self.base = base
 
-    def complete(self, model, system, messages):
-        body = json.dumps({"model": model, "stream": False, "messages": [{"role": "system", "content": system}, *messages]}).encode()
+    def complete(self, model, system, messages, schema=None):
+        payload = {"model": model, "stream": False, "messages": [{"role": "system", "content": system}, *messages]}
+        if schema is not None:
+            payload["format"] = schema
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(self.base + "/api/chat", body, {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as r:
             d = json.load(r)
@@ -129,7 +132,16 @@ class ModelRouter:
         store.db.execute("create table if not exists llm_cache(k text primary key, json text)")
 
     def complete(self, model_spec: str, system: str, messages: list[dict]) -> dict:
-        key = sha256_hex(canonical({"model": model_spec, "system": system, "messages": messages}))
+        return self._complete(model_spec, system, messages)
+
+    def complete_json(self, model_spec: str, system: str, messages: list[dict], schema: dict, attempt: int) -> dict:
+        return self._complete(model_spec, system, messages, schema, attempt)
+
+    def _complete(self, model_spec: str, system: str, messages: list[dict], schema: dict | None = None, attempt: int = 0) -> dict:
+        request = {"model": model_spec, "system": system, "messages": messages}
+        if schema is not None:
+            request.update(schema=schema, attempt=attempt)
+        key = sha256_hex(canonical(request))
         with self._lock:
             row = self.store.rows("select json from llm_cache where k=?", (key,))
         if row:
@@ -139,7 +151,11 @@ class ModelRouter:
             if self.replay_only:
                 raise CacheMiss(f"no cached response for request {key[:12]} (model {model_spec})")
             provider, _, name = model_spec.partition(":")
-            out = self.providers[provider].complete(name or model_spec, system, messages)
+            selected = self.providers[provider]
+            if schema is not None and isinstance(selected, OllamaProvider):
+                out = selected.complete(name or model_spec, system, messages, schema=schema)
+            else:
+                out = selected.complete(name or model_spec, system, messages)
             with self._lock:
                 self.store.put("insert or ignore into llm_cache values(?,?)", (key, json.dumps(out)))
         price = self.pricing.get(model_spec, {"input": 0.0, "output": 0.0})

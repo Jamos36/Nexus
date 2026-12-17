@@ -34,7 +34,8 @@ def test_scr17_judge_preserves_confidences_and_rejects_invented_evidence():
     class FencedRouter:
         def complete(self, model_spec, system, messages):
             return {"text": "Here is the result:\n```json\n" + json.dumps(response) + "\n```"}
-    assert judge_signals("I need debt help", FencedRouter(), "mock:cheap")["S3"] == result["S3"]
+    with pytest.raises(ValueError):
+        judge_signals("I need debt help", FencedRouter(), "mock:cheap")
     response["S3"]["evidence"] = "invented"
     with pytest.raises(ValueError, match="invalid evidence"):
         judge_signals("I need debt help", router, "mock:cheap")
