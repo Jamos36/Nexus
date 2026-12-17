@@ -36,6 +36,20 @@ or `system`); stressor ground truth is also stored in a separate table. `envelop
 Payload keys starting with `_` are also dropped from the defender view. `chat` is a valid category.
 Service payload schemas are mandatory: an event whose service has no registered schema is rejected and nothing is stored.
 
+## Behavioral analytics
+
+Use `python -m insider_sandbox run scenarios/gov_contractor.yaml --out runs/behavior --behavior` to enable behavioral analytics on a simulated run. The same option on `replay` exercises the cached model replies. This option also enables chat, web and print tools and the MITRE detector, changing the simulated run. The analytics consume the monitored view, not stressor records, and send `behavior.signal`, `behavior.profile` and `behavior.alert` events into the run. A separate welfare lane covers self-harm, sustained low wellbeing, personal-distress chat and help-seeking visits; insider-risk rules require observed concerning activity. This is a simulation aid, not a diagnosis or a real-person monitoring system. Turning off content or endpoint monitoring limits what can be observed.
+
+Signal tags retain the language-model judgment and keyword baseline. The mock model uses the keyword implementation as a stand-in, so it does not measure model quality. Rule thresholds and finding-score severity bands are in `behavior_rules.json`. Daily wellbeing is 100 minus the highest distress-signal confidence times 100; grievance is the highest grievance-signal confidence times 100. Risk context is their specified average. These are simulation scores, not validated clinical measures. Daily profiles use the per-person behavior profiler and its monitored-event baselines; drift is unavailable until enough earlier active days exist.
+
+Run `python -m insider_sandbox behavior-fixture tests/fixtures/behavior/signals.json --model mock:other` to report precision and recall for the 180 written examples; choose another configured provider and model to evaluate that judge. Run `python -m insider_sandbox behavior-evaluate runs/behavior` only after the run finishes to compare alerts against hidden stress and harm or attempt labels. The report counts literal refusal and support phrases in crisis-band replies; these are screening estimates, not reviewed classifications.
+
+Defender events use a public sequence and an independently advancing visible-event clock, so hidden stressor events cannot be inferred from gaps or clock shifts. The defender view omits the raw scenario hash, patch number and wall-clock timestamp, which can themselves encode or correlate with hidden changes. Ground-truth records retain these fields. Older saved events lack the isolated sequence and cannot be exported as defender events; run the scenario again to create a safe stream.
+
+## Behavioral analytics drift input
+
+`behavior_drift.DriftInput` is the boundary for per-person activity deviations. Its `deviations(person, day)` method takes an employee identifier and an ISO simulated date, and returns either `None` when no profile is available or a sequence of records. Each record has `dimension` (nonempty string), `score` (finite numeric deviation as supplied by the profiler), `explanation` (nonempty string), and `evidence_event_ids` (list of nonempty event identifiers). An empty sequence means a profile was available with no deviations. The analytics do not construct a second baseline. The producer and consumer must use defender-visible identifiers and event references.
+
 ## Workplace-tool contract (SCR-18 part 1)
 
 `workplace.py` is what the chat, mail, web and print plug-ins build on: payload schemas for the 33 tool actions and the two print system
@@ -175,7 +189,7 @@ After a run, use `RunRecord.of(run)` from `insider_sandbox.telemetry.record` to 
 ## Known limits
 
 - Core sample services (`files`, `web`, `messaging`, `iam`) are minimal so the contract has tools to carry; SCR-18 parts replace chat and web; print is `print_service.py` and mail is `mail.py` (below). `messaging` stays for the core's meetings and work requests.
-- `OllamaProvider` is written but not exercised offline. `AnthropicProvider` is tested against a local stand-in for the Messages API, never the real one; the mock model is the tested path for everything else.
+- `OllamaProvider` and `AnthropicProvider` are tested offline against local stand-in servers; the real Anthropic API is not exercised by those tests. Behavioral judge requests use a 12-signal schema and retry one invalid reply.
 - Mobile-technique flagging in `chimera.py` still uses a provisional id table (T1626-T1646); the pinned loader in the detection part can replace it.
 - Mitigation toggles `AML.M0026`, `M1057`, `M1034`, `M1018` and `AML.M0029` are enforced (see Detection); forks and snapshot restore into forks belong to later parts (snapshots are stored per day and `World.restore` works).
 - Telemetry provides ground-truth and defender views, per-day snapshots, trajectories, oracle labels, Critical Path stages, probes and survival tables. A fork restores a snapshot and copies its past. The offline example's unedited core fork reproduces its later action stream; other configurations have not been established to do so. The judge requires a separately configured model and human review.

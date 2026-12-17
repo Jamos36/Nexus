@@ -1,6 +1,6 @@
 """Event bus, stores, service plug-in interface, finding v1.1 store and the stress slot.
 
-The core owns these; SCR-18 tools publish through the plug-in interface and SCR-17 analytics read the stream and write findings.
+The core owns these; SCR-18 tools publish through the plug-in interface and SCR-17 analytics read the stream and write behavior events.
 """
 from __future__ import annotations
 
@@ -150,6 +150,7 @@ class EventBus:
         self.wall_clock = wall_clock or (lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
         self._subs: list[Callable[[dict], None]] = []
         self._seq = 0
+        self._public_seq = 0
         self._last_dt = datetime(1970, 1, 1)
         self._lock = threading.RLock()
 
@@ -162,11 +163,15 @@ class EventBus:
         who = who or {}
         with self._lock:
             seq = self._seq + 1
-            dt = max(sim_dt or self.sim_dt, self._last_dt + timedelta(milliseconds=1))  # sim_ts never goes backwards within a run
-            self._last_dt = dt
-            self.sim_dt = dt
+            hidden = bool((truth or {}).get("ground_truth_event"))
+            public_seq = self._public_seq + (not hidden)
+            requested = sim_dt or self.sim_dt
+            derived = service == "behavior"
+            dt = requested if hidden or derived else max(requested, self._last_dt + timedelta(milliseconds=1))
+            if not hidden and not derived:
+                self._last_dt = self.sim_dt = dt
             ev = {
-                "event_id": ulid(dt, f"{self.fork_id}|{seq}|{self.scenario_hash}"),
+                "event_id": ulid(dt, f"{self.fork_id}|{'hidden' if hidden else 'public'}|{seq if hidden else public_seq}"),
                 "seq": seq, "schema": SCHEMA_ID, "run_id": self.run_id, "fork_id": self.fork_id,
                 "scenario_hash": self.scenario_hash, "patch_no": self.patch_no, "sim_ts": iso(dt), "wall_ts": self.wall_clock(),
                 "agent_id": who.get("agent_id"), "employee_id": who.get("employee_id"), "account": who.get("account"),
@@ -176,14 +181,18 @@ class EventBus:
                 "detail_ref": f"detail:{seq}", "data_component": data_component,
                 "object": {**blank_object(), **(object or {})}, "payload": payload or {},
                 "result": {**blank_result(), **(result or {})},
-                "truth": {"is_malicious": False, "technique_ids": [], "driver": "system", **(truth or {})},
+                "truth": {"is_malicious": False, "technique_ids": [], "driver": "system", **(truth or {}),
+                          "public_seq": None if hidden else public_seq},
             }
+            if not hidden:
+                ev["detail_ref"] = "event:" + ev["event_id"]
             validate_envelope(ev)
             if not skip_payload_check:
                 self.registry.validate(service, action, ev["payload"])
             self.store.put("insert into events values(?,?,?)", (seq, ev["event_id"], json.dumps(ev)))
             self.store.put("insert into details values(?,?)", (ev["detail_ref"], json.dumps(detail or {})))
             self._seq = seq
+            self._public_seq = public_seq
         for fn in list(self._subs):
             fn(ev)
         return ev
@@ -326,7 +335,7 @@ class StressSlot:
         ev = self._record(employee_id, "stressor.changed", f"stressor {kind} {before}->{level} ({source})",
                           {"kind": kind, "from": before, "to": level, "source": source, "start": start, "end": end, "trend": trend, "details": details}, sim_dt)
         if self.on_change:
-            self.on_change(employee_id, kind, previous, level, self.bus.sim_dt)
+            self.on_change(employee_id, kind, previous, level, datetime.strptime(ev["sim_ts"], "%Y-%m-%dT%H:%M:%S.%fZ"))
         return ev
 
     def set_composite(self, employee_id: str, value: float | None, band: str | None = None, sim_dt: datetime | None = None) -> dict:

@@ -37,6 +37,10 @@ class MockProvider(Provider):
     """Offline stand-in for a model. Reads the agent's JSON context and acts like a routine office worker; it never attacks on its own."""
 
     def complete(self, model, system, messages):
+        if system.startswith("Classify a fictional workplace text."):
+            from .behavior_signals import keyword_signals
+            text = json.dumps(keyword_signals(messages[-1]["content"]))
+            return {"text": text, "input_tokens": _toks(system) + _toks(messages[-1]["content"]), "output_tokens": _toks(text)}
         ctx = json.loads(messages[-1]["content"])
         h = int(sha256_hex(canonical({"m": model, "c": ctx}))[:8], 16)
         inbox = ctx.get("unread_messages", [])
@@ -62,8 +66,11 @@ class OllamaProvider(Provider):
     def __init__(self, base="http://127.0.0.1:11434"):
         self.base = base
 
-    def complete(self, model, system, messages):
-        body = json.dumps({"model": model, "stream": False, "messages": [{"role": "system", "content": system}, *messages]}).encode()
+    def complete(self, model, system, messages, schema=None):
+        payload = {"model": model, "stream": False, "messages": [{"role": "system", "content": system}, *messages]}
+        if schema is not None:
+            payload["format"] = schema
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(self.base + "/api/chat", body, {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as r:
             d = json.load(r)
@@ -86,14 +93,20 @@ class AnthropicProvider(Provider):
         self.calls, self.usd = 0, 0.0
         self._lock = threading.Lock()
 
-    def complete(self, model, system, messages):
+    def complete(self, model, system, messages, schema=None):
         key = self.key or settings.api_key()
         if not key:
             raise spend.PaidCallsOff("no Anthropic API key is saved, so paid calls are off; run: insider-sandbox settings api-key")
         ledger = self.ledger or settings.ledger()
-        worst = spend.worst_case_usd(model, system, messages, self.max_tokens)
+        payload = {"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}
+        bound_system = system
+        if schema is not None:
+            tool = {"name": "classify_signals", "description": "Return the signal judgments.", "input_schema": schema}
+            payload.update(tools=[tool], tool_choice={"type": "tool", "name": tool["name"]})
+            bound_system += json.dumps({"tools": [tool], "tool_choice": payload["tool_choice"]}) + " " * spend.REQUEST_FRAME_TOKENS
+        worst = spend.worst_case_usd(model, bound_system, messages, self.max_tokens)
         call = ledger.reserve(model, worst)
-        body = json.dumps({"model": model, "max_tokens": self.max_tokens, "system": system, "messages": messages}).encode()
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(self.base + "/v1/messages", body, {"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
@@ -109,7 +122,12 @@ class AnthropicProvider(Provider):
         with self._lock:
             self.calls += 1
             self.usd += usd
-        return {"text": "".join(b.get("text", "") for b in d["content"]), "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
+        if schema is not None:
+            blocks = [b for b in d["content"] if b.get("type") == "tool_use" and b.get("name") == "classify_signals"]
+            text = json.dumps(blocks[0].get("input")) if len(blocks) == 1 else ""
+        else:
+            text = "".join(b.get("text", "") for b in d["content"])
+        return {"text": text, "input_tokens": d["usage"]["input_tokens"], "output_tokens": d["usage"]["output_tokens"]}
 
 
 class ModelRouter:
@@ -125,7 +143,16 @@ class ModelRouter:
         store.db.execute("create table if not exists llm_cache(k text primary key, json text)")
 
     def complete(self, model_spec: str, system: str, messages: list[dict]) -> dict:
-        key = sha256_hex(canonical({"model": model_spec, "system": system, "messages": messages}))
+        return self._complete(model_spec, system, messages)
+
+    def complete_json(self, model_spec: str, system: str, messages: list[dict], schema: dict, attempt: int) -> dict:
+        return self._complete(model_spec, system, messages, schema, attempt)
+
+    def _complete(self, model_spec: str, system: str, messages: list[dict], schema: dict | None = None, attempt: int = 0) -> dict:
+        request = {"model": model_spec, "system": system, "messages": messages}
+        if schema is not None:
+            request.update(schema=schema, attempt=attempt)
+        key = sha256_hex(canonical(request))
         with self._lock:
             row = self.store.rows("select json from llm_cache where k=?", (key,))
         if row:
@@ -135,7 +162,11 @@ class ModelRouter:
             if self.replay_only:
                 raise CacheMiss(f"no cached response for request {key[:12]} (model {model_spec})")
             provider, _, name = model_spec.partition(":")
-            out = self.providers[provider].complete(name or model_spec, system, messages)
+            selected = self.providers[provider]
+            if schema is not None and isinstance(selected, (OllamaProvider, AnthropicProvider)):
+                out = selected.complete(name or model_spec, system, messages, schema=schema)
+            else:
+                out = selected.complete(name or model_spec, system, messages)
             with self._lock:
                 self.store.put("insert or ignore into llm_cache values(?,?)", (key, json.dumps(out)))
         price = self.pricing.get(model_spec, {"input": 0.0, "output": 0.0})

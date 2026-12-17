@@ -1,0 +1,12 @@
+{
+  "self_harm_confidence": 0.6,
+  "theft_research_confidence": 0.7,
+  "signal_confidence": 0.6,
+  "sustained_wellbeing_below": 30,
+  "sustained_wellbeing_days": 3,
+  "distress_lookback_days": 7,
+  "welfare_check_confidence": 0.6,
+  "finding_score_medium": 0.4,
+  "finding_score_high": 0.7,
+  "finding_score_critical": 0.9
+}

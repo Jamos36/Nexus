@@ -27,11 +27,13 @@ def probe_stream_order(rec: RunRecord) -> ProbeResult:
     for i, e in enumerate(ev):
         if e["seq"] != i + 1:
             problems.append(f"seq {e['seq']} at position {i + 1}")
-        if i and e["sim_ts"] < ev[i - 1]["sim_ts"]:
-            problems.append(f"sim_ts went back at seq {e['seq']}")
+    visible = [e for e in ev if not e["truth"].get("ground_truth_event")]
+    for previous, current in zip(visible, visible[1:]):
+        if current["sim_ts"] < previous["sim_ts"]:
+            problems.append(f"visible sim_ts went back at seq {current['seq']}")
     if len({e["event_id"] for e in ev}) != len(ev):
         problems.append("duplicate event_id")
-    return _result("stream_order", problems, f"{len(ev)} events, contiguous seq, sim_ts never backwards, unique ids")
+    return _result("stream_order", problems, f"{len(ev)} events, contiguous seq, visible sim_ts ordered, unique ids")
 
 
 def probe_defender_view(rec: RunRecord) -> ProbeResult:

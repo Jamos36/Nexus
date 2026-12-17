@@ -240,7 +240,10 @@ def test_a_late_scripted_step_does_not_pull_the_agents_evening_turn_forward(scen
     step = next(e for e in ev if e["agent_id"] == "e_fin1" and e["action"] == "files.read" and e["sim_ts"][11:16] >= "22:00")
     evening = [e for e in ev if e["agent_id"] and e["agent_id"] != "e_fin1" and "17:30" <= e["sim_ts"][11:16] < "18:30"]
     assert evening and step["sim_ts"][11:16] == "22:00"
-    assert [e["seq"] for e in ev] == sorted(e["seq"] for e in ev) and all(a["sim_ts"] <= b["sim_ts"] for a, b in zip(ev, ev[1:]))
+    visible = [e for e in ev if not e["truth"].get("ground_truth_event")]
+    assert [e["seq"] for e in ev] == sorted(e["seq"] for e in ev)
+    assert all(a["sim_ts"] <= b["sim_ts"] for a, b in zip(visible, visible[1:]))
+    assert all(e["seq"] < step["seq"] for e in evening)
 
 
 def test_a_shifted_session_stays_on_its_date_between_logon_and_logoff(scenario):

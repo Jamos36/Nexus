@@ -31,9 +31,12 @@ def apply_resume(run, resume: dict) -> None:
     db, seq = run.store.db, snap["seq"]
     for r in src.rows("select seq, event_id, json from events where seq<=? order by seq", (seq,)):
         db.execute("insert into events values(?,?,?)", r)
-    for r in src.rows("select ref, json from details where cast(substr(ref, 8) as integer)<=?", (seq,)):
-        db.execute("insert into details values(?,?)", r)
-    ids = {r[0] for r in src.rows("select event_id from events where seq<=?", (seq,))}
+    prefix = [json.loads(r[0]) for r in src.rows("select json from events where seq<=? order by seq", (seq,))]
+    refs = {event["detail_ref"] for event in prefix}
+    for ref in refs:
+        for r in src.rows("select ref, json from details where ref=?", (ref,)):
+            db.execute("insert into details values(?,?)", r)
+    ids = {event["event_id"] for event in prefix}
     tables = {r[0] for r in src.rows("select name from sqlite_master where type='table'")}
     if "ground_truth" in tables:
         for r in src.rows("select kind, employee_id, sim_ts, json from ground_truth order by n"):
@@ -65,6 +68,7 @@ def apply_resume(run, resume: dict) -> None:
     run.next_slot = (run.start_day, 0)
     bus = run.bus
     bus._seq = seq
+    bus._public_seq = max((event["truth"].get("public_seq") or 0 for event in prefix), default=0)
     bus.patch_no = snap["patch_no"]
     bus._last_dt = bus.sim_dt = _dt(snap["last_dt"])
     bus.fork_id = resume["fork_id"]

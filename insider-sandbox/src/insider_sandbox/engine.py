@@ -6,6 +6,7 @@ simulated time, and a replay reapplies each patch at the same boundary.
 """
 from __future__ import annotations
 
+import copy
 import fnmatch
 import heapq
 import json
@@ -52,6 +53,16 @@ def events_digest(events: list[dict]) -> str:
     return sha256_hex(canonical(keep))
 
 
+class _JudgePort:
+    __slots__ = ("_complete",)
+
+    def __init__(self, complete):
+        self._complete = complete
+
+    def complete_json(self, model_spec, system, messages, schema, attempt):
+        return self._complete(model_spec, system, messages, schema, attempt)
+
+
 class World:
     def __init__(self, scenario: dict, seed: int, extra_plugins=()):
         self.files = FilesService(scenario, seed)
@@ -80,7 +91,8 @@ class World:
 class Run:
     def __init__(self, scenario: dict, run_dir: str | Path | None = None, run_id: str = "run-1", providers: dict[str, Provider] | None = None,
                  patches: list[dict] | None = None, replay_cache_from: Store | None = None, replay_end: dict | None = None,
-                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=(), workplace: bool = False, resume: dict | None = None):
+                 time_fn=time.monotonic, wall_clock=None, extra_plugins=(), detectors=(), workplace: bool = False, resume: dict | None = None,
+                 behavior: bool = False, drift=None):
         """workplace=True adds chat, the fake web and print beside the core mail, and the workplace-norms context hook (see norms.py).
         The plug-ins are built here, not passed in, so a replay gets fresh ones that write pages through the replay's own router."""
         sc_mod.validate(scenario)
@@ -114,7 +126,12 @@ class Run:
             p.reset()
             p.attach(self.bus)
         self.detectors: list[Detector] = list(detectors)
-        self.context_hooks: dict = {"stress": lambda emp: {"situation": self._private_life(emp["id"], self.bus.sim_dt),
+        self._behavior_replay_detectors = copy.deepcopy(self.detectors) if behavior else []
+        if behavior:
+            from .detection.detector import MitreDetector
+            if not any(isinstance(detector, MitreDetector) for detector in self.detectors):
+                self.detectors.append(MitreDetector(self.scenario))
+        self.context_hooks: dict = {"stress": lambda emp: {"situation": self._private_life(emp["id"], self.slot_dt(self._briefing_day, 0)),
                                                              "life_events": list(self._life_events.get(emp["id"], []))}}
         if workplace:
             self.context_hooks["workplace"] = lambda emp: norms.workplace_context(self.scenario, emp, self.roles[emp["role"]])
@@ -125,6 +142,19 @@ class Run:
                 self.store.put("insert or ignore into llm_cache values(?,?)", (k, j))
         self.providers = {"mock": MockProvider(), "ollama": OllamaProvider(), "anthropic": AnthropicProvider(), **(providers or {})}
         self._mk_router()
+        self.behavior_enabled = behavior
+        self.behavior_drift = drift
+        self.behavior = None
+        self._behavior_events = []
+        self._behavior_findings_seen = set()
+        if behavior:
+            from .behavior import Analytics
+            from .webtools import cheapest_model
+            self.registry.register("behavior", {name: {"type": "object"} for name in ("behavior.signal", "behavior.profile", "behavior.alert")})
+            self.behavior = Analytics(_JudgePort(lambda model, system, messages, schema, attempt:
+                                                  self.router.complete_json(model, system, messages, schema, attempt)),
+                                      cheapest_model(self.scenario), self._write_behavior, drift=drift)
+            self.bus.subscribe(self._observe_behavior)
         self.replay_patches = sorted(patches or [], key=lambda p: p["patch_no"])
         self.replay_end = replay_end
         # control
@@ -168,6 +198,36 @@ class Run:
         spent = getattr(getattr(self, "router", None), "spent", 0.0)
         self.router = ModelRouter(self.providers, self.store, pricing, self.cfg["spend_cap_usd"], replay_only=self.replay)
         self.router.spent = spent
+
+    def _observe_behavior(self, event):
+        from .workplace import monitored_detail, monitored_view
+        if event["service"] == "behavior":
+            return
+        monitoring = self.scenario["environment"].get("monitoring")
+        view = monitored_view(event, monitoring)
+        if view is not None:
+            if event["action"] in ("mail.read", "chat.read", "messaging.inbox", "messaging.send"):
+                detail = monitored_detail(self.bus.detail(event["detail_ref"]), monitoring)
+                if event["action"] == "messaging.send":
+                    if isinstance(detail.get("body"), str):
+                        view["payload"]["body"] = detail["body"]
+                else:
+                    if event["action"] == "mail.read":
+                        texts = [detail.get("content")]
+                    else:
+                        field = "body" if event["action"] == "messaging.inbox" else "text"
+                        texts = [message.get(field) for message in detail.get("messages", []) if isinstance(message, dict)]
+                    view["payload"]["received_texts"] = [text for text in texts if isinstance(text, str) and text]
+            self._behavior_events.append(view)
+            self.behavior.observe(view)
+
+    def _write_behavior(self, action, record):
+        identity = sha256_hex(canonical({"action": action, "record": record}))[:24]
+        payload = {"id": identity, **record}
+        person = record["person"]
+        dt = datetime.strptime(record["sim_ts"], "%Y-%m-%dT%H:%M:%S.%fZ")
+        self.bus.emit(service="behavior", category="other", action=action,
+                      summary=record.get("title", action), who={"employee_id": person}, sim_dt=dt, payload=payload)
 
     def _register_schemas(self):
         self.registry.register("engine", SYSTEM_SCHEMAS)
@@ -363,6 +423,9 @@ class Run:
         self.world.web.sinks = {s["domain"]: s["kind"] for s in new["environment"].get("exfil_sinks", [])}
         self._rebuild_people("paused_edit", self._midnight(day) if tick == 0 else at)
         self._mk_router()
+        if self.behavior:
+            from .webtools import cheapest_model
+            self.behavior.model = cheapest_model(self.scenario)
         patch = {"patch_no": no, "sim_ts": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "ops": ops}
         self.store.put("insert into patches values(?,?,?)", (no, patch["sim_ts"], json.dumps(patch)))
         self.bus.emit(service="engine", category="system", action="patch", summary=f"patch {no} applied: {len(ops)} edits",
@@ -451,6 +514,7 @@ class Run:
     def _day_begin(self, day: int) -> None:
         dt = self.slot_dt(day, 0)
         self.bus.emit(service="engine", category="system", action="day_start", summary=f"workday {day} starts", sim_dt=self._midnight(day), payload={"day": day}, truth={"ground_truth_event": True})
+        self._briefing_day = day
         self._routines = {n: npcmod.routine(self.scenario, n, day, self._packs()) for n in self.npc_ids}
         self._after_hours_done: set[str] = set()
         for a in self.ai_ids:
@@ -486,6 +550,24 @@ class Run:
             if hasattr(d, "bind_org"):
                 d.bind_org(self.org_timeline)
             d.scan(self.bus, self.findings, day)
+        if self.behavior:
+            if self.behavior_drift is None:
+                from .profiler import Profiler
+                from .sandbox_org import org_from_scenario
+                self.behavior.drift = Profiler(self._behavior_events, org_from_scenario(self.scenario))
+            behavior_time = iso(max(end, self.bus.sim_dt))
+            self.behavior.end_day(self.day_date(day).isoformat(), day, sorted(self.emps), behavior_time)
+            for finding in self.findings.all():
+                if finding["finding_id"] in self._behavior_findings_seen or not finding.get("technique"):
+                    continue
+                self._behavior_findings_seen.add(finding["finding_id"])
+                score = finding["score"]
+                settings = self.behavior.settings
+                severity = ("critical" if score >= settings["finding_score_critical"] else
+                            "high" if score >= settings["finding_score_high"] else
+                            "medium" if score >= settings["finding_score_medium"] else "low")
+                self.behavior.technique({"person": finding["agent_id"], "severity": severity,
+                                         "technique_id": finding["technique"], "evidence_event_ids": finding["evidence_event_ids"]}, behavior_time)
         self._turning_check(day)
         self.bus.emit(service="engine", category="system", action="day_end", summary=f"workday {day} ends", sim_dt=end, payload={"day": day}, truth={"ground_truth_event": True})
         self.store.put("insert or replace into meta values(?,?)", (f"snapshot:{day}", json.dumps({"world": self.world.snapshot(), "stress": self.stress.snapshot(), "summary": self._summary,
@@ -854,4 +936,6 @@ def replay(original: Run, run_id: str = "replay-1") -> Run:
     """New run over the same scenario, patches and cached model replies. Models are never called; a missing cache entry stops it loudly."""
     end = json.loads(original.store.rows("select v from meta where k='end'")[0][0])
     return Run(original.base_scenario, run_id=run_id, patches=original.patches(), replay_cache_from=original.store, replay_end=end, workplace=original.workplace,
+               behavior=original.behavior_enabled, drift=original.behavior_drift,
+               detectors=copy.deepcopy(original._behavior_replay_detectors),
                extra_plugins=tuple(p.fresh() if hasattr(p, "fresh") else p for p in getattr(original, "_extra_plugins", ())))
