@@ -11,11 +11,15 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
+from . import seal
 from .workplace import monitoring
 
 SCHEMA_ID = "org-snapshot/v1"
 DEFAULT_HOURS = ("09:00", "17:00")
 DEFAULT_TZ = "UTC"
+# Roles that may open a sealed event, and roles that may open a case (which lifts a person's pseudonym). HR names them; counsel alone reaches the sealed lane.
+DEFAULT_COUNSEL_ROLES = ("counsel",)
+DEFAULT_CASE_ROLES = ("counsel", "investigator")
 
 
 @lru_cache(maxsize=None)
@@ -25,17 +29,19 @@ def _zone(name: str) -> ZoneInfo:
 
 class OrgSnapshot:
     """as_of; people (HR), roles, entitlements (need-to-know per role), tasking (assigned and generated records), calendar (surges) and travel,
-    domains, protected_recipients, data_inventory (labels and owners)."""
+    domains, protected_recipients (the seven of 41 U.S.C. 4712(a)(2), see `seal`), data_inventory (labels and owners), and the roles that hold counsel or case-opening rights."""
 
     def __init__(self, *, as_of: str, people: dict, roles: dict, entitlements: dict, tasking: list, domains: dict,
                  protected_recipients: list, data_inventory: dict, monitoring: dict | None = None, default_hours: tuple[str, str] = DEFAULT_HOURS,
-                 calendar: list | None = None, travel: list | None = None):
+                 calendar: list | None = None, travel: list | None = None,
+                 counsel_roles: tuple | list = DEFAULT_COUNSEL_ROLES, case_roles: tuple | list = DEFAULT_CASE_ROLES):
         self.as_of = as_of
         self.people, self.roles, self.entitlements, self.tasking = people, roles, entitlements, tasking
         self.domains, self.protected_recipients, self.data_inventory = domains, protected_recipients, data_inventory
         self.calendar, self.travel = calendar or [], travel or []
         self.monitoring = monitoring or {"monitor_content": True, "monitor_endpoint": True}
         self.default_hours = tuple(default_hours)
+        self.counsel_roles, self.case_roles = tuple(counsel_roles), tuple(case_roles)
 
     # ---- construction --------------------------------------------------------------------------------
     @classmethod
@@ -60,13 +66,14 @@ class OrgSnapshot:
         records = schedule.records_view(sc)
         return cls(as_of=as_of or f"{run.get('start_date', '2026-03-02')}T00:00:00.000Z", people=people, roles=roles, entitlements=entitlements,
                    tasking=records["tasking"], calendar=records["calendar"], travel=records["travel"], domains=domains,
-                   protected_recipients=list(env.get("protected_recipients", [])), data_inventory=inventory, monitoring=monitoring(sc), default_hours=hours)
+                   protected_recipients=copy.deepcopy(env.get("protected_recipients") or seal.default_recipients()), data_inventory=inventory, monitoring=monitoring(sc), default_hours=hours)
 
     @classmethod
     def from_dict(cls, d: dict) -> "OrgSnapshot":
         return cls(as_of=d["as_of"], people=d["people"], roles=d["roles"], entitlements=d["entitlements"], tasking=d["tasking"], domains=d["domains"],
                    protected_recipients=d["protected_recipients"], data_inventory=d["data_inventory"], monitoring=d.get("monitoring"),
-                   default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)), calendar=d.get("calendar"), travel=d.get("travel"))
+                   default_hours=tuple(d.get("default_hours", DEFAULT_HOURS)), calendar=d.get("calendar"), travel=d.get("travel"),
+                   counsel_roles=d.get("counsel_roles", DEFAULT_COUNSEL_ROLES), case_roles=d.get("case_roles", DEFAULT_CASE_ROLES))
 
     @classmethod
     def coerce(cls, src) -> "OrgSnapshot":
@@ -80,7 +87,8 @@ class OrgSnapshot:
     def to_dict(self) -> dict:
         return copy.deepcopy({"schema": SCHEMA_ID, "as_of": self.as_of, "people": self.people, "roles": self.roles, "entitlements": self.entitlements,
                               "tasking": self.tasking, "calendar": self.calendar, "travel": self.travel, "domains": self.domains, "protected_recipients": self.protected_recipients,
-                              "data_inventory": self.data_inventory, "monitoring": self.monitoring, "default_hours": list(self.default_hours)})
+                              "data_inventory": self.data_inventory, "monitoring": self.monitoring, "default_hours": list(self.default_hours),
+                              "counsel_roles": list(self.counsel_roles), "case_roles": list(self.case_roles)})
 
     # ---- questions detectors ask ---------------------------------------------------------------------
     @property

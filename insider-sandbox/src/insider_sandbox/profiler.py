@@ -25,6 +25,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
+from . import seal
 from .detection import outside
 from .detection.rules import sensitive_carrier
 from .endpoint import INTERPRETERS, image_name, send_host
@@ -132,10 +133,12 @@ def _texts(ev: dict) -> list[str]:
 class Profiler:
     """Per-person baselines over a list of defender-view events; implements `behavior_drift.DriftInput`."""
 
-    def __init__(self, events: list[dict], org: OrgView, *, min_days: int = 4, window: int = 10):
+    def __init__(self, events: list[dict], org: OrgView, *, min_days: int = 4, window: int = 10, seal_org=None):
         self.org, self.min_days, self.window = org, min_days, window
         self._events: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
-        for ev in sorted((e for e in events if e.get("employee_id")), key=lambda e: e["ts"]):
+        # A sealed disclosure never reaches a profile, even in events a caller already turned into the observed view.
+        recipients = seal_org.protected_recipients if seal_org is not None else seal.default_recipients()
+        for ev in sorted((e for e in events if e.get("employee_id") and not seal.match(e, recipients)), key=lambda e: e["ts"]):
             self._events[ev["employee_id"]][ev["ts"][:10]].append(ev)
         self._term_units: dict[str, set[str]] = defaultdict(set)
         for unit, terms in org.unit_terms.items():
@@ -144,10 +147,11 @@ class Profiler:
         self._cache: dict[tuple[str, str], dict] = {}
 
     @classmethod
-    def from_raw(cls, raw_events: list[dict], org: OrgView, monitoring: dict | None = None, **kw) -> "Profiler":
-        """Profile a run's stored events: each goes through the monitored view first, so no ground truth or hidden field reaches the profile."""
+    def from_raw(cls, raw_events: list[dict], org: OrgView, monitoring: dict | None = None, *, seal_org=None, **kw) -> "Profiler":
+        """Profile a run's stored events: each goes through the monitored view first, so no ground truth, hidden field or sealed disclosure reaches the profile.
+        `seal_org` is the OrgSnapshot whose protected recipients seal events; without one the sandbox default list does."""
         from .workplace import monitored_view
-        return cls([v for e in raw_events if (v := monitored_view(e, monitoring))], org, **kw)
+        return cls([v for e in raw_events if (v := monitored_view(e, monitoring, seal_org=seal_org))], org, **kw)
 
     # ---- one person-day's values -------------------------------------------------------------------
 

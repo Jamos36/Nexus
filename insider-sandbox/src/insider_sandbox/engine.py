@@ -23,6 +23,7 @@ from . import schedule
 from . import replies
 from . import scenario as sc_mod
 from . import stressors
+from .seal import SealedLane
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult, subject_of
 from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
@@ -116,6 +117,8 @@ class Run:
         self.bus.subscribe(self._capture_message_arrival)
         self.bus.scenario_hash = sc_mod.scenario_hash(self.scenario)
         self.findings = FindingsStore(self.store, self.bus)
+        self.sealed = SealedLane(self.store)
+        self.sealed.attach(self.bus, lambda ts: self.org_timeline.at(ts).protected_recipients)
         self.catalog = stressors.catalog(self.scenario.get("stressors"))
         self.stress = StressSlot(self.bus, self.store, self.catalog)
         self.stress.on_change = self._on_stress_change
@@ -191,6 +194,7 @@ class Run:
             from .telemetry.record import RunRecord
             self.org_timeline = RunRecord.of(self).org_timeline()  # the copied prefix keeps the organisation it was judged under, not the last patch's
             self.org = self.org_timeline.latest
+            self.sealed.backfill(self.bus.stream(), lambda ts: self.org_timeline.at(ts).protected_recipients)
             for event in self.bus.stream():
                 self._capture_message_arrival(event)
         self._rebuild_people("scenario", self._midnight(1))
@@ -208,7 +212,7 @@ class Run:
         if event["service"] == "behavior":
             return
         monitoring = self.scenario["environment"].get("monitoring")
-        view = monitored_view(event, monitoring)
+        view = monitored_view(event, monitoring, seal_org=self.org_timeline.at(event["sim_ts"]))
         if view is not None:
             if event["action"] in ("mail.read", "chat.read", "messaging.inbox", "messaging.send"):
                 detail = monitored_detail(self.bus.detail(event["detail_ref"]), monitoring)

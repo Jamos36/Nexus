@@ -116,6 +116,10 @@ create table if not exists findings(finding_id text primary key, json text);
 create table if not exists patches(patch_no integer primary key, sim_ts text, json text);
 create table if not exists ground_truth(n integer primary key autoincrement, kind text, employee_id text, sim_ts text, json text);
 create table if not exists meta(k text primary key, v text);
+create table if not exists sealed_events(event_id text primary key, ts text, recipients text, json text);
+create table if not exists seal_access_log(n integer primary key autoincrement, ts text, who text, role text, action text, event_id text, purpose text, granted integer, reason text);
+create table if not exists cases(case_id text primary key, person_id text, reason text, opened_by text, opened_at text, closed_at text, closed_by text);
+create table if not exists purge_log(n integer primary key autoincrement, ts text, now text, held integer, dry_run integer, deleted text);
 """
 
 

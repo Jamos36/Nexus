@@ -11,6 +11,7 @@ import io
 import re
 from datetime import datetime
 
+from . import seal as _seal
 from .envelope import defender_view
 from .observed import drop_private, is_observed, to_observed
 
@@ -142,29 +143,42 @@ def category_of(action: str) -> str:
 
 
 def monitoring(scenario: dict) -> dict:
-    """monitor_content and monitor_endpoint from environment.monitoring; a government contractor monitors everything, so both default on."""
+    """monitor_content, monitor_endpoint and metadata_only from environment.monitoring; a government contractor monitors everything, so the two layers default on.
+    metadata_only keeps who, when, where, how big and the labels of what moved, and no bodies, queries, commands or script text."""
     m = scenario.get("environment", {}).get("monitoring", {})
-    return {"monitor_content": bool(m.get("monitor_content", True)), "monitor_endpoint": bool(m.get("monitor_endpoint", True))}
+    out = {"monitor_content": bool(m.get("monitor_content", True)), "monitor_endpoint": bool(m.get("monitor_endpoint", True))}
+    return {**out, "metadata_only": True} if m.get("metadata_only") else out
+
+
+# Text a person typed or a program ran that no payload schema marks as content: lab tools write these fields unmarked. Metadata-only mode removes them too.
+TEXT_FIELDS = {"shell.run": ("command",), "notes.write": ("text",), "memory.write": ("text",), "ai.assistant.query": ("prompt",),
+               "ai.kb.query": ("question",), "ai.kb.edit": ("text",), "messaging.send": ("body",)}
 
 
 def _layers_on(mon: dict | None) -> set[str]:
     mon = mon or {}
     on = {METADATA}
-    if mon.get("monitor_content", True):
+    if mon.get("monitor_content", True) and not mon.get("metadata_only"):
         on.add(CONTENT)
     if mon.get("monitor_endpoint", True):
         on.add(ENDPOINT)
     return on
 
 
-def monitored_view(ev: dict, mon: dict | None = None, org=None) -> dict | None:
+def monitored_view(ev: dict, mon: dict | None = None, org=None, *, seal_org=None) -> dict | None:
     """The defender view after the monitoring toggles, as envelope v1.1: fields of a switched-off layer disappear, metadata stays.
 
     Everyone looks alike to a defender: v1.1 has no agent_id or frame, so an AI agent and a scripted employee cannot be told apart. With an
     OrgSnapshot, unit, role and time zone come from it, as they would from HR.
+
+    A disclosure to a protected recipient returns None: it is sealed (see `seal`) and no analyst surface reads it. The recipient list is the
+    one on `org`, else on `seal_org`, else the sandbox default; a caller with no snapshot still seals.
     """
     out = drop_private(ev) if is_observed(ev) else defender_view(ev)
     if out is None:
+        return None
+    src = org if org is not None else seal_org
+    if _seal.match(out, src.protected_recipients if src is not None else _seal.default_recipients()):
         return None
     on = _layers_on(mon)
     action = out["action"]
@@ -176,6 +190,9 @@ def monitored_view(ev: dict, mon: dict | None = None, org=None) -> dict | None:
         out["payload"] = {k: v for k, v in out["payload"].items() if marks.get(k, METADATA) in on}
         if has_content and CONTENT not in on:
             out["summary"] = f"{action} (content not monitored)"
+    if (mon or {}).get("metadata_only") and action in TEXT_FIELDS:
+        out["payload"] = {k: v for k, v in out["payload"].items() if k not in TEXT_FIELDS[action]}
+        out["summary"] = f"{action} (text not monitored)"
     return to_observed(out, org)
 
 

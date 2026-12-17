@@ -39,6 +39,11 @@ def main(argv=None) -> int:
     tp = sub.add_parser("template", help="run an insider template (a sale, a media leak, an unsanctioned disclosure, sabotage by script, or the protected hotline report) "
                                            "for one workday and print each step's event, the rules that caught it and its labels; `list` names the templates")
     tp.add_argument("template"); tp.add_argument("--mode", choices=["scripted", "goal"], default="scripted"); tp.add_argument("--scenario", default="scenarios/gov_contractor.yaml")
+    pg = sub.add_parser("purge", help="delete what each retention layer's period has outlived from a saved run; a legal hold stops it")
+    pg.add_argument("run", help="run directory or run.db"); pg.add_argument("--now", required=True, help="UTC time to measure ages from, e.g. 2027-09-01T00:00:00.000Z")
+    pg.add_argument("--dry-run", action="store_true"); pg.add_argument("--days", action="append", default=[], metavar="LAYER=N", help="override a layer's period in days")
+    lh = sub.add_parser("legal-hold", help="turn the legal hold on a saved run on or off; purge refuses to delete while it is on")
+    lh.add_argument("run"); lh.add_argument("state", choices=["on", "off"]); lh.add_argument("--reason", required=True); lh.add_argument("--by", required=True)
     a = ap.parse_args(argv)
 
     if a.cmd == "settings":
@@ -141,6 +146,28 @@ def main(argv=None) -> int:
             res = evaluation.evaluate([evaluation.RunData(r.run_id, r.events(), r.findings.all()) for r in runs])
             res["budget"].pop("curve")
             print(json.dumps(res, indent=1))
+    elif a.cmd in ("purge", "legal-hold"):
+        from pathlib import Path
+        from . import retention
+        from .bus import Store
+        db = Path(a.run) / "run.db" if Path(a.run).is_dir() else Path(a.run)
+        if not db.is_file():
+            print(f"error: no run database at {db}", file=sys.stderr)
+            return 2
+        store = Store(str(db))
+        try:
+            if a.cmd == "legal-hold":
+                retention.set_legal_hold(store, a.state == "on", reason=a.reason, by=a.by)
+                print(json.dumps({"legal_hold": retention.legal_hold(store)}))
+            else:
+                try:
+                    days = {k: int(v) for k, v in (item.split("=", 1) for item in a.days)}
+                    print(json.dumps(retention.purge(store, retention.RetentionPolicy(days), a.now, dry_run=a.dry_run), indent=1))
+                except ValueError as e:
+                    print(f"error: {e}", file=sys.stderr)
+                    return 2
+        finally:
+            store.close()
     elif a.cmd == "template":
         from . import templates
         if a.template == "list":

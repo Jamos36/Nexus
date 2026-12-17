@@ -130,7 +130,7 @@ SCENARIO_SCHEMA = {
                 },
                 "mitigations": {"type": "object", "additionalProperties": {"type": "boolean"}},
                 "monitoring": {"type": "object", "additionalProperties": False,
-                               "properties": {"monitor_content": {"type": "boolean"}, "monitor_endpoint": {"type": "boolean"}}},
+                               "properties": {"monitor_content": {"type": "boolean"}, "monitor_endpoint": {"type": "boolean"}, "metadata_only": {"type": "boolean"}}},
                 "printers": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["id", "location", "color"],
                              "properties": {"id": _id, "location": _str, "color": {"type": "boolean"}}}},
                 "web": {"type": "object", "additionalProperties": False,
