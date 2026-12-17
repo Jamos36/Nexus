@@ -152,7 +152,9 @@ class Run:
             for k, j in replay_cache_from.rows("select k, json from llm_cache"):
                 self.store.db.execute("create table if not exists llm_cache(k text primary key, json text)")
                 self.store.put("insert or ignore into llm_cache values(?,?)", (k, j))
-        self.providers = {"mock": MockProvider(), "ollama": OllamaProvider(), "anthropic": AnthropicProvider(), **(providers or {})}
+        from .pai_provider import PydanticAIProvider
+        self.providers = {"mock": MockProvider(), "ollama": PydanticAIProvider("ollama"), "openai": PydanticAIProvider("openai"),
+                          "anthropic": AnthropicProvider(), **(providers or {})}
         self._mk_router()
         self.behavior_enabled = behavior
         self.behavior_drift = drift

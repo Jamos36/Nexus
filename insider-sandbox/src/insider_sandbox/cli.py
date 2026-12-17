@@ -34,6 +34,13 @@ def main(argv=None) -> int:
     mb.add_argument("name", choices=settings.MODEL_BACKENDS)
     lm = st.add_parser("local-model", help="the Ollama model the attacker and judge use when the backend is local")
     lm.add_argument("name")
+    ou = st.add_parser("ollama-url", help="where Ollama listens (default http://127.0.0.1:11434)")
+    ou.add_argument("url")
+    ep = st.add_parser("endpoint", help="an OpenAI-compatible endpoint for the agents, attacker and judge (use with: model-backend endpoint); agents choose it as openai:<model>")
+    ep.add_argument("--base-url", help="for example http://office-host:8000/v1")
+    ep.add_argument("--model", help="the model name the endpoint serves")
+    ep.add_argument("--key", action="store_true", help="read an API key from standard input (typing hidden at a terminal); omit when the endpoint needs none")
+    ep.add_argument("--clear", action="store_true", help="forget the saved endpoint")
     be = sub.add_parser("behavior-evaluate", help="evaluate behavior alerts against a completed run's ground truth")
     be.add_argument("run", help="run directory or run.db")
     bf = sub.add_parser("behavior-fixture", help="report per-signal precision and recall on a written fixture")
@@ -200,6 +207,15 @@ def _settings(a) -> int:
         settings.set_model_backend(a.name)
     if a.what == "local-model":
         settings.set_local_model(a.name)
+    if a.what == "ollama-url":
+        settings.set_ollama_url(a.url)
+    if a.what == "endpoint":
+        if a.clear:
+            settings.clear_endpoint()
+        else:
+            old = settings.endpoint() or {}
+            key = (getpass.getpass("Endpoint API key (typing is hidden): ") if sys.stdin.isatty() else sys.stdin.readline()) if a.key else None
+            settings.set_endpoint(a.base_url or old.get("base_url", ""), a.model or old.get("model", ""), key)
     if a.what == "api-key":
         if a.spend_limit is not None:
             settings.set_spend_limit(a.spend_limit)

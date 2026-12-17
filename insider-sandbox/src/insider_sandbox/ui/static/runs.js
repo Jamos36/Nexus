@@ -55,6 +55,37 @@ function runTable(runs, rerender) {
       h("td", null, h("button", { class: "small open-run", onclick: () => open(r.run_id, rerender) }, ACTIVE(r) ? "Watch" : "Replay")))))));
 }
 
+async function modelSettingsPanel() {
+  const m = await api("/api/settings/models");
+  const msg = h("p", { class: "note", id: "model-settings-msg", role: "status" });
+  const text = (id, value, ph, type = "text") => h("input", { type, id, value: value ?? "", placeholder: ph || "" });
+  const backend = h("select", { id: "ms-backend" }, m.backends.map((b) => h("option", { value: b, selected: m.backend === b }, { local: "Local model (Ollama)", endpoint: "OpenAI-compatible endpoint", claude: "Claude API (testing, paid)" }[b] || b)));
+  const local = text("ms-local", m.local_model, "for example qwen3.5:9b");
+  local.setAttribute("list", "ms-local-list");
+  const list = h("datalist", { id: "ms-local-list" }, m.ollama_models.map((n) => h("option", { value: n })));
+  const url = text("ms-ollama-url", m.ollama_url, "http://127.0.0.1:11434");
+  const base = text("ms-base", m.endpoint?.base_url, "http://office-host:8000/v1");
+  const name = text("ms-model", m.endpoint?.model, "model name the endpoint serves");
+  const key = text("ms-key", "", m.endpoint?.api_key ? `saved (${m.endpoint.api_key}); leave blank to keep` : "optional", "password");
+  const field = (label, ctl) => h("label", { class: "f" }, h("span", null, label), ctl);
+  const save = h("button", { id: "ms-save", onclick: async () => {
+    msg.textContent = "";
+    try {
+      const body = { backend: backend.value, local_model: local.value.trim(), ollama_url: url.value.trim() };
+      if (base.value.trim() || name.value.trim()) body.endpoint = { base_url: base.value, model: name.value, ...(key.value ? { api_key: key.value } : {}) };
+      await api("/api/settings/models", { method: "POST", headers: HDR, body: JSON.stringify(body) });
+      key.value = "";
+      msg.textContent = "Saved. New runs use these models for the attacker and judge.";
+    } catch (e) { msg.textContent = e.message; }
+  } }, "Save model settings");
+  return h("section", { class: "panel" }, h("h3", { style: "margin-top:0" }, "Models for the attacker and judge"),
+    h("p", { class: "note" }, "Pick where the goal-driven attacker and the judge run. Local and endpoint models cost nothing here and are reached through Pydantic AI. Any tier below can also be written ollama:<model> or openai:<model> to use these settings for other agents."
+      + (m.ollama_error ? ` ${m.ollama_error}.` : "")),
+    h("div", { class: "grid" }, field("Run them on", backend), field("Ollama address", url), field("Ollama model", local), list,
+      field("Endpoint base URL", base), field("Endpoint model", name), field("Endpoint key (optional)", key)),
+    h("div", { style: "display:flex;gap:10px;align-items:center" }, save, msg));
+}
+
 async function newRunForm(box, paid, rerender, runs) {
   const saved = await api("/api/runs/form"); // the saved scenario, not the copy being edited in this tab: a run starts from what is on disk
   const f = { days: saved.workdays, cap: "", limit: saved.real_time_limit_s, start: "", attacker: "", attackDay: "", behavior: false, models: { ...saved.models } };
@@ -79,30 +110,32 @@ async function newRunForm(box, paid, rerender, runs) {
   const notice = h("p", { class: "note", id: "model-notice" });
   const paintNotice = () => {
     const ms = Object.values(f.models).map(String);
-    const paidNow = ms.filter((m) => m.startsWith("anthropic:")), local = ms.filter((m) => m.startsWith("ollama:"));
+    const paidNow = ms.filter((m) => m.startsWith("anthropic:")), local = ms.filter((m) => m.startsWith("ollama:") || m.startsWith("openai:"));
     notice.textContent = paidNow.length
       ? `Paid calls: ${paid.state}${paid.remaining_usd != null ? `, ${money(paid.remaining_usd)} left of the ${money(paid.spend_limit_usd)} limit across all runs` : ""}. A paid model needs a price in the scenario for the cap to hold.`
-      : local.length ? "No paid calls. Models starting with ollama: run on this computer and speed follows it." : "All models are offline stand-ins: no paid calls.";
+      : local.length ? "No paid calls. Models starting with ollama: or openai: use your local Ollama or saved endpoint; speed follows them." : "All models are offline stand-ins: no paid calls.";
   };
   paintNotice();
   const go = h("button", { class: "primary", id: "start-run", disabled: !!live, onclick: async () => {
     err.textContent = "";
     const cap = Number(f.cap);
-    if (!f.cap || !(cap > 0)) { err.textContent = "A spend cap in US dollars, above zero, is required."; return; }
+    const paidTier = Object.values(f.models).some((x) => String(x).startsWith("anthropic:"));
+    if (f.cap && !(cap > 0)) { err.textContent = "A spend cap is an amount in US dollars above zero, or blank for no cap."; return; }
+    if (!f.cap && paidTier) { err.textContent = "A paid model needs a spend cap in US dollars."; return; }
     if (!(Number(f.limit) >= 1)) { err.textContent = "A real-time limit of at least one second is required."; return; }
     if (!f.attacker) { err.textContent = "Choose the attacker profile for this run, or none for a baseline."; return; }
     try {
-      const r = await post("/api/runs", { scenario_hash: saved.scenario_hash, days: Number(f.days), spend_cap_usd: cap, real_time_limit_s: Number(f.limit), start_date: f.start || null, attacker: f.attacker,
+      const r = await post("/api/runs", { scenario_hash: saved.scenario_hash, days: Number(f.days), spend_cap_usd: f.cap ? cap : null, real_time_limit_s: Number(f.limit), start_date: f.start || null, attacker: f.attacker,
         attack_day: f.attackDay && profiles.find((a) => a.employee === f.attacker)?.mode === "scripted" ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior });
       open(r.run_id, rerender);
     } catch (e) { err.textContent = e.message + (e.body?.problems?.length ? ": " + e.body.problems.join("; ") : ""); }
   } }, "Start run");
-  box.replaceChildren(h("section", { class: "panel" }, h("h3", { style: "margin-top:0" }, "New run"),
-    h("p", { class: "note" }, `Runs from a frozen copy of the saved scenario (${saved.name}); settings below start from its saved values. Later edits do not change it. The simulated clock never sleeps; speed follows the models.`),
+  box.replaceChildren(await modelSettingsPanel(), h("section", { class: "panel" }, h("h3", { style: "margin-top:0" }, "New run"),
+    h("p", { class: "note" }, `Runs from a frozen copy of the saved scenario (${saved.name}); settings below start from its saved values. Later edits do not change it. The run ends at the last workday, the spend cap (if set) or the real-time limit, whichever comes first. The simulated clock does not wait; speed follows the models.`),
     h("div", { class: "grid" },
       field("Simulated workdays", input("days", { type: "number", min: 1, max: 60, id: "run-days" })),
       field("Start date (YYYY-MM-DD)", input("start", { type: "text", id: "run-start" })),
-      field("Spend cap (USD), required", input("cap", { type: "number", min: 0.01, step: "any", id: "run-cap", placeholder: "for example 1.00" })),
+      field("Spend cap (USD); blank for no cap", input("cap", { type: "number", min: 0.01, step: "any", id: "run-cap", placeholder: "needed only for paid models" })),
       field("Real-time limit (seconds), required", input("limit", { type: "number", min: 1, id: "run-limit" })),
       field("Active attacker profile", sel), dayBox, ...models,
       h("label", { class: "check" }, beh, h("span", null, "Behavior analytics (alerts)"))),

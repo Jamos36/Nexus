@@ -36,19 +36,25 @@ def finished(server):
     return call, path, r["run_id"]
 
 
-def test_a_run_needs_a_positive_spend_cap_and_builds_nothing_without_one(server):
+def test_a_spend_cap_that_is_given_must_be_positive_and_builds_nothing_otherwise(server):
     call, path = server
-    for bad in (None, 0, -1, "5", True):
-        body = {"days": 1}
-        if bad is not None:
-            body["spend_cap_usd"] = bad
-        st, r = start_run(call, **body)
+    for bad in (0, -1, "5", True):
+        st, r = start_run(call, days=1, spend_cap_usd=bad)
         assert st == 422 and "spend cap" in r["error"], (bad, r)
     assert call("GET", "/api/runs")[1]["runs"] == []
     assert not path.with_name(path.name + ".runs").exists() or not list(path.with_name(path.name + ".runs").iterdir())
 
 
-def test_spend_cap_stops_the_run_and_a_missing_cap_is_refused(server):
+def test_a_run_on_free_models_may_leave_the_spend_cap_blank(server):
+    """Captain, SCR-153: at the office there is an endpoint and no money, so a cap in dollars is not required unless a paid model is used."""
+    call, path = server
+    st, r = start_run(call, days=1, spend_cap_usd=None)
+    assert st == 200
+    d = wait_for(call, r["run_id"], ("stopped", "finished", "done"))
+    assert d["stop_reason"] == "last_workday" and d["spend_cap_usd"] is None
+
+
+def test_spend_cap_stops_the_run(server):
     call, path = server
     st, r = start_run(call, days=3, spend_cap_usd=0.01)
     assert st == 200

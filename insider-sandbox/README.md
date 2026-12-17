@@ -162,6 +162,22 @@ connection) stays counted at its reservation; one the API rejected outright (400
 every call reserves its worst case, a run stops with a little of the limit unspent. The ledger counts only this sandbox's calls: other
 use of the same key is not seen. Replays read the response cache and never call or charge.
 
+## Running on free models: Ollama or any OpenAI-compatible endpoint
+
+Both go through Pydantic AI (`pip install -e ".[models]"`) and cost nothing here: no key, no spend limit and no dollar cap are needed.
+Settings live in the UI (the "Models for the attacker and judge" panel above the new-run form) or on the command line:
+
+```
+python -m insider_sandbox settings ollama-url http://127.0.0.1:11434          # default; change it if Ollama is elsewhere
+python -m insider_sandbox settings local-model qwen3.5:9b                      # the Ollama model; then: model-backend local
+python -m insider_sandbox settings endpoint --base-url http://office-host:8000/v1 --model my-model [--key]   # --key reads the key from the prompt
+python -m insider_sandbox settings model-backend endpoint                      # attacker and judge use the endpoint
+```
+
+Any model tier in a run may also be written `ollama:<model>` or `openai:<model>` (the saved endpoint) to put other agents on them. Leave the
+spend cap blank for a run with no paid model. A run still ends at the last workday, the spend cap if set, or the real-time limit,
+all three set on the new-run form. Claude Max is not offered: Anthropic's terms keep Max logins to Claude Code and Claude apps.
+
 ## Models for the attacker and the judge
 
 One setting, `model_backend`, picks the model the goal-driven attacker (an AI agent in `goal` mode, including one that turns under stress)
@@ -170,7 +186,7 @@ and the judge (the MOLE LLM judge) run on. Every other agent keeps its scenario 
 ```
 python -m insider_sandbox settings model-backend local     # the default and the shipped path
 python -m insider_sandbox settings local-model llama3.3    # the Ollama model both roles use; with none named, each keeps its scenario model
-python -m insider_sandbox settings model-backend claude    # testing only
+python -m insider_sandbox settings model-backend claude    # testing only; "endpoint" is described above
 ```
 
 `claude` runs the attacker on `claude-sonnet-5-5` and the judge on `claude-opus-5-5` under Anthropic's Cyber Verification Program, which

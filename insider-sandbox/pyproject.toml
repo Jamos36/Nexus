@@ -7,6 +7,7 @@ dependencies = ["pyyaml>=6", "jsonschema>=4", "tzdata>=2024.1"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+models = ["pydantic-ai-slim[openai]>=1"]
 
 [project.scripts]
 insider-sandbox = "insider_sandbox.cli:main"

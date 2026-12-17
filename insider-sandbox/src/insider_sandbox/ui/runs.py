@@ -198,7 +198,7 @@ def banner_marking(sc: dict) -> str:
     return "CUI//" + "/".join(c for c in CATEGORY_ORDER if c in cats)
 
 
-PROVIDERS = {"mock", "ollama", "anthropic"}
+PROVIDERS = {"mock", "ollama", "openai", "anthropic"}
 DEFAULT_LIMIT_S = 3600
 
 
@@ -237,8 +237,8 @@ class RunManager:
         if body.get("scenario_hash") != sc_mod.scenario_hash(saved):
             raise RunError(409, "the scenario was saved again since this form was opened; reload the form to start from the saved version")
         cap = body.get("spend_cap_usd")
-        if not _number(cap) or cap <= 0:
-            raise RunError(422, "a spend cap in US dollars, above zero, is required")
+        if cap is not None and (not _number(cap) or cap <= 0):
+            raise RunError(422, "a spend cap is an amount in US dollars above zero, or left blank for no cap")
         days = body.get("days")
         if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
             raise RunError(422, "days must be a whole number of simulated workdays, 1 to 60")
@@ -246,7 +246,10 @@ class RunManager:
         if not _number(limit) or limit < 1:
             raise RunError(422, "a real-time limit of at least one second is required")
         sc = json.loads(json.dumps(saved))
-        sc["run"].update({"workdays": days, "spend_cap_usd": float(cap), "real_time_limit_s": float(limit)})
+        sc["run"].update({"workdays": days, "real_time_limit_s": float(limit)})
+        sc["run"].pop("spend_cap_usd", None)
+        if cap is not None:
+            sc["run"]["spend_cap_usd"] = float(cap)
         if body.get("start_date"):
             sc["run"]["start_date"] = body["start_date"]
         self._models(sc, body.get("models"))
@@ -257,6 +260,8 @@ class RunManager:
             raise RunError(422, "the scenario with these settings is not valid", e.problems)
         paid = paid_models(sc)
         if paid:
+            if cap is None:
+                raise RunError(422, "a paid model needs a spend cap in US dollars")
             self._check_paid(sc, paid)
         with self.lock:
             if any(l.run.status in LIVE_STATES and l.thread and l.thread.is_alive() for l in self.live.values()):
@@ -266,7 +271,7 @@ class RunManager:
             folder.mkdir(parents=True)
             (folder / "scenario.yaml").write_text(yaml.safe_dump(sc, sort_keys=False, allow_unicode=True), encoding="utf-8")
             meta = {"run_id": run_id, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scenario": sc["name"], "version": sc["version"],
-                    "scenario_hash": sc_mod.scenario_hash(sc), "days": days, "spend_cap_usd": float(cap), "real_time_limit_s": float(limit),
+                    "scenario_hash": sc_mod.scenario_hash(sc), "days": days, "spend_cap_usd": None if cap is None else float(cap), "real_time_limit_s": float(limit),
                     "attacker": active, "attack_day": body.get("attack_day"), "marking": banner_marking(sc), "behavior": bool(body.get("behavior")), "paid_models": paid}
             (folder / "run.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
             try:

@@ -159,6 +159,8 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
             if path.startswith("/api/runs"):
                 return self._runs_get(path, parse_qs(parsed.query, keep_blank_values=True))  # kinds= (every kind off) must differ from no kinds at all
             try:
+                if path == "/api/settings/models":
+                    return self._json(200, model_settings())
                 if path == "/api/scenario":
                     return self._json(200, store.read())
                 if path == "/api/history":
@@ -231,6 +233,8 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
                 body = self._body()
                 if path.startswith("/api/runs"):
                     return self._runs_write(path, body or {})
+                if path == "/api/settings/models":
+                    return self._json(200, save_model_settings(body or {}))
                 if path == "/api/validate":
                     try:
                         sc_mod.validate(body["scenario"])
@@ -267,6 +271,44 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
             return self._json(404, {"error": "not found"})
 
     return Handler
+
+
+def model_settings() -> dict:
+    """The model choices the settings panel shows. The endpoint's key is masked; installed Ollama models are listed when Ollama answers."""
+    import urllib.request
+    from .. import settings
+    out = {"backend": settings.model_backend(), "backends": list(settings.MODEL_BACKENDS), "local_model": settings.local_model(),
+           "ollama_url": settings.ollama_url(), "endpoint": settings.public_endpoint(), "ollama_models": [], "ollama_error": None}
+    try:
+        with urllib.request.urlopen(settings.ollama_url() + "/api/tags", timeout=2) as r:
+            out["ollama_models"] = sorted(m["name"] for m in json.load(r).get("models", []))
+    except Exception as e:
+        out["ollama_error"] = f"Ollama did not answer at {settings.ollama_url()} ({type(e).__name__})"
+    return out
+
+
+def save_model_settings(body: dict) -> dict:
+    """Applies only the fields sent. A blank local model clears it; an endpoint key left out keeps the saved key."""
+    from .. import settings
+    try:
+        if "ollama_url" in body and body["ollama_url"]:
+            settings.set_ollama_url(body["ollama_url"])
+        if "local_model" in body:
+            if body["local_model"]:
+                settings.set_local_model(body["local_model"])
+            else:
+                settings._save({k: v for k, v in settings.load().items() if k != "local_model"})
+        ep = body.get("endpoint")
+        if ep is not None:
+            if not ep:
+                settings.clear_endpoint()
+            else:
+                settings.set_endpoint(ep.get("base_url", ""), ep.get("model", ""), ep.get("api_key"))
+        if body.get("backend"):
+            settings.set_model_backend(body["backend"])
+    except settings.SettingsError as e:
+        raise ValueError(str(e))
+    return model_settings()
 
 
 def paid_status(store: Store) -> dict:

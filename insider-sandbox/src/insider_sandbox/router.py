@@ -215,7 +215,7 @@ class ModelRouter:
                 raise CacheMiss(f"no cached response for request {key[:12]} (model {model_spec})")
             provider, _, name = model_spec.partition(":")
             selected = self.providers[provider]
-            if schema is not None and isinstance(selected, (OllamaProvider, AnthropicProvider)):
+            if schema is not None and not isinstance(selected, MockProvider):
                 out = selected.complete(name or model_spec, system, messages, schema=schema)
             else:
                 out = selected.complete(name or model_spec, system, messages)
