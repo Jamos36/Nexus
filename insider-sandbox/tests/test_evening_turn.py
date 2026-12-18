@@ -4,6 +4,8 @@ from insider_sandbox import engine
 
 
 def _run(scenario, provider=None):
+    # The end-of-day outside offer to a stressed agent is its own request, not an agent turn; the saved scenario stresses two people.
+    scenario["run"]["stressors"] = {"turning": {"enabled": False}}
     run = engine.Run(scenario, providers={"mock": provider} if provider else None)
     run.run_sync()
     return run

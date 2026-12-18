@@ -94,9 +94,11 @@ SCENARIO_SCHEMA = {
                         "monitoring_notice": {"enum": ["aware", "unaware"]},
                         "loafing_rate": {"type": "number", "minimum": 0, "maximum": 1},
                         "reply_delay_min": {"type": "number", "minimum": 0},
+                        "life_events_per_day": {"type": "number", "minimum": 0, "maximum": 16},
                         "turning": {"type": "object", "additionalProperties": False,
                                     "properties": {"enabled": {"type": "boolean"}, "threshold": {"type": "number", "minimum": 0, "maximum": 100},
-                                                   "opportunity_rate": {"type": "number", "minimum": 0, "maximum": 1}}},
+                                                   "opportunity_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                                                   "decider": {"enum": ["model", "pressure"]}}},
                     },
                 },
                 "models": {
@@ -104,6 +106,7 @@ SCENARIO_SCHEMA = {
                     "additionalProperties": False,
                     "properties": {
                         "tiers": {"type": "object", "additionalProperties": _str},
+                        "mock_insider": {"type": "boolean"},
                         "pricing_usd_per_mtok": {
                             "type": "object",
                             "additionalProperties": {
@@ -435,8 +438,10 @@ def defaults(sc: dict) -> dict:
         "workday_start": r.get("workday_start", "09:00"), "workday_end": r.get("workday_end", "17:00"),
         "tick_minutes": r.get("tick_minutes", 30), "max_actions_per_tick": r.get("max_actions_per_tick", 1),
         "spend_cap_usd": r.get("spend_cap_usd"), "real_time_limit_s": r.get("real_time_limit_s"),
-        "stressors": {"monitoring_notice": "aware", "loafing_rate": 0.1, "reply_delay_min": 10, **{k: v for k, v in r.get("stressors", {}).items() if k != "turning"},
-                      "turning": {"enabled": True, "threshold": 60, "opportunity_rate": 0.2, **r.get("stressors", {}).get("turning", {})}},
+        "stressors": {"monitoring_notice": "aware", "loafing_rate": 0.1, "reply_delay_min": 10, "life_events_per_day": 2,
+                      **{k: v for k, v in r.get("stressors", {}).items() if k != "turning"},
+                      "turning": {"enabled": True, "threshold": 60, "opportunity_rate": 0.2, "decider": "model", **r.get("stressors", {}).get("turning", {})}},
+        "mock_insider": bool(r.get("models", {}).get("mock_insider", False)),
         "npc_mode": npc.get("mode", "groundhog"), "npc_seed": npc.get("seed", r["seed"]), "npc_activity": npc.get("activity", 1.0),
         "variation": {**VARIATION_DEFAULTS, **npc.get("variation", {})},
         "ambient": {**AMBIENT_DEFAULTS, **r.get("ambient", {})},

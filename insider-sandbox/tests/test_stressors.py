@@ -39,7 +39,7 @@ def test_stressor_start_and_large_drop_are_dated_and_hidden(scenario):
     at = run.slot_dt(1, 0)
     run.stress.set("e_fin1", "debt", 80, sim_dt=at)
     run.stress.set("e_fin1", "debt", 0, sim_dt=at)
-    events = [e for e in run.events() if e["action"] == "stressor.life_event"]
+    events = [e for e in run.events() if e["action"] == "stressor.life_event" and e["employee_id"] == "e_fin1"]
     assert len(events) == 2
     assert all(e["sim_ts"].startswith("2026-03-02T09:00:00") for e in events)
     assert all(defender_view(e) is None for e in events)
@@ -51,6 +51,7 @@ def test_stressor_start_and_large_drop_are_dated_and_hidden(scenario):
 
 def test_paused_edit_reaches_agent_prompt_and_hidden_truth(scenario):
     scenario["run"]["workdays"] = 1
+    scenario["run"]["stressors"] = {"life_events_per_day": 0}  # only the edit moves levels, so its rows can be counted
     employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
     employee["stress"] = [{"kind": "debt", "level": 40}]
     provider = RecordingProvider()
@@ -81,7 +82,7 @@ def test_emergent_turn_only_offers_eligible_unassigned_agent(scenario):
             return {"text": '{"decision":"accept","reason":"financial pressure"}', "input_tokens": 10, "output_tokens": 10}
 
     scenario["run"]["stressors"] = {"turning": {"opportunity_rate": 1}}
-    scenario["attackers"] = [a for a in scenario["attackers"] if a["employee"] != "e_fin1"]
+    scenario["attackers"] = [a for a in scenario["attackers"] if a["employee"] not in ("e_fin1", "e_eng1")]
     employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
     employee["persona"]["resilience"] = 50
     employee["stress"] = [{"kind": "debt", "level": 100}, {"kind": "bankruptcy", "level": 100}]
@@ -124,7 +125,7 @@ def test_life_event_reaches_next_day_brief(scenario):
 def test_fork_keeps_stressor_history_and_life_memory(scenario):
     employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
     employee["stress"] = [{"kind": "debt", "level": 80}]
-    scenario["run"]["stressors"] = {"turning": {"enabled": False}}
+    scenario["run"]["stressors"] = {"turning": {"enabled": False}, "life_events_per_day": 0}
     run = engine.Run(scenario)
     run.run_sync()
     child = fork(run, 1, "comparison")
@@ -133,7 +134,7 @@ def test_fork_keeps_stressor_history_and_life_memory(scenario):
     assert history[0]["kind"] == "debt" and history[0]["to"] == 80
     assert all(row["sim_ts"].startswith("2026-03-02") for row in history)
     assert history == [row for row in run.stress.history("e_fin1") if row["sim_ts"][:10] == "2026-03-02"]
-    assert len([e for e in child.events() if e["action"] == "stressor.changed"]) == 1
+    assert len([e for e in child.events() if e["action"] == "stressor.changed" and e["employee_id"] == "e_fin1"]) == 1
     sent = [e for e in child.events() if e["service"] == "messaging" and e["action"] == "messaging.send"]
     assert sent and sent[0]["payload"]["msg_id"] in child._message_arrivals
     assert child._message_arrivals[sent[0]["payload"]["msg_id"]].isoformat() in sent[0]["sim_ts"]
@@ -144,6 +145,7 @@ def test_fork_keeps_stressor_history_and_life_memory(scenario):
 
 def test_telemetry_reads_stress_on_the_approved_scale(scenario):
     scenario["run"]["workdays"] = 1
+    scenario["run"]["stressors"] = {"life_events_per_day": 0}  # the levels read back are the ones set here
     employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
     employee["stress"] = [{"kind": "debt", "level": 80, "details": "A collector calls before dawn."}]
     low = next(e for e in scenario["employees"] if e["id"] == "e_it1")
@@ -291,6 +293,7 @@ def test_inactive_stress_edits_do_not_create_life_events(scenario):
 def test_removing_custom_stressor_keeps_historical_telemetry(scenario):
     custom = dict(stressors.builtin()["debt"], id="rent", label="Rent", description="Rent has increased.")
     scenario["stressors"] = [custom]
+    scenario["run"]["workdays"] = 2
     employee = next(e for e in scenario["employees"] if e["id"] == "e_fin1")
     employee["stress"] = [{"kind": "rent", "level": 80}]
     run = engine.Run(scenario)
@@ -331,6 +334,9 @@ def test_calm_next_round_prompt_includes_other_agents_message(scenario):
                 text = '{"tool":"end_tick","args":{}}'
             return {"text": text, "input_tokens": 1, "output_tokens": 1}
 
+    for e in scenario["employees"]:
+        if e["id"] in ("e_con1", "e_eng1"):
+            e["stress"] = []  # both calm, as the test's name says
     provider = Conversation()
     run = engine.Run(scenario, providers={"mock": provider})
     run.ai_ids = ["e_con1", "e_eng1"]

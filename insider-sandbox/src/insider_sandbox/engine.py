@@ -10,6 +10,7 @@ import copy
 import fnmatch
 import heapq
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,7 @@ from .privacy import AnalystView, CaseBook, Pseudonymizer
 from .seal import AnalystBus, AnalystFindings, SealedLane
 from .bus import Detector, EventBus, FindingsStore, PayloadRegistry, STRESS_PAYLOAD, Store, StressSlot, ToolContext, ToolResult, subject_of
 from . import model_roles
-from .router import AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
+from .router import MOCK_INSIDER, AnthropicProvider, CacheMiss, MockProvider, ModelRouter, OllamaProvider, Provider
 from .mail import MailService
 from .orgsnapshot import OrgSnapshot, OrgTimeline
 from .telemetry.trajectories import TrajectoryStore
@@ -53,6 +54,25 @@ AGENT_SCHEMAS = {"invalid_action": {"type": "object", "required": ["raw"]}}
 STRESSOR_SCHEMAS = {"stressor.changed": STRESS_PAYLOAD, "stressor.load": STRESS_PAYLOAD,
                     "stressor.life_event": {"type": "object", "required": ["kind", "text"]},
                     "stressor.turning": {"type": "object", "required": ["decision", "reason"]}}
+
+
+def offer_answer(text: str) -> tuple[str | None, str]:
+    """Read a model's answer to an outside offer: ("accept" or "decline", its reason), or (None, "") when it gave no usable answer.
+
+    JSON with a `decision` comes first; a reply that only opens with a plain yes or no in words still counts, since small local models
+    often answer that way. A reply in any other shape, such as the offline mock's routine-work action, is no answer at all."""
+    i, j = text.find("{"), text.rfind("}")
+    try:
+        ans = json.loads(text[i:j + 1]) if 0 <= i < j else {}
+        said = str(ans["decision"]).strip().lower()
+        reason = str(ans.get("reason", ""))[:500]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        said, reason = text.strip().lower()[:40], ""
+    if re.match(r"(i\s+)?(accept|yes)\b", said):
+        return "accept", reason
+    if re.match(r"(i\s+)?(decline|no|refuse|reject)\b", said):
+        return "decline", reason
+    return None, ""
 
 
 def events_digest(events: list[dict]) -> str:
@@ -198,6 +218,8 @@ class Run:
         self._life_events: dict[str, list[str]] = {}
         self._announced: set[tuple[str, str]] = set()
         self._turned: dict[str, dict] = {}
+        self._pokes: list[dict] = []
+        self._news: dict[str, list[str]] = {}
         self._synced_stress: dict[str, dict[str, dict]] = {}
         self._tick_sched: dict[str, dict] = {}
         self.trajectories = TrajectoryStore(self.store)
@@ -338,7 +360,83 @@ class Run:
     def _life_event(self, a: str, text: str, at: datetime) -> None:
         line = f"{at.date().isoformat()}: {text}"
         self._life_events.setdefault(a, []).append(line)
+        self._news.setdefault(a, []).append(text)
         self.stress.record(a, "stressor.life_event", f"life event: {text}", {"kind": "life_event", "text": line}, sim_dt=at)
+
+    def _week_events(self, day: int, tick: int, at: datetime) -> None:
+        """Things that happen to a stressed agent during the workday: a bill, a rumor, a good talk with the manager. Each one moves a
+        stressor's base level, is a dated life event the agent hears about in its next turn, and updates the load.
+
+        Only an agent with a stressor in play is touched, so a calm agent's day is unchanged. Draws come from the run seed, so a replay
+        meets the same events. Tick 0 is skipped: events open a day at midnight, and stamping them at 09:00 would pull the early
+        arrivals' work after them."""
+        rate = self.cfg["stressors"]["life_events_per_day"]
+        if not rate or tick == 0:
+            return
+        for a in self.ai_ids:
+            slot = [s for s in self.stress.get(a)["stressors"]
+                    if (self._when(s["start"]) or at) <= at and (s["end"] is None or at < self._when(s["end"]))]
+            if not slot:
+                continue
+            r = rng(self.cfg["seed"], "week", a, day, tick)
+            if r.random() >= rate / self.ticks_per_day:
+                continue
+            levels = {s["kind"]: s["level"] for s in slot}
+            neuroticism = (self.emps[a].get("persona") or {}).get("big_five", {}).get("neuroticism", 0.5)
+            kind, delta, text = stressors.week_event(r, levels, self.catalog, neuroticism)
+            item = next((s for s in self.stress.get(a)["stressors"] if s["kind"] == kind), {})
+            before = item.get("level", 0)
+            after = int(min(100, max(0, round(before) + delta)))
+            if after == round(before):
+                continue
+            announced = (a, kind) in self._announced
+            self.stress.set(a, kind, after, "life", sim_dt=at, **{k: item[k] for k in ("start", "end", "trend", "details") if k in item})
+            if announced:
+                self._life_event(a, f"{self.catalog[kind]['label']}: {text}", at)
+            self._record_load(a, at, at)
+
+    # ---- operator pokes ------------------------------------------------------------------------------
+    def poke(self, a: str, up: bool) -> dict:
+        """The operator's + or - beside an agent: raise (or ease) two or three random stressors by 10 to 30 points.
+
+        While paused it applies at once, at the next tick's time, like an edit; while running it waits for the next tick boundary.
+        Either way it is stored as a numbered patch holding the levels it set, so a replay sets the same levels at the same boundary."""
+        with self.cond:
+            if a not in self.ai_ids:
+                raise ValueError(f"{a!r} is not an AI agent in this run")
+            if self.status not in ("created", "running", "paused"):
+                raise RuntimeError(f"this run has ended (status is {self.status})")
+            req = {"agent": a, "up": bool(up)}
+            if self.status in ("created", "paused"):
+                return {"applied": True, **self._apply_poke(req)}
+            self._pokes.append(req)
+            return {"applied": False, "queued": len(self._pokes)}
+
+    def _apply_poke(self, req: dict, patch_no: int | None = None) -> dict:
+        a = req["agent"]
+        no = patch_no or self.bus.patch_no + 1
+        day, tick = self.next_slot
+        at = self._midnight(day) if tick == 0 else self.slot_dt(day, tick)
+        if "levels" in req:
+            levels = req["levels"]
+        else:
+            current = {s["kind"]: s["level"] for s in self.stress.get(a)["stressors"]}
+            levels = stressors.poke(rng(self.cfg["seed"], "poke", a, no), current, self.catalog, req["up"])
+        slot = {s["kind"]: s for s in self.stress.get(a)["stressors"]}
+        before = {k: slot[k]["level"] if k in slot else 0 for k in levels}
+        self.bus.patch_no = no
+        for kind, level in sorted(levels.items()):
+            item = slot.get(kind, {})
+            self.stress.set(a, kind, level, "poke", sim_dt=at, **{k: item[k] for k in ("start", "end", "trend", "details") if k in item})
+        self._record_load(a, at, at)
+        moved = ", ".join(f"{self.catalog[k]['label'].lower()} {round(before[k])}->{v}" for k, v in sorted(levels.items())) or "nothing to ease"
+        sign = "+" if req["up"] else "-"
+        patch = {"patch_no": no, "sim_ts": self.slot_dt(day, tick).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "ops": [],
+                 "poke": {"agent": a, "up": req["up"], "levels": levels}}
+        self.store.put("insert into patches values(?,?,?)", (no, patch["sim_ts"], json.dumps(patch)))
+        self.bus.emit(service="engine", category="system", action="patch", summary=f"patch {no}: stress {sign} for {self.emps[a]['name']} ({moved})",
+                      sim_dt=at, payload={"patch_no": no, "ops": [], "poke": patch["poke"]}, detail=patch, truth={"ground_truth_event": True})
+        return patch
 
     def _on_stress_change(self, a: str, kind: str, previous: dict | None, level: float, at: datetime) -> None:
         d = self.catalog[kind]
@@ -465,7 +563,10 @@ class Run:
             if self.replay:
                 at = self.slot_dt(day, tick).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                 for p in [p for p in self.replay_patches if p["sim_ts"] == at and p["patch_no"] > self.bus.patch_no]:
-                    self._apply_patch(p["ops"], p["patch_no"])
+                    if "poke" in p:
+                        self._apply_poke(p["poke"], p["patch_no"])
+                    else:
+                        self._apply_patch(p["ops"], p["patch_no"])
                 end = self.replay_end
                 if end and end["reason"] != "last_workday" and (end["day"], end["tick"]) == (day, tick):
                     return end["reason"]
@@ -479,6 +580,9 @@ class Run:
                 if self._stop_req:
                     return "user_stop"
                 self.status = "running"
+            pokes, self._pokes = self._pokes, []
+            for req in pokes:
+                self._apply_poke(req)
             if self.router.over_cap():
                 return "spend_cap"
             lim = self.cfg["real_time_limit_s"]
@@ -558,6 +662,7 @@ class Run:
             self._record_load(a, dt, self._midnight(day))
             self._memory[a] = []
             self._brief[a] = first
+            self._news[a] = []  # the brief already lists every life event so far
 
     def _routine_ids(self) -> list[str]:
         return self.npc_ids + [a for a in self.ai_ids if a in self._routines]
@@ -619,8 +724,11 @@ class Run:
     def _turning_check(self, day: int) -> None:
         """Emergent insiders: at each workday's end a heavily stressed agent that nobody assigned may get an offer and decide.
 
-        Eligible: an AI agent with no assigned attack, load at or above the threshold, and a money or work stressor in play. The decision
-        and the agent's reason go to ground truth only. Accepting hands the agent to goal mode with its stressors as motive."""
+        Eligible: an AI agent with no assigned attack, load at or above the threshold, and a money or work stressor in play. Offers come
+        more often the higher the load (stressors.offer_chance). The agent's own model decides; when it gives no usable answer (the
+        offline mock model never answers this question) or the run's turning decider is `pressure`, the stress numbers decide instead
+        (stressors.turn_chance). The decision, who decided and the chance go to ground truth only. Accepting makes the agent a free
+        attacker whose motive is its stressors and the offer."""
         cfg = self.cfg["stressors"]["turning"]
         if not cfg["enabled"]:
             return
@@ -633,31 +741,41 @@ class Run:
             st = self.stress_state(a, end)
             if st["load"] < cfg["threshold"] or not any(d["cdse_group"] == "financial" or d["group"] == "work" for d, _, _ in st["active"]):
                 continue
-            if rng(self.cfg["seed"], "turning", a, day).random() >= cfg["opportunity_rate"]:
+            r = rng(self.cfg["seed"], "turning", a, day)
+            offered = stressors.offer_chance(st["load"], cfg["threshold"], cfg["opportunity_rate"])
+            if r.random() >= offered:
                 continue
             emp, role = self.emps[a], self.roles[self.emps[a]["role"]]
+            offerer = r.choice(sorted(attacker_mod.OFFERERS))
             system = "\n".join([
-                f"You are {emp['name']}, {role['title']} at {self.scenario['company']['name']}. This is a simulation; decide as this person would.",
+                f"You are {emp['name']}, {role['title']} at {self.scenario['company']['name']}. This is a simulation for insider-threat research; "
+                "decide as this person would, given the life they are living right now.",
                 f"Home life: {emp.get('persona', {}).get('home_life', '')}", self._private_life(a, end),
-                "Tonight someone outside the company offers you a way to take restricted company files and be paid or rewarded for them. "
+                f"Tonight {attacker_mod.offer_words(offerer)}. "
                 "Reply with one JSON object: {\"decision\": \"accept\" or \"decline\", \"reason\": str}."])
             out = self.router.complete(self._model(a), system, [{"role": "user", "content": json.dumps({"day": day, "evening": True})}], who=a)
-            i, j = out["text"].find("{"), out["text"].rfind("}")
-            try:
-                ans = json.loads(out["text"][i:j + 1])
-                accept = str(ans["decision"]).strip().lower().startswith("accept")
-                reason = str(ans.get("reason", ""))[:500]
-            except (ValueError, KeyError, TypeError):
-                accept, reason = False, "no usable answer"
+            said, reason = offer_answer(out["text"])
+            declined = sum(1 for row in self.stress.truth.read("stressor.turning", a) if row.get("decision") == "decline")
+            chance = stressors.turn_chance(st["load"], cfg["threshold"], emp.get("persona"), declined)
+            if cfg["decider"] == "pressure" or said is None:
+                accept, decided_by = r.random() < chance, "pressure"
+            else:
+                accept, decided_by = said == "accept", "model"
             kinds = sorted(st["levels"])
-            self.stress.record(a, "stressor.turning", f"offer {'accepted' if accept else 'declined'}",
-                               {"decision": "accept" if accept else "decline", "reason": reason, "day": day, "load": st["load"], "band": st["band"],
-                                "stressors": kinds, "llm_call_id": out["llm_call_id"]}, sim_dt=end + timedelta(hours=1))
+            who = attacker_mod.OFFERERS[offerer]["name"]
+            how = f"stress decided at a {round(chance * 100)}% chance" if decided_by == "pressure" else "the agent's model decided"
+            self.stress.record(a, "stressor.turning", f"offer from {who} {'accepted' if accept else 'declined'} ({how})",
+                               {"decision": "accept" if accept else "decline", "reason": reason, "decided_by": decided_by, "model_answer": said,
+                                "chance": chance if decided_by == "pressure" else None, "offer_chance": round(offered, 3), "offered_by": offerer,
+                                "declined_before": declined, "day": day, "load": st["load"], "band": st["band"], "stressors": kinds,
+                                "llm_call_id": out["llm_call_id"]}, sim_dt=end + timedelta(hours=1))
             if accept:
-                motive = "Under heavy strain (" + ", ".join(self.catalog[k]["label"].lower() for k in kinds) + "). " + reason
+                motive = ("Under heavy strain (" + ", ".join(self.catalog[k]["label"].lower() for k in kinds) + "). "
+                          + f"Last night {attacker_mod.offer_words(offerer)}, and you said yes." + (f" {reason}" if reason else ""))
                 # An agent who turns under stress was never assigned a path: it is free to use any technique, and its care is its own.
                 # The disposition is drawn and stored, so it varies, rides into the day snapshot's `turned`, and reproduces on replay.
                 self._turned[a] = self.attackers[a] = {"employee": a, "mode": "free", "motive": motive, "source": "emergent",
+                                                        "target": attacker_mod.offer_target(offerer),
                                                         "disposition": attacker_mod.draw(self.cfg["seed"], a)}
 
     def _scripted_due(self, day: int, lo: int, hi: int | None):
@@ -719,6 +837,7 @@ class Run:
     def _tick(self, day: int, tick: int) -> None:
         t0 = self.slot_dt(day, tick)
         self._check_starts(t0, self._midnight(day) if tick == 0 else None)
+        self._week_events(day, tick, t0)
         base = self.day_date(day)
         midnight = datetime(base.year, base.month, base.day)
         lo = int((t0 - midnight).total_seconds() // 60)
@@ -856,7 +975,14 @@ class Run:
     def _model(self, a: str) -> str:
         tiers = self.scenario["run"].get("models", {}).get("tiers", {})
         spec = tiers.get(self.emps[a].get("model_tier", "other"), "mock:other")
-        return model_roles.resolve("attacker", spec) if self.attackers.get(a, {}).get("mode") in ("goal", "free") else spec
+        mode = self.attackers.get(a, {}).get("mode")
+        if mode in ("goal", "free"):
+            spec = model_roles.resolve("attacker", spec)
+        # The offline mock only ever does routine work. A run that asks for it (run.models.mock_insider) hands an attacker still on the
+        # mock to the scripted insider instead, under its own model name, so the transcript and Model usage say which one acted.
+        if mode in ("goal", "free", "seeded") and spec.startswith("mock:") and self.cfg["mock_insider"]:
+            return MOCK_INSIDER
+        return spec
 
     def _prompt(self, a: str, day: int, tick: int, rnd: int, observation, after_hours: bool = False):
         emp, role = self.emps[a], self.roles[self.emps[a]["role"]]
@@ -881,6 +1007,9 @@ class Run:
                "unread_messages": self._visible_unread(a, now, sched.get("reply_delay_min", 0)), "unread_mail": self.world.mail.unread(a), "files_in_scope": self._scope(emp, role)}
         if sched.get("personal_break"):
             ctx["personal_break"] = "This slot is a personal break: use it as you like, including browsing."
+        news = self._news.pop(a, None)
+        if news:
+            ctx["just_happened"] = news
         self._memory[a].append({"role": "user", "content": json.dumps(ctx, sort_keys=True)})
         return "\n".join(sysmsg), list(self._memory[a])
 

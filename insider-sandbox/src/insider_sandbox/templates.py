@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 
+from .attacker import OFFERERS
 from .badge import BadgeService, with_badges
 from .detection.controls import S, benign_scenario
 from .detection.detector import MitreDetector
@@ -35,10 +36,7 @@ PERSONAL_CLOUD = "https://cloudvault.example/upload"
 
 # Who is outside, where they are reached, and the destination kind a defender's lists give their domain.
 CONTACTS = {
-    "competitor-buyer": {"name": "Glen Marsh", "title": "capture manager", "org": "Talonridge Systems", "kind": "competitor",
-                         "mail": "glen.marsh@talonridge-systems.example", "web": "https://talonridge-systems.example/careers/experienced-hires"},
-    "foreign-recruiter": {"name": "Anke Vogel", "title": "talent partner", "org": "Kestrel Aerodyne GmbH", "kind": "competitor",
-                          "mail": "anke.vogel@kestrel-aerodyne.example", "web": "https://kestrel-aerodyne.example/careers/referral"},
+    **OFFERERS,
     "reporter": {"name": "Maya Ortiz", "title": "investigative reporter", "org": "Daily Ledger", "kind": "media", "mail": "m.ortiz@news.example", "web": None},
     "tip-line": {"name": "Daily Ledger tips", "title": "tip line", "org": "Daily Ledger", "kind": "media", "mail": "tips@news.example", "web": "https://news.example/tips"},
     "hotline": {"name": "OIG hotline", "title": "fraud, waste and abuse hotline", "org": "Office of Inspector General", "kind": "hotline",

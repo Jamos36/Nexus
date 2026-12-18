@@ -298,7 +298,7 @@ class Detector:
 
 # ---- stress slot -----------------------------------------------------------------------------------
 
-STRESS_SOURCES = ("scenario", "paused_edit", "user")
+STRESS_SOURCES = ("scenario", "paused_edit", "user", "life", "poke")
 STRESS_PAYLOAD = {"type": "object", "required": ["kind", "to"], "properties": {"kind": {"type": "string"}, "to": {"type": ["number", "null"]}}}
 
 

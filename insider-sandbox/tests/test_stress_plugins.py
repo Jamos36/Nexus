@@ -12,6 +12,10 @@ from insider_sandbox.samples import BadgeService, OutOfUnitReadDetector
 
 
 def test_stress_set_writes_ground_truth_event_and_reaches_next_workday_only(scenario):
+    # Only the one live change below moves anyone's stress: no scenario stressors and no life events during the week.
+    for e in scenario["employees"]:
+        e["stress"] = []
+    scenario["run"]["stressors"] = {"life_events_per_day": 0}
     prov = RecordingProvider()
     run = engine.Run(scenario, providers={"mock": prov})
     run.bus.subscribe(lambda e: run.stress.set("e_fin1", "debt", 80, "user") if e["action"] == "day_end" and e["payload"]["day"] == 1 else None)
