@@ -2,7 +2,7 @@
 
 Chosen by the captain knowing Anthropic's terms restrict subscription logins to Claude Code and Claude apps, so this may stop working or be
 refused, and it counts against the plan's 5-hour limit. No key is read or copied: the Claude Code program itself holds the login. Delete this
-file with the lines marked `TESTING-CLAUDE` (README, "Removing the Claude testing path").
+file with the lines marked `TESTING-CLAUDE` (extended.md, "Removing the Claude testing path").
 """
 from __future__ import annotations
 
