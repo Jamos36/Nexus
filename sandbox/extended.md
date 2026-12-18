@@ -257,6 +257,8 @@ Use: `engine.Run(scenario, extra_plugins=[ChatService(scenario)])`. Replay calls
 
 ## Scenario editor (local browser app)
 
+Run the commands below from the sandbox folder (`cd sandbox` from the repository root).
+
 ```
 python -m insider_sandbox ui scenarios/gov_contractor.yaml --port 8765   # then open http://127.0.0.1:8765/
 ```
@@ -300,6 +302,8 @@ The Runs screen polls once a second and Behavior every three seconds while a run
 `tests/test_ui_runs_server.py` runs without a browser as part of plain `pytest`; the browser journeys in `tests/test_ui_runs_e2e.py` need Chrome and run with `pytest -m ui`.
 
 ## Commands
+
+Run the commands below from the sandbox folder (`cd sandbox` from the repository root).
 
 ```
 pip install -e .[test]
