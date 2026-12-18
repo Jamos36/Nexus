@@ -136,7 +136,7 @@ function whoTable(u, color) {
     h("tbody", null, u.by_who.map((r) => {
       const share = (100 * (r.input_tokens + r.output_tokens)) / total;
       return h("tr", { "data-who": r.who, "data-model": r.model },
-        h("td", { style: "white-space:nowrap" }, h("span", { class: "dot", style: `background:${color(r.who)}` }), r.name, r.who === u.run.attacker ? h("span", { class: "muted" }, " (attacker)") : null),
+        h("td", { style: "white-space:nowrap" }, h("span", { class: "dot", style: `background:${color(r.who)}` }), r.name, (u.run.attackers ?? [u.run.attacker]).includes(r.who) ? h("span", { class: "muted" }, " (attacker)") : null),
         h("td", null, u.roles[r.who] || (r.kind === "helper" ? "helper" : "")), h("td", { class: "mono" }, r.model),
         h("td", { class: "num" }, num(r.calls)), h("td", { class: "num" }, num(r.cached)), h("td", { class: "num" }, num(r.errors)),
         h("td", { class: "num" }, num(r.input_tokens)), h("td", { class: "num" }, num(r.output_tokens)),

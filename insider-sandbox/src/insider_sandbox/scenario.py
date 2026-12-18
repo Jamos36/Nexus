@@ -9,6 +9,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from . import attacker as attacker_mod
+from . import roster as roster_mod
 from . import stressors as stressors_mod
 from .util import canonical, sha256_hex
 
@@ -58,6 +59,9 @@ SCENARIO_SCHEMA = {
                 "max_actions_per_tick": {"type": "integer", "minimum": 1, "maximum": 8},
                 "spend_cap_usd": {"type": "number", "minimum": 0},
                 "real_time_limit_s": {"type": "number", "minimum": 1},
+                # How many of the AI agents play in a run and how many insider attackers it starts with (roster.py); absent, all of them and every enabled profile.
+                "ai_agents": {"type": "integer", "minimum": 1, "maximum": MAX_AI_AGENTS},
+                "insider_attackers": {"type": "integer", "minimum": 0},
                 "ambient": {
                     "type": "object",
                     "additionalProperties": False,
@@ -365,6 +369,11 @@ def _semantic(sc: dict) -> list[str]:
             p.append(f"attacker {a['employee']}: scripted mode needs steps")
         if a.get("disposition") and a["disposition"] not in attacker_mod.DISPOSITIONS:
             p.append(f"attacker {a['employee']}: unknown disposition {a['disposition']!r}; one of {', '.join(sorted(attacker_mod.DISPOSITIONS))}")
+    if not p and roster_mod.saved(sc):  # the counts are measured against people and profiles, so they are checked once those hold
+        try:
+            roster_mod.plan(sc)
+        except roster_mod.RosterError as err:
+            p.append(f"run: {err}")
     try:
         cat = stressors_mod.catalog(sc.get("stressors"))
     except stressors_mod.CatalogError as err:

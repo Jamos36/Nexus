@@ -43,12 +43,14 @@ async function listView(root, rerender) {
   if (runs.some(ACTIVE)) R.timer = setTimeout(() => { if (root.isConnected && !R.id) rerender(); }, 2000);
 }
 
+const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
 function runTable(runs, rerender) {
   return h("div", { class: "panel nw-scroll" }, h("table", { class: "runs" },
     h("thead", null, h("tr", null, ["Run", "Marking", "Scenario", "Status", "Ended by", "Days", "Events", "Spend", "Alerts", ""].map((c) => h("th", null, c)))),
     h("tbody", null, runs.map((r) => h("tr", { "data-run": r.run_id },
       h("td", { class: "mono" }, r.run_id), h("td", null, mark(r.marking || personMarking())),
-      h("td", null, `${r.scenario || ""} v${r.version || ""}`),
+      h("td", null, `${r.scenario || ""} v${r.version || ""}`, r.n_agents == null ? null : h("span", { class: "sub", "data-agents": r.n_agents, "data-insiders": r.n_insiders }, `${count(r.n_agents, "AI agent")}, ${count(r.n_insiders, "insider")}`)),
       h("td", { class: STATUS_CLASS[r.status] || "" }, r.status),
       h("td", null, r.stop_reason || ""), h("td", { class: "num" }, r.days ?? ""), h("td", { class: "num" }, r.events ?? ""),
       h("td", { class: "num" }, `${money(r.spent_usd)} / ${money(r.spend_cap_usd)}`), h("td", { class: "num" }, r.alerts ?? 0),
@@ -88,22 +90,59 @@ async function modelSettingsPanel() {
 
 async function newRunForm(box, paid, rerender, runs) {
   const saved = await api("/api/runs/form"); // the saved scenario, not the copy being edited in this tab: a run starts from what is on disk
-  const f = { days: saved.workdays, cap: "", limit: saved.real_time_limit_s, start: "", attacker: "", attackDay: "", behavior: false, models: { ...saved.models }, mockInsider: saved.mock_insider, decider: saved.turning_decider };
+  const f = { days: saved.workdays, cap: "", limit: saved.real_time_limit_s, start: "", agents: saved.ai_agents, insiders: saved.insider_attackers, attacker: "", attackDay: "", behavior: false, models: { ...saved.models }, mockInsider: saved.mock_insider, decider: saved.turning_decider };
   const err = h("div", { id: "run-error", class: "note", role: "alert", style: "color:var(--danger)" });
   const live = runs.find(ACTIVE);
   const field = (label, ctl) => h("label", { class: "f" }, h("span", null, label), ctl);
   const input = (key, attrs) => { const el = h("input", { ...attrs, value: f[key] }); el.addEventListener("input", () => { f[key] = el.value; }); return el; };
   const profiles = saved.attackers.filter((a) => a.mode !== "none");
-  f.attacker = profiles.length === 1 ? profiles[0].employee : profiles.length ? "" : "none";
-  const sel = h("select", { id: "run-attacker" }, profiles.length > 1 ? h("option", { value: "" }, "Choose a profile") : null, profiles.map((a) => h("option", { value: a.employee, selected: f.attacker === a.employee }, `${a.name} (${a.mode})`)),
-    h("option", { value: "none", selected: f.attacker === "none" }, "No attacker (baseline)"));
-  const dayBox = h("div", { id: "attack-day-box" });
-  const showDay = () => {
-    const p = profiles.find((a) => a.employee === f.attacker);
-    dayBox.replaceChildren(p && p.mode === "scripted" ? field(`Attack day (saved steps start on day ${Math.min(...p.step_days)}; blank keeps them)`, input("attackDay", { type: "number", min: 1, id: "run-attack-day" })) : "");
+  f.attacker = profiles[0]?.employee || "";
+  const whole = (v) => v !== "" && Number.isInteger(Number(v));
+  const insiders = () => (whole(f.insiders) ? Number(f.insiders) : 0);
+  const first = () => (insiders() >= 1 ? profiles.find((a) => a.employee === f.attacker) : undefined); // the saved profile the run takes first
+  const agentsEl = input("agents", { type: "number", min: 1, max: saved.max_ai_agents, step: 1, id: "run-agents", title: "How many of the people the scenario marks as AI agents play in this run. The others work as scripted NPCs for it. Fewer agents make fewer model calls, so the run goes faster." });
+  const insidersEl = input("insiders", { type: "number", min: 0, max: saved.max_ai_agents, step: 1, id: "run-insiders", title: "How many insider attackers the run starts with. Saved attacker profiles are used first; past them, other agents become free-choice insiders. 0 is a baseline run." });
+  const insidersLab = field("Insider attackers at the start", insidersEl);
+  const sel = h("select", { id: "run-attacker" }, profiles.map((a) => h("option", { value: a.employee, selected: f.attacker === a.employee }, `${a.name} (${a.mode})`)));
+  const leadBox = h("div", { id: "lead-box" }, field("Insider picked first (saved profile)", sel));
+  const dayBox = h("div", { id: "attack-day-box", hidden: true });
+  let dayFor = null;
+  const showLead = () => {
+    const p = first();
+    leadBox.hidden = !(p && profiles.length > 1); // a hidden box leaves no empty cell in the form grid
+    const scripted = p && p.mode === "scripted" ? p.employee : null;
+    if (scripted === dayFor) return; // typing a count must not rebuild the day field under the cursor
+    dayFor = scripted;
+    f.attackDay = ""; // a day typed for one profile never rides along to another
+    dayBox.hidden = !scripted;
+    dayBox.replaceChildren(scripted ? field(`Attack day (saved steps start on day ${Math.min(...p.step_days)}; blank keeps them)`, input("attackDay", { type: "number", min: 1, id: "run-attack-day" })) : "");
   };
-  sel.addEventListener("change", () => { f.attacker = sel.value; f.attackDay = ""; showDay(); }); // a day typed for one profile never rides along to another
-  showDay();
+  // Who the counts pick, by name, from the same code that builds the run, so the form never shows a cast the start would not use.
+  const rosterBox = h("div", { id: "run-roster", class: "roster full", role: "status" });
+  let rosterSeq = 0;
+  const person = (a) => h("span", { class: `chip${a.insider ? " bad" : ""}`, "data-person": a.id, "data-insider": a.insider || "" }, `${a.name}, ${a.role}`, a.insider ? h("b", null, `insider: ${a.insider}${a.added ? ", added for this run" : ""}`) : null);
+  const paintRoster = async () => {
+    const mine = ++rosterSeq;
+    if (!whole(f.agents) || !whole(f.insiders)) { rosterBox.replaceChildren(h("span", { class: "status-bad" }, "AI agents and insider attackers are whole numbers.")); return; }
+    const q = new URLSearchParams({ agents: f.agents, attackers: f.insiders });
+    if (first()) q.set("attacker", f.attacker);
+    try {
+      const r = await api(`/api/runs/roster?${q}`);
+      if (mine !== rosterSeq) return;
+      insidersEl.max = r.max_attackers;
+      insidersLab.querySelector("span").textContent = `Insider attackers at the start (0 to ${r.max_attackers})`;
+      rosterBox.replaceChildren(...[
+        h("div", { class: "roster-row", id: "roster-agents" }, h("span", { class: "lab" }, `AI agents in this run (${r.agents.length})`), r.agents.map(person)),
+        r.benched.length ? h("div", { class: "roster-row", id: "roster-benched" }, h("span", { class: "lab" }, `Scripted for this run (${r.benched.length})`), r.benched.map((a) => h("span", { class: "chip muted", "data-person": a.id }, a.name))) : null,
+        h("p", { class: "note" }, r.attackers.length
+          ? "Insiders are set at the start. An outside offer can still turn a stressed agent during the run."
+          : "No insider: a baseline run. Outside offers are off, so nobody turns during it.")].filter(Boolean));
+    } catch (e) { if (mine === rosterSeq) rosterBox.replaceChildren(h("span", { class: "status-bad", id: "roster-error" }, e.message)); }
+  };
+  for (const el of [agentsEl, insidersEl]) el.addEventListener("input", () => { showLead(); paintRoster(); });
+  sel.addEventListener("change", () => { f.attacker = sel.value; showLead(); paintRoster(); });
+  showLead();
+  paintRoster();
   const beh = h("input", { type: "checkbox", id: "run-behavior" });
   beh.addEventListener("change", () => { f.behavior = beh.checked; });
   const ins = h("input", { type: "checkbox", id: "run-mock-insider", checked: f.mockInsider });
@@ -127,10 +166,11 @@ async function newRunForm(box, paid, rerender, runs) {
     if (f.cap && !(cap > 0)) { err.textContent = "A spend cap is an amount in US dollars above zero, or blank for no cap."; return; }
     if (!f.cap && paidTier) { err.textContent = "A paid model needs a spend cap in US dollars."; return; }
     if (!(Number(f.limit) >= 1)) { err.textContent = "A real-time limit of at least one second is required."; return; }
-    if (!f.attacker) { err.textContent = "Choose the attacker profile for this run, or none for a baseline."; return; }
+    if (!whole(f.agents) || !whole(f.insiders)) { err.textContent = "AI agents and insider attackers are whole numbers."; return; }
     try {
-      const r = await post("/api/runs", { scenario_hash: saved.scenario_hash, days: Number(f.days), spend_cap_usd: f.cap ? cap : null, real_time_limit_s: Number(f.limit), start_date: f.start || null, attacker: f.attacker,
-        attack_day: f.attackDay && profiles.find((a) => a.employee === f.attacker)?.mode === "scripted" ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior, mock_insider: f.mockInsider, turning_decider: f.decider });
+      const r = await post("/api/runs", { scenario_hash: saved.scenario_hash, days: Number(f.days), spend_cap_usd: f.cap ? cap : null, real_time_limit_s: Number(f.limit), start_date: f.start || null,
+        agents: Number(f.agents), attackers: insiders(), attacker: first()?.employee ?? null,
+        attack_day: f.attackDay && first()?.mode === "scripted" ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior, mock_insider: f.mockInsider, turning_decider: f.decider });
       open(r.run_id, rerender);
     } catch (e) { err.textContent = e.message + (e.body?.problems?.length ? ": " + e.body.problems.join("; ") : ""); }
   } }, "Start run");
@@ -141,7 +181,7 @@ async function newRunForm(box, paid, rerender, runs) {
       field("Start date (YYYY-MM-DD)", input("start", { type: "text", id: "run-start" })),
       field("Spend cap (USD); blank for no cap", input("cap", { type: "number", min: 0.01, step: "any", id: "run-cap", placeholder: "needed only for paid models" })),
       field("Real-time limit (seconds), required", input("limit", { type: "number", min: 1, id: "run-limit" })),
-      field("Active attacker profile", sel), dayBox, ...models,
+      field(`AI agents in this run (1 to ${saved.max_ai_agents})`, agentsEl), insidersLab, leadBox, dayBox, rosterBox, ...models,
       h("label", { class: "check" }, beh, h("span", null, "Behavior analytics (alerts)")),
       field("Who decides an outside offer", dec),
       h("label", { class: "check", title: "The offline mock model never chooses to misbehave. With this on, an attacker or an agent who accepted an offer acts out a simple theft on the mock model instead." },
@@ -331,6 +371,7 @@ function paintLanes(D) {
   const seenTechs = new Map((R.trace?.seen || []).filter((x) => x.techs.length).map((x) => [x.event_id, x.techs]));
   applyTraceTechs();
   const alertCount = (id) => R.ev.filter((e) => e.kind === "alert" && e.who === id).length;
+  const insider = new Map((R.d.attackers || []).filter((x) => x.mode !== "none").map((x) => [x.employee, x.mode]));
   V.lanes.replaceChildren(ruler, ...agents.map((a) => {
     const evs = by.get(a.id);
     const cells = new Map();
@@ -351,6 +392,7 @@ function paintLanes(D) {
         h("a", { class: "lane-name", onclick: () => { R.who = R.who === a.id ? "" : a.id; paintFilters(); paintLanes(D); paintTable(D); syncExport(); }, title: "Filter to this agent" }, a.name),
         ACTIVE(R.d) ? pokeButtons(a) : null),
       h("span", { class: "sub" }, `${a.role} | ${evs.filter((e) => !e.hidden).length} events`),
+      insider.has(a.id) ? h("span", { class: "insider", "data-insider": insider.get(a.id), title: "An insider attacker from the start of this run. Ground truth for you: no defender view shows it." }, `insider: ${insider.get(a.id)}`) : null,
       load ? h("span", { class: `band ${load.band}`, "data-load": Math.round(load.lvl), title: `stress load ${load.lvl} of 100` }, `${load.band} ${Math.round(load.lvl)}`) : null,
       levels.length ? h("span", { class: "sub levels", "data-levels": a.id }, levels.map(([k, v], i) => [h("span", { class: "lv" }, `${stressLabel(k)} ${Math.round(v)}${i < levels.length - 1 ? " ·" : ""}`), " "]).flat()) : null,
       n ? h("span", { class: "badge", "data-alerts": n, title: `${n} alert${n > 1 ? "s" : ""}`, onclick: () => { S.sel.behaviorRun = R.id; S.sel.behaviorAgent = a.id; S.go("behavior"); } }, `${n} alert${n > 1 ? "s" : ""}`) : null),

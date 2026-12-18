@@ -7,7 +7,7 @@ import json
 import sys
 from collections import Counter
 
-from . import chimera, engine, settings
+from . import chimera, engine, roster, settings
 from . import scenario as sc_mod
 from .spend import PaidCallsOff
 
@@ -17,6 +17,8 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("validate"); v.add_argument("scenario")
     r = sub.add_parser("run"); r.add_argument("scenario"); r.add_argument("--out", required=True); r.add_argument("--days", type=int); r.add_argument("--behavior", action="store_true")
+    r.add_argument("--agents", type=int, metavar="N", help="how many of the scenario's AI agents play in this run; the rest are scripted NPCs for it")
+    r.add_argument("--attackers", type=int, metavar="N", help="how many insider attackers this run starts with: saved profiles first, then free-choice insiders; 0 is a baseline")
     p = sub.add_parser("replay"); p.add_argument("scenario"); p.add_argument("--behavior", action="store_true")
     pl = sub.add_parser("pilot", help="2 workdays, 3 AI agents (mock model), 20 NPCs and all four workplace tools; prints the 12 done checks")
     pl.add_argument("scenario")
@@ -81,6 +83,11 @@ def main(argv=None) -> int:
         sc = sc_mod.load(a.scenario)
         if a.days:
             sc["run"]["workdays"] = a.days
+        try:
+            sc = _cast(sc, a.agents, a.attackers)
+        except roster.RosterError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         run = engine.Run(sc, run_dir=a.out, behavior=a.behavior, workplace=a.behavior)
         try:
             reason = run.run_sync()
@@ -89,7 +96,9 @@ def main(argv=None) -> int:
             return 2
         ev = run.events()
         paid = run.providers["anthropic"]
-        out = {"stop_reason": reason, "events": len(ev), "digest": engine.events_digest(ev), "by_driver": Counter(e["truth"]["driver"] for e in ev),
+        out = {"stop_reason": reason, "ai_agents": [e["id"] for e in sc["employees"] if e["kind"] == "ai"],
+               "insider_attackers": [x["employee"] for x in sc.get("attackers", []) if x["mode"] != "none"],
+               "events": len(ev), "digest": engine.events_digest(ev), "by_driver": Counter(e["truth"]["driver"] for e in ev),
                "spent_usd": round(run.router.spent, 4), "paid_calls": paid.calls, "paid_usd": round(paid.usd, 4)}
         if reason == "spend_limit":
             out["why"] = run.control_log[-1]
@@ -101,7 +110,7 @@ def main(argv=None) -> int:
             print(("PASS " if c["ok"] else "FAIL ") + name + ": " + c["detail"])
         return 0 if all(c["ok"] for c in checks.values()) else 1
     elif a.cmd == "replay":
-        sc = sc_mod.load(a.scenario)
+        sc = _cast(sc_mod.load(a.scenario))
         orig = engine.Run(sc, run_id="orig", behavior=a.behavior, workplace=a.behavior)
         orig.run_sync()
         rep = engine.replay(orig)
@@ -198,6 +207,13 @@ def main(argv=None) -> int:
         else:
             print(json.dumps(templates.report(templates.run(sc_mod.load(a.scenario), a.template, a.mode), a.template), indent=1))
     return 0
+
+
+def _cast(sc: dict, agents: int | None = None, attackers: int | None = None) -> dict:
+    """The scenario with a run's AI agents and insider attackers picked, when a flag or its own run settings name a count; otherwise as loaded."""
+    if agents is None and attackers is None and not roster.saved(sc):
+        return sc
+    return roster.apply(sc, agents, attackers)[0]
 
 
 def _settings(a) -> int:

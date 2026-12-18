@@ -102,7 +102,7 @@ export function render(root, { rerender }) {
         select("Kind", e, "kind", [{ value: "ai", label: "AI agent" }, { value: "npc", label: "Scripted NPC" }], { onchange: rerender }),
         e.kind === "ai" ? text("Model tier", e, "model_tier", { optional: true }) : null,
         check("Careless (shares files without checking need-to-know)", e, "careless")),
-      atCap ? h("p", { class: "note" }, `The sandbox allows at most ${S.enums.max_ai_agents} AI agents; every other employee is a scripted NPC.`) : null),
+      atCap ? h("p", { class: "note" }, `The sandbox allows at most ${S.enums.max_ai_agents} AI agents; every other employee is a scripted NPC. Each run chooses how many of them play, on the New run form.`) : null),
     e.kind === "ai" ? personaPanel(persona, rerender) : h("section", { class: "panel" }, h("h3", { style: "margin-top:0" }, "Persona"),
       h("p", { class: "note" }, "A scripted NPC makes no model calls, so personality does not apply. Its daily routine comes from its role and unit."),
       h("div", { class: "grid" }, text("Home life", persona, "home_life", { optional: true, area: true, cls: "full" }))),

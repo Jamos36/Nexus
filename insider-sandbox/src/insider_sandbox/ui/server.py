@@ -188,6 +188,9 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
                     return self._json(200, {"runs": runs.listing(), "paid": paid_status(store)})
                 if parts == ["form"]:
                     return self._json(200, runs.form())
+                if parts == ["roster"]:
+                    count = lambda k: int(one(k)) if one(k) not in (None, "") else None
+                    return self._json(200, runs.roster(count("agents"), count("attackers"), one("attacker") or None))
                 rid, what = parts[0], (parts[1] if len(parts) > 1 else "")
                 if what == "":
                     return self._json(200, runs.detail(rid))

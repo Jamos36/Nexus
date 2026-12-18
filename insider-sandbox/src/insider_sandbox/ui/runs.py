@@ -23,7 +23,7 @@ from pathlib import Path
 
 import yaml
 
-from .. import attacker as attacker_mod, engine, settings, stressors, usage
+from .. import attacker as attacker_mod, engine, roster, settings, stressors, usage
 from .. import scenario as sc_mod
 from ..bus import Store
 from ..router import metered
@@ -294,6 +294,7 @@ class RunManager:
         self.read_scenario = read_scenario
         self.live: dict[str, Live] = {}
         self.lock = threading.Lock()
+        self._rosters: dict[str, tuple] = {}
 
     # ---- start and control ----------------------------------------------------------------------
     def form(self) -> dict:
@@ -301,7 +302,11 @@ class RunManager:
         sc = self.read_scenario()
         run = sc["run"]
         people = {e["id"]: e["name"] for e in sc["employees"]}
+        ai = sum(e["kind"] == "ai" for e in sc["employees"])
+        profiles = sum(a["mode"] != "none" for a in sc.get("attackers", []))
         return {"scenario_hash": sc_mod.scenario_hash(sc), "name": sc["name"], "workdays": run.get("workdays", 5),
+                # With no saved count the form starts from one insider, not every saved profile: a second insider is a choice made for a run.
+                "ai_agents": run.get("ai_agents", ai), "max_ai_agents": ai, "insider_attackers": run.get("insider_attackers", min(1, profiles)),
                 "real_time_limit_s": run.get("real_time_limit_s") or DEFAULT_LIMIT_S, "spend_cap_usd": run.get("spend_cap_usd"),
                 "models": run.get("models", {}).get("tiers", {}), "pricing": run.get("models", {}).get("pricing_usd_per_mtok", {}),
                 "attackers": [{"employee": a["employee"], "name": people.get(a["employee"], a["employee"]), "mode": a["mode"],
@@ -336,7 +341,8 @@ class RunManager:
             if body["turning_decider"] not in ("model", "pressure"):
                 raise RunError(422, "offers are decided by the agent's model or by stress")
             sc["run"].setdefault("stressors", {}).setdefault("turning", {})["decider"] = body["turning_decider"]
-        active = self._attacker(sc, body.get("attacker"), body.get("attack_day"), days)
+        sc, picked = self._roster(sc, body, days)
+        active = [a["employee"] for a in picked["attackers"]]
         try:
             sc_mod.validate(sc)
         except sc_mod.ScenarioError as e:
@@ -355,7 +361,8 @@ class RunManager:
             (folder / "scenario.yaml").write_text(yaml.safe_dump(sc, sort_keys=False, allow_unicode=True), encoding="utf-8")
             meta = {"run_id": run_id, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scenario": sc["name"], "version": sc["version"],
                     "scenario_hash": sc_mod.scenario_hash(sc), "days": days, "spend_cap_usd": None if cap is None else float(cap), "real_time_limit_s": float(limit),
-                    "attacker": active, "attack_day": body.get("attack_day"), "marking": banner_marking(sc), "behavior": bool(body.get("behavior")), "paid_models": paid}
+                    "attacker": active[0] if active else "none", "attackers": active, "ai_agents": picked["agents"], "attack_day": body.get("attack_day"),
+                    "marking": banner_marking(sc), "behavior": bool(body.get("behavior")), "paid_models": paid}
             (folder / "run.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
             try:
                 run = engine.Run(sc, run_dir=folder, run_id=run_id, workplace=True, behavior=bool(body.get("behavior")))
@@ -382,23 +389,33 @@ class RunManager:
             tiers[tier] = spec
 
     @staticmethod
-    def _attacker(sc: dict, chosen, day, days: int) -> str:
-        """One active profile per run: the saved one when there is only one, the named one otherwise; the baseline turns every profile and the emergent turning off."""
-        profiles = sc.get("attackers", [])
-        live = [a["employee"] for a in profiles if a["mode"] != "none"]
-        if chosen is None:
-            if len(live) > 1:
-                raise RunError(422, "this scenario has several attacker profiles; choose one, or none for a baseline run")
-            chosen = live[0] if live else "none"
-        if chosen != "none" and chosen not in live:
+    def _roster(sc: dict, body: dict, days: int) -> tuple[dict, dict]:
+        """The run's scenario with its AI agents and insider attackers picked (roster.apply), and who was picked.
+
+        `agents` and `attackers` are counts and `attacker` names the saved profile to take first. A start that sends no attacker count
+        gets at most one profile: the named one, `none` for a baseline, and it must choose when the scenario has several enabled and
+        saves no count. An attack day moves the first insider's scripted steps."""
+        chosen, count = body.get("attacker"), body.get("attackers")
+        live = [a["employee"] for a in sc.get("attackers", []) if a["mode"] != "none"]
+        if chosen not in (None, "none") and chosen not in live:
             raise RunError(422, f"{chosen!r} has no enabled attacker profile")
-        for a in profiles:
-            if a["employee"] != chosen:
-                a["mode"] = "none"
-        if chosen == "none":
-            sc["run"].setdefault("stressors", {}).setdefault("turning", {})["enabled"] = False
+        if chosen == "none" and count:
+            raise RunError(422, "a baseline run (attacker none) has no insider attackers")
+        if count is None:
+            if chosen is not None:
+                count = 0 if chosen == "none" else 1
+            elif "insider_attackers" not in sc["run"]:
+                if len(live) > 1:
+                    raise RunError(422, "this scenario has several attacker profiles; choose one, or none for a baseline run")
+                count = len(live)
+        try:
+            sc, picked = roster.apply(sc, body.get("agents"), count, chosen if chosen != "none" and count != 0 else None)
+        except roster.RosterError as e:
+            raise RunError(422, str(e))
+        day = body.get("attack_day")
         if day is not None:
-            mine = next((a for a in profiles if a["employee"] == chosen), None)
+            first = picked["attackers"][0]["employee"] if picked["attackers"] else None
+            mine = next((a for a in sc.get("attackers", []) if a["employee"] == first), None)
             if mine is None or mine["mode"] != "scripted" or not mine.get("steps"):
                 raise RunError(422, "an attack day applies to a scripted profile with steps")
             if not isinstance(day, int) or isinstance(day, bool) or not 1 <= day <= days:
@@ -408,7 +425,22 @@ class RunManager:
                 s["day"] += shift
             if any(not 1 <= s["day"] <= days for s in mine["steps"]):
                 raise RunError(422, f"the steps span more days than fit when they start on day {day}")
-        return chosen
+        return sc, picked
+
+    def roster(self, agents, attackers, lead) -> dict:
+        """Who a run with these counts would use, by name, from the saved scenario: the form shows it before the run starts."""
+        sc = self.read_scenario()
+        try:
+            p = roster.plan(sc, agents, attackers, lead)
+        except roster.RosterError as e:
+            raise RunError(422, str(e))
+        roles = {r["id"]: r["title"] for r in sc["roles"]}
+        who = {e["id"]: {"id": e["id"], "name": e["name"], "role": roles[e["role"]]} for e in sc["employees"]}
+        insider = {a["employee"]: a for a in p["attackers"]}
+        return {"agents": [{**who[i], "insider": insider[i]["mode"] if i in insider else None, "added": bool(insider.get(i, {}).get("added"))} for i in p["agents"]],
+                "benched": [who[i] for i in p["benched"]],
+                "attackers": [{**who[a["employee"]], "mode": a["mode"], "added": a["added"]} for a in p["attackers"]],
+                "max_agents": p["max_agents"], "max_attackers": p["max_attackers"]}
 
     @staticmethod
     def _check_paid(sc: dict, paid: list[str]) -> None:
@@ -551,7 +583,8 @@ class RunManager:
             alerts = src.store.rows("select count(*) from events where json_extract(json,'$.action')='behavior.alert'")[0][0]
             count = src.store.rows("select count(*) from events")[0][0]
             end = src.end()
-            out = {"marking": "CUI//SP-PRVCY", **meta, "alerts": alerts, "events": count}
+            n_agents, n_insiders = self._counts(run_id, meta)
+            out = {"marking": "CUI//SP-PRVCY", **meta, "alerts": alerts, "events": count, "n_agents": n_agents, "n_insiders": n_insiders}
             if live:
                 r = live.run
                 day, tick = r.next_slot
@@ -573,6 +606,18 @@ class RunManager:
             return out
         finally:
             src.close()
+
+    def _counts(self, run_id: str, meta: dict) -> tuple:
+        """How many AI agents and insider attackers a run started with. A run saved before run.json held them is read once from its frozen scenario."""
+        if "ai_agents" in meta:
+            return len(meta["ai_agents"]), len(meta.get("attackers", []))
+        if run_id not in self._rosters:
+            try:
+                sc = self.frozen(run_id)
+                self._rosters[run_id] = (sum(e["kind"] == "ai" for e in sc["employees"]), sum(a["mode"] != "none" for a in sc.get("attackers", [])))
+            except (OSError, yaml.YAMLError, KeyError, TypeError):
+                self._rosters[run_id] = (None, None)
+        return self._rosters[run_id]
 
     def _saved_spend(self, run_id: str, meta: dict, spent):
         """A run saved before free models counted $0 kept its scenario table's price for them in run.json; a run on free models only spent nothing."""
@@ -611,7 +656,7 @@ class RunManager:
         out["models"] = sc["run"].get("models", {}).get("tiers", {})
         out["monitoring"] = sc["environment"].get("monitoring", {})
         out["monitoring_notice"] = cur["run"].get("stressors", {}).get("monitoring_notice", "aware")
-        out["attackers"] = [{k: a.get(k) for k in ("employee", "mode", "motive", "allowed_techniques")} for a in sc.get("attackers", [])]
+        out["attackers"] = [{k: a.get(k) for k in ("employee", "mode", "motive", "allowed_techniques", "source")} for a in sc.get("attackers", [])]
         out["kinds"] = KINDS
         return out
 
@@ -779,6 +824,7 @@ class RunManager:
         out["tiers"] = models.get("tiers") or {}
         out["run"] = {k: summary.get(k) for k in ("run_id", "status", "stop_reason", "spent_usd", "spend_cap_usd", "paid_models", "calls", "cached_calls",
                                                    "elapsed_s", "days", "marking", "attacker")}
+        out["run"]["attackers"] = [a["employee"] for a in sc.get("attackers", []) if a["mode"] != "none"]
         return out
 
     def reviews(self, run_id: str) -> dict:

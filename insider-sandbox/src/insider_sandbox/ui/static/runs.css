@@ -117,3 +117,14 @@ tr.sel { background: var(--accent-dim); }
 #u-machine table, #u-run-panel table { margin-bottom: 6px; }
 #u-run-panel .tiles { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); } /* seven run figures fit one row at a laptop width */
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 8px; }
+
+/* New-run form: who the agent and insider counts pick; and the insider tag on a run lane. */
+.roster { display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 7px 9px; }
+.roster-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; }
+.roster-row .lab { margin-right: 6px; }
+.roster .chip.bad { color: var(--text); }
+.roster .chip.bad b { color: var(--danger); }
+.roster .chip.muted { color: var(--muted); }
+.roster .note { margin: 0; }
+.insider { align-self: flex-start; font: 700 10px var(--font-mono); padding: 0 5px; border: 1px solid var(--danger); border-radius: 2px; color: var(--danger); text-transform: uppercase; }
+.runs .sub { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; } /* the run's cast sits under its scenario: two more columns would wrap every row at a laptop width */
