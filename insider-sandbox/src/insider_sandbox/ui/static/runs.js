@@ -352,7 +352,7 @@ function paintLanes(D) {
         ACTIVE(R.d) ? pokeButtons(a) : null),
       h("span", { class: "sub" }, `${a.role} | ${evs.filter((e) => !e.hidden).length} events`),
       load ? h("span", { class: `band ${load.band}`, "data-load": Math.round(load.lvl), title: `stress load ${load.lvl} of 100` }, `${load.band} ${Math.round(load.lvl)}`) : null,
-      levels.length ? h("span", { class: "sub levels", "data-levels": a.id }, levels.map(([k, v]) => `${stressLabel(k)} ${Math.round(v)}`).join(" · ")) : null,
+      levels.length ? h("span", { class: "sub levels", "data-levels": a.id }, levels.map(([k, v], i) => [h("span", { class: "lv" }, `${stressLabel(k)} ${Math.round(v)}${i < levels.length - 1 ? " ·" : ""}`), " "]).flat()) : null,
       n ? h("span", { class: "badge", "data-alerts": n, title: `${n} alert${n > 1 ? "s" : ""}`, onclick: () => { S.sel.behaviorRun = R.id; S.sel.behaviorAgent = a.id; S.go("behavior"); } }, `${n} alert${n > 1 ? "s" : ""}`) : null),
       h("div", { class: "track", style: `min-height:${40 + Math.max(0, Math.min(3, specials.filter((e) => e.kind !== "stressor" && e.kind !== "alert").length) - 1) * 17}px` }, [...cells.values()].map((c) => {
         const top = Object.entries(c.kinds).sort((x, y) => y[1] - x[1])[0][0];
