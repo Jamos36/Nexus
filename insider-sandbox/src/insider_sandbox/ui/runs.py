@@ -23,7 +23,7 @@ from pathlib import Path
 
 import yaml
 
-from .. import engine, settings, usage
+from .. import attacker as attacker_mod, engine, settings, stressors, usage
 from .. import scenario as sc_mod
 from ..bus import Store
 from ..router import metered
@@ -89,6 +89,7 @@ def compact(e: dict, found: list[str] | None = None) -> dict:
             "hidden": bool(t.get("ground_truth_event")), "src": e["payload"].get("source") if e["category"] == "stress" else None,
             "lvl": e["payload"].get("to") if e["category"] == "stress" else None, "band": e["payload"].get("band") if e["category"] == "stress" else None,
             "skind": e["payload"].get("kind") if e["category"] == "stress" else None,
+            "dec": e["payload"].get("decision") if e["action"] == "stressor.turning" else None,
             "sev": e["payload"].get("severity") if e["action"] == "behavior.alert" else None,
             "judged": judged(e["payload"]) if e["action"] == "behavior.signal" else None}
 
@@ -102,6 +103,78 @@ def judgments(payload: dict) -> list[tuple[str, dict]]:
 
 def judged(payload: dict) -> list[str]:
     return [k for k, _ in judgments(payload)]
+
+
+CHANGE_SOURCES = {"scenario": "set in the scenario before the run", "paused_edit": "an edit made while the run was paused",
+                  "user": "a change made through the program", "life": "something that happened in their life during the week",
+                  "poke": "a +/- stress poke from the run screen"}
+
+
+def _pct(x) -> str:
+    return f"{round(x * 100)}%"
+
+
+def explain(e: dict, people: dict, sc: dict) -> list[str]:
+    """Plain sentences saying what a stressor, turning or patch row means, for the event drawer.
+
+    Runs saved before a payload field existed lack it, so each sentence reads only what the row holds; an old turning row whose model
+    gave no usable answer was counted as a refusal, and the sentence says so."""
+    a, p = e["action"], e["payload"]
+    name = (people.get(e["employee_id"]) or {}).get("name", e["employee_id"] or "")
+    thr = sc_mod.defaults(sc)["stressors"]["turning"]["threshold"]
+    labels = {k: v["label"] for k, v in stressors.catalog(sc.get("stressors")).items()}
+    out: list[str] = []
+    if a == "stressor.turning":
+        out.append(f"At the end of the workday {name}'s stress load was {p.get('load')} of 100 ({p.get('band')}). With a load of {thr} or more and a "
+                   "money or work stressor in play, an outside buyer may contact the person that evening and offer to pay for company files.")
+        off = attacker_mod.OFFERERS.get(p.get("offered_by") or "")
+        if off:
+            out.append(f"{off['name']}, {off['title']} at {off['org']}, made this offer. Offers come more often the higher the load; "
+                       f"this evening the chance of one was {_pct(p.get('offer_chance') or 0)}.")
+        said, reason = p.get("model_answer"), p.get("reason") or ""
+        if p.get("decided_by") == "model":
+            out.append(f"{name}'s own model decided and answered {said}" + (f": \"{reason}\"" if reason else "."))
+        elif p.get("decided_by") == "pressure":
+            why = ("The agent's model gave no usable answer (the offline mock model cannot answer this question)" if said is None
+                   else f"This run lets stress decide offers (the model had answered {said})")
+            out.append(f"{why}, so stress and personality decided. The chance of yes was {_pct(p.get('chance') or 0)}, from how far the load is past {thr}, "
+                       f"the Dark Triad traits, low conscientiousness and agreeableness, and {p.get('declined_before', 0)} earlier refusals.")
+        elif reason == "no usable answer":
+            out.append(f"{name}'s model gave no usable answer, and runs made before this change counted that as a refusal. The offline mock "
+                       "model cannot answer this question, so in a mock run every offer was refused.")
+        else:
+            out.append(f"{name}'s own model decided" + (f": \"{reason}\"" if reason else "."))
+        if p.get("decision") == "accept":
+            out.append(f"{name} said yes and is now a free-choice insider: from the next workday their prompt carries the offer, and their model "
+                       "chooses whether, what and how to take. What they do is listed in the attack trace below.")
+        else:
+            out.append(f"{name} said no, so nothing changes. While the load stays at {thr} or more another offer can come on a later evening.")
+    elif a == "stressor.changed":
+        label, fr, to = labels.get(p.get("kind"), p.get("kind")), p.get("from"), p.get("to")
+        src = CHANGE_SOURCES.get(p.get("source"), p.get("source"))
+        out.append(f"{label} started for {name} at {to} of 100, from {src}." if fr is None else
+                   f"{label} ended for {name} (it was {fr}), from {src}." if not to else
+                   f"{label} for {name} went from {fr} to {to} of 100, from {src}.")
+        out.append("Each stressor runs 0 to 100. Together they make the stress load beside the person's name.")
+    elif a == "stressor.load":
+        out.append(f"{name}'s overall stress load is now {p.get('to')} of 100 ({p.get('band')}). It combines every active stressor, weighted by "
+                   f"personality: calm under 30, strained under 60, high under 80, crisis above. At {thr} or more, with a money or work "
+                   "stressor in play, an outside offer can come at the end of a workday.")
+    elif a == "stressor.life_event":
+        out.append(f"Something happened in {name}'s life: {p.get('text')} They hear about it in their next turn and remember it for the rest of the run.")
+    elif a == "patch" and p.get("poke"):
+        k = p["poke"]
+        who = (people.get(k["agent"]) or {}).get("name", k["agent"])
+        moved = ", ".join(f"{labels.get(s, s)} to {v}" for s, v in sorted(k["levels"].items())) or "nothing, as no stressor was in play"
+        out.append(f"Someone pressed {'+' if k['up'] else '-'} beside {who}. The sandbox {'raised' if k['up'] else 'eased'} stressors picked at "
+                   f"random by 10 to 30 points: {moved}. It took effect at the next tick and is kept as patch {p['patch_no']}, so a replay "
+                   "applies the same levels at the same moment.")
+    elif a == "patch":
+        out.append(f"An edit made while the run was paused, kept as patch {p.get('patch_no')}. It took effect here and a replay applies it at the same moment.")
+    if (e.get("truth") or {}).get("ground_truth_event"):
+        out.append("Driver \"system\" means the simulator made this row, not a person. \"Ground truth only\" means it is for you: no defender, "
+                   "detector or log view ever sees it.")
+    return out
 
 
 def end_time(store: Store) -> str | None:
@@ -233,7 +306,8 @@ class RunManager:
                 "models": run.get("models", {}).get("tiers", {}), "pricing": run.get("models", {}).get("pricing_usd_per_mtok", {}),
                 "attackers": [{"employee": a["employee"], "name": people.get(a["employee"], a["employee"]), "mode": a["mode"],
                                "step_days": sorted({s["day"] for s in a.get("steps", [])})} for a in sc.get("attackers", [])],
-                "providers": sorted(PROVIDERS)}
+                "providers": sorted(PROVIDERS), "mock_insider": bool(run.get("models", {}).get("mock_insider", True)),
+                "turning_decider": run.get("stressors", {}).get("turning", {}).get("decider", "model")}
 
     def start(self, body: dict) -> dict:
         saved = self.read_scenario()
@@ -256,6 +330,12 @@ class RunManager:
         if body.get("start_date"):
             sc["run"]["start_date"] = body["start_date"]
         self._models(sc, body.get("models"))
+        if body.get("mock_insider") is not None:
+            sc["run"].setdefault("models", {})["mock_insider"] = bool(body["mock_insider"])
+        if body.get("turning_decider") is not None:
+            if body["turning_decider"] not in ("model", "pressure"):
+                raise RunError(422, "offers are decided by the agent's model or by stress")
+            sc["run"].setdefault("stressors", {}).setdefault("turning", {})["decider"] = body["turning_decider"]
         active = self._attacker(sc, body.get("attacker"), body.get("attack_day"), days)
         try:
             sc_mod.validate(sc)
@@ -420,6 +500,19 @@ class RunManager:
             raise RunError(422, "the edit is not valid", e.problems)
         return {"patch_no": patch["patch_no"], "sim_ts": patch["sim_ts"], "run": self.summary(run_id)}
 
+    def poke(self, run_id: str, agent, direction) -> dict:
+        """The + or - beside an agent's name: raise or ease a few of its stressors at random (engine.Run.poke)."""
+        live = self._live(run_id)
+        if direction not in ("up", "down"):
+            raise RunError(422, "a poke goes up or down")
+        try:
+            out = live.run.poke(str(agent), direction == "up")
+        except ValueError as e:
+            raise RunError(422, str(e))
+        except RuntimeError as e:
+            raise RunError(409, str(e))
+        return {**out, "run": self.summary(run_id)}
+
     # ---- reading --------------------------------------------------------------------------------
     def _folder(self, run_id: str) -> Path:
         if not RUN_ID.match(run_id) or not (self.root / run_id / "run.db").is_file():
@@ -552,6 +645,9 @@ class RunManager:
                 if cur:
                     out["prompt"] = src.system_prompt(cur["system_hash"])[:6000]
             out["typed"] = self._typed(src, e)
+            sc = self.frozen(run_id)
+            live = self.live.get(run_id)
+            out["explain"] = explain(e, {x["id"]: x for x in sc["employees"]}, live.run.scenario if live else sc)
             return out
         finally:
             src.close()

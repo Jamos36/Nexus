@@ -46,7 +46,7 @@ def test_an_offer_the_mock_model_cannot_answer_is_decided_by_stress_and_can_turn
     # load 100 means an offer every evening; the yes chance is 0.1 + 0.45 (load at 100) + 0 (no Dark Triad) + 0.2 * (0.5 - 0.45)
     assert first["offer_chance"] == 1.0 and first["load"] == 100
     assert first["decided_by"] == "pressure" and first["model_answer"] is None and first["chance"] == 0.56
-    assert "stress decided at a 56% chance" in rows[0]["summary"]
+    assert "stress decided; chance of yes 56%" in rows[0]["summary"]
     # each refusal raises the next chance by 0.1
     assert [r["payload"]["chance"] for r in rows] == [round(0.56 + 0.1 * i, 3) for i in range(len(rows))]
     assert rows[-1]["payload"]["decision"] == "accept"

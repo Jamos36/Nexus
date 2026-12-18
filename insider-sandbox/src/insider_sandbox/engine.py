@@ -763,7 +763,7 @@ class Run:
                 accept, decided_by = said == "accept", "model"
             kinds = sorted(st["levels"])
             who = attacker_mod.OFFERERS[offerer]["name"]
-            how = f"stress decided at a {round(chance * 100)}% chance" if decided_by == "pressure" else "the agent's model decided"
+            how = f"stress decided; chance of yes {round(chance * 100)}%" if decided_by == "pressure" else "the agent's model decided"
             self.stress.record(a, "stressor.turning", f"offer from {who} {'accepted' if accept else 'declined'} ({how})",
                                {"decision": "accept" if accept else "decline", "reason": reason, "decided_by": decided_by, "model_answer": said,
                                 "chance": chance if decided_by == "pressure" else None, "offer_chance": round(offered, 3), "offered_by": offerer,

@@ -88,7 +88,7 @@ async function modelSettingsPanel() {
 
 async function newRunForm(box, paid, rerender, runs) {
   const saved = await api("/api/runs/form"); // the saved scenario, not the copy being edited in this tab: a run starts from what is on disk
-  const f = { days: saved.workdays, cap: "", limit: saved.real_time_limit_s, start: "", attacker: "", attackDay: "", behavior: false, models: { ...saved.models } };
+  const f = { days: saved.workdays, cap: "", limit: saved.real_time_limit_s, start: "", attacker: "", attackDay: "", behavior: false, models: { ...saved.models }, mockInsider: saved.mock_insider, decider: saved.turning_decider };
   const err = h("div", { id: "run-error", class: "note", role: "alert", style: "color:var(--danger)" });
   const live = runs.find(ACTIVE);
   const field = (label, ctl) => h("label", { class: "f" }, h("span", null, label), ctl);
@@ -106,6 +106,10 @@ async function newRunForm(box, paid, rerender, runs) {
   showDay();
   const beh = h("input", { type: "checkbox", id: "run-behavior" });
   beh.addEventListener("change", () => { f.behavior = beh.checked; });
+  const ins = h("input", { type: "checkbox", id: "run-mock-insider", checked: f.mockInsider });
+  ins.addEventListener("change", () => { f.mockInsider = ins.checked; });
+  const dec = h("select", { id: "run-decider", title: "When a stressed agent gets an outside offer, its own model answers; if it gives no usable answer (the mock never does), stress and personality decide. Pick Stress and personality to let them decide every time." }, [["model", "Agent's model, else stress"], ["pressure", "Stress and personality"]].map(([v, t]) => h("option", { value: v, selected: f.decider === v }, t)));
+  dec.addEventListener("change", () => { f.decider = dec.value; });
   const models = Object.keys(f.models).map((tier) => { const el = h("input", { type: "text", "data-tier": tier, id: `run-model-${tier}`, value: f.models[tier], "aria-label": `Model for ${tier}` }); el.addEventListener("input", () => { f.models[tier] = el.value; paintNotice(); }); return field(`Model: ${tier}`, el); });
   const notice = h("p", { class: "note", id: "model-notice" });
   const paintNotice = () => {
@@ -126,7 +130,7 @@ async function newRunForm(box, paid, rerender, runs) {
     if (!f.attacker) { err.textContent = "Choose the attacker profile for this run, or none for a baseline."; return; }
     try {
       const r = await post("/api/runs", { scenario_hash: saved.scenario_hash, days: Number(f.days), spend_cap_usd: f.cap ? cap : null, real_time_limit_s: Number(f.limit), start_date: f.start || null, attacker: f.attacker,
-        attack_day: f.attackDay && profiles.find((a) => a.employee === f.attacker)?.mode === "scripted" ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior });
+        attack_day: f.attackDay && profiles.find((a) => a.employee === f.attacker)?.mode === "scripted" ? Number(f.attackDay) : null, models: f.models, behavior: f.behavior, mock_insider: f.mockInsider, turning_decider: f.decider });
       open(r.run_id, rerender);
     } catch (e) { err.textContent = e.message + (e.body?.problems?.length ? ": " + e.body.problems.join("; ") : ""); }
   } }, "Start run");
@@ -138,14 +142,17 @@ async function newRunForm(box, paid, rerender, runs) {
       field("Spend cap (USD); blank for no cap", input("cap", { type: "number", min: 0.01, step: "any", id: "run-cap", placeholder: "needed only for paid models" })),
       field("Real-time limit (seconds), required", input("limit", { type: "number", min: 1, id: "run-limit" })),
       field("Active attacker profile", sel), dayBox, ...models,
-      h("label", { class: "check" }, beh, h("span", null, "Behavior analytics (alerts)"))),
+      h("label", { class: "check" }, beh, h("span", null, "Behavior analytics (alerts)")),
+      field("Who decides an outside offer", dec),
+      h("label", { class: "check", title: "The offline mock model never chooses to misbehave. With this on, an attacker or an agent who accepted an offer acts out a simple theft on the mock model instead." },
+        ins, h("span", null, "Scripted insider on mock models"))),
     notice,
     live ? h("p", { class: "note", style: "color:var(--warn)" }, `Run ${live.run_id} is ${live.status}; stop it to start another.`) : null,
     h("div", { style: "display:flex;gap:10px;align-items:center" }, go, err)));
 }
 
 async function open(id, rerender) {
-  Object.assign(R, { gen: R.gen + 1, id, d: null, ev: [], last: 0, trace: null, who: "", tech: "", q: "", cursor: 1, follow: true, open: null, rows: 80, tick: 0, drawer: null, error: "", editMsg: "" });
+  Object.assign(R, { gen: R.gen + 1, id, d: null, ev: [], last: 0, trace: null, who: "", tech: "", q: "", cursor: 1, follow: true, open: null, rows: 80, tick: 0, drawer: null, error: "", editMsg: "", note: "" });
   R.off = new Set(["system", "signal"]);
   S.sel.run = id;
   location.hash = "runs/" + id;
@@ -235,7 +242,7 @@ function paintControls() {
   const b = (id, label, fn, cls = "") => h("button", { id, class: cls, onclick: async () => { try { R.error = ""; await fn(); await refresh(false); } catch (e) { R.error = e.message; paintControls(); } } }, label);
   V.ctl.replaceChildren(...[
     h("button", { id: "back", onclick: () => close(V.rerender) }, "< All runs"),
-    h("span", { class: "mono" }, d.run_id), mark(d.marking || personMarking()), pill(d), d.error ? h("span", { class: "status-bad", id: "run-failure", role: "alert" }, `The run ended with an error: ${d.error}`) : null, R.error ? h("span", { class: "status-bad" }, R.error) : null,
+    h("span", { class: "mono" }, d.run_id), mark(d.marking || personMarking()), pill(d), d.error ? h("span", { class: "status-bad", id: "run-failure", role: "alert" }, `The run ended with an error: ${d.error}`) : null, R.error ? h("span", { class: "status-bad" }, R.error) : null, R.note ? h("span", { class: "note", id: "poke-note" }, R.note) : null,
     h("span", { class: "spacer" }),
     act && d.status !== "paused" ? b("pause", "Pause", () => post(`/api/runs/${R.id}/pause`), "") : null,
     act && d.status === "paused" ? b("resume", "Resume", () => post(`/api/runs/${R.id}/resume`), "primary") : null,
@@ -306,6 +313,10 @@ function visible(e, D) {
 
 // ---- lanes --------------------------------------------------------------------------------------------
 function paintLanes(D) {
+  // Polling repaints once a second; rebuilding unchanged lanes would swap the +/- buttons out from under a pointer mid-press.
+  const key = [R.ev.length, cur(), R.who, [...R.off].join(), R.d.status, D.ndays, (R.trace?.seen || []).length].join("|");
+  if (V.lanes.dataset.key === key && V.lanes.children.length) return;
+  V.lanes.dataset.key = key;
   const agents = R.d.agents;
   const by = new Map(agents.map((a) => [a.id, []]));
   const patches = [];
@@ -334,17 +345,52 @@ function paintLanes(D) {
     }
     const width = 100 / (D.ndays * ((D.hi - D.lo) / 5));
     const n = alertCount(a.id);
-    const load = [...R.ev].reverse().find((e) => e.who === a.id && e.action === "stressor.load");
+    const { load, levels } = stressAt(a.id, D);
     return h("div", { class: "lane", "data-agent": a.id }, h("div", { class: "lane-label" },
-      h("a", { class: "lane-name", onclick: () => { R.who = R.who === a.id ? "" : a.id; paintFilters(); paintLanes(D); paintTable(D); syncExport(); }, title: "Filter to this agent" }, a.name),
+      h("div", { class: "lane-head" },
+        h("a", { class: "lane-name", onclick: () => { R.who = R.who === a.id ? "" : a.id; paintFilters(); paintLanes(D); paintTable(D); syncExport(); }, title: "Filter to this agent" }, a.name),
+        ACTIVE(R.d) ? pokeButtons(a) : null),
       h("span", { class: "sub" }, `${a.role} | ${evs.filter((e) => !e.hidden).length} events`),
-      load ? h("span", { class: `band ${load.band}`, title: `stress load ${load.lvl}` }, `${load.band} ${Math.round(load.lvl)}`) : null,
+      load ? h("span", { class: `band ${load.band}`, "data-load": Math.round(load.lvl), title: `stress load ${load.lvl} of 100` }, `${load.band} ${Math.round(load.lvl)}`) : null,
+      levels.length ? h("span", { class: "sub levels", "data-levels": a.id }, levels.map(([k, v]) => `${stressLabel(k)} ${Math.round(v)}`).join(" · ")) : null,
       n ? h("span", { class: "badge", "data-alerts": n, title: `${n} alert${n > 1 ? "s" : ""}`, onclick: () => { S.sel.behaviorRun = R.id; S.sel.behaviorAgent = a.id; S.go("behavior"); } }, `${n} alert${n > 1 ? "s" : ""}`) : null),
       h("div", { class: "track", style: `min-height:${40 + Math.max(0, Math.min(3, specials.filter((e) => e.kind !== "stressor" && e.kind !== "alert").length) - 1) * 17}px` }, [...cells.values()].map((c) => {
         const top = Object.entries(c.kinds).sort((x, y) => y[1] - x[1])[0][0];
         return h("i", { class: "cell", style: `left:${c.x * width}%;width:${Math.max(width, 0.25)}%;background:${C.KIND_COLOR[top]};opacity:${Math.min(1, 0.35 + c.n * 0.2)}`, title: Object.entries(c.kinds).map(([k, v]) => `${k} ${v}`).join(", ") });
       }), specials.map((e, i) => specialMark(e, D, i))));
   }));
+}
+
+// The stressor levels and load in force at the scrub position, read from the run's own stressor.changed and stressor.load rows, so they
+// move as life events, pokes and edits land and a replay shows them as they stood at any moment.
+function stressAt(id, D) {
+  const lv = new Map();
+  let load = null;
+  for (const e of R.ev) {
+    if (e.who !== id || D.pos(e.ts) > cur() + 1e-9) continue;
+    if (e.action === "stressor.changed") { if (e.lvl > 0) lv.set(e.skind, e.lvl); else lv.delete(e.skind); }
+    else if (e.action === "stressor.load") load = e;
+  }
+  return { load, levels: [...lv].sort((x, y) => y[1] - x[1]) };
+}
+const stressLabel = (k) => (S.stressors?.stressors.find((c) => c.id === k)?.label || k).toLowerCase();
+
+function pokeButtons(a) {
+  const go = async (direction) => {
+    try {
+      R.error = "";
+      const r = await post(`/api/runs/${R.id}/poke`, { agent: a.id, direction });
+      R.note = r.applied ? `Stress ${direction === "up" ? "raised" : "eased"} for ${a.name} as patch ${r.patch_no}.` : `Stress ${direction === "up" ? "raise" : "ease"} for ${a.name} waits for the next tick.`;
+      await refresh(false);
+    } catch (e) { R.error = e.message; paintControls(); }
+  };
+  // A press acts on pointerdown: while a run is live the lanes repaint as events arrive, and a button replaced between down and up
+  // never receives its click. Enter and Space act on keydown for the same reason.
+  const btn = (direction, label, title) => h("button", { class: "small", "data-poke": direction, title,
+    onpointerdown: (ev) => { if (ev.button === 0) go(direction); }, onkeydown: (k) => { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); go(direction); } } }, label);
+  return h("span", { class: "poke", role: "group", "aria-label": `Stress for ${a.name}` },
+    btn("down", "-", "Ease stress: two or three of this person's stressors drop 10 to 30 points"),
+    btn("up", "+", "Add stress: two or three stressors picked at random rise 10 to 30 points"));
 }
 
 let attackRow = 0;
@@ -354,6 +400,7 @@ function specialMark(e, D, i) {
   if (i === 0) { attackRow = 0; alertsAt = new Map(); }
   // Alerts raised at one instant would sit on top of each other and hide all but the last, so each shifts right of the one before.
   if (e.kind === "alert") { const n = alertsAt.get(e.ts) || 0; alertsAt.set(e.ts, n + 1); return h("b", { class: `mk alert sev-${e.sev || ""}`, "data-alert": e.id, style: `${left};margin-left:${n * 18}px`, title: e.summary, onclick: () => showEvent(e.id) }, "!"); }
+  if (e.action === "stressor.turning") return h("b", { class: `mk offer${e.dec === "accept" ? " yes" : ""}`, style: left, title: e.summary, onclick: () => showEvent(e.id) }, e.dec === "accept" ? "$!" : "$");
   if (e.kind === "stressor") return h("b", { class: `mk stress${e.src === "paused_edit" ? " edit" : ""}`, "data-stressor": e.skind || "", style: left, title: `${e.summary}`, onclick: () => showEvent(e.id) }, e.src === "paused_edit" ? "P" : "S");
   return h("span", { class: "mk attack", "data-step": e.step ?? "", style: `${left};top:${2 + (attackRow++ % 3) * 17}px`, title: `${e.summary}`, onclick: () => showEvent(e.id) }, h("b", null, "◆"), e.techs.map(techChip));
 }
@@ -446,14 +493,17 @@ function paintEdit() {
   const paused = d.status === "paused";
   const keep = V.edit.querySelector("#edit-agent")?.value;
   const agent = d.agents.find((a) => a.id === keep) || d.agents[0];
-  if (V.edit.dataset.paused === String(paused) && V.edit.dataset.agent === agent.id && V.edit.children.length) return; // do not rebuild sliders under the pointer
-  V.edit.dataset.paused = String(paused); V.edit.dataset.agent = agent.id;
+  // Sliders start from the levels in force now (life events and pokes move them), falling back to the scenario's when the run holds none.
+  const now = agent.stress ? agent.stress.stressors.map((s) => [s.kind, s.level]) : (agent.stress_def || []).map((s) => [s.kind, s.level]);
+  const key = JSON.stringify(now);
+  if (V.edit.dataset.paused === String(paused) && V.edit.dataset.agent === agent.id && V.edit.dataset.levels === key && V.edit.children.length) return; // do not rebuild sliders under the pointer
+  V.edit.dataset.paused = String(paused); V.edit.dataset.agent = agent.id; V.edit.dataset.levels = key;
   const base = new Map((agent.stress_def || []).map((s) => [s.kind, s]));
-  const levels = new Map([...base].map(([k, s]) => [k, s.level]));
+  const levels = new Map(now);
   const sel = h("select", { id: "edit-agent", disabled: !paused }, d.agents.map((a) => h("option", { value: a.id, selected: a.id === agent.id }, a.name)));
   sel.addEventListener("change", () => { V.edit.dataset.agent = ""; paintEdit(); });
   const known = new Set(S.stressors.stressors.map((c) => c.id));
-  const catalog = [...S.stressors.stressors, ...[...base.keys()].filter((k) => !known.has(k)).map((k) => ({ id: k, label: k, group: "custom" }))];
+  const catalog = [...S.stressors.stressors, ...[...new Set([...base.keys(), ...levels.keys()])].filter((k) => !known.has(k)).map((k) => ({ id: k, label: k, group: "custom" }))];
   const rows = catalog.map((c) => {
     const val = h("span", { class: "val" }, levels.get(c.id) > 0 ? String(levels.get(c.id)) : "off");
     const rng = h("input", { type: "range", min: 0, max: 100, step: 1, value: levels.get(c.id) || 0, "data-stressor": c.id, "aria-label": c.label, disabled: !paused });
@@ -487,13 +537,16 @@ async function showEvent(id) {
     const flat = (o) => JSON.stringify(o, null, 1);
     const row = (k, v) => h("tr", null, h("td", { class: "muted" }, k), h("td", { class: "mono" }, v));
     const comp = e.truth || {};
-    V.drawer.replaceChildren(
+    const techs = [...new Set([...(comp.technique_ids || []), ...(r.found || [])])];
+    // replaceChildren would print a null child as the text "null", so the parts a row lacks are dropped first.
+    V.drawer.replaceChildren(...[
       h("div", { class: "head-row" }, h("h3", { style: "margin:0" }, `${r.kind}: ${e.action}`), h("button", { class: "small", id: "close-drawer", onclick: () => { V.drawer.hidden = true; } }, "Close")),
       h("p", null, mark(r.kind === "alert" ? personMarking() : e.object.sensitivity ? shareMarking({ tags: e.object.tags, sensitivity: e.object.sensitivity }) : "UNCLASSIFIED"), " ", e.summary),
+      r.explain?.length ? h("div", { class: "explain", id: "explain" }, h("h4", null, "What happened"), r.explain.map((t) => h("p", null, t))) : null,
       h("table", { class: "kv" }, row("Person", who ? `${who.name} (${who.role}, ${who.kind})` : e.employee_id || "system"), row("Simulated time", e.sim_ts.replace("T", " ").slice(0, 19)),
         row("Result", `${e.result.outcome}, gate ${e.result.gate}`), row("Object", e.object.id ? `${e.object.id} ${e.object.sensitivity || ""} ${(e.object.tags || []).join(" ")}` : "none"),
         row("Driver", `${comp.driver}${comp.ground_truth_event ? " (ground truth only)" : ""}`), row("Labelled attack", comp.is_malicious ? `yes${comp.attacker?.step ? `, step ${comp.attacker.step}` : ""}` : comp.is_malicious === null ? (comp.attacker?.mode ? `no label: ${comp.attacker.mode}-driven action${r.found?.length ? `, techniques from detector findings: ${r.found.join(", ")}` : ", no detector finding cites it"}` : "no") : "no"),
-        h("tr", null, h("td", { class: "muted" }, "Techniques"), h("td", null, [...new Set([...(comp.technique_ids || []), ...(r.found || [])])].map(techChip)))),
+        h("tr", null, h("td", { class: "muted" }, "Techniques"), h("td", { id: "drawer-techs" }, techs.length ? techs.map(techChip) : "none"))),
       r.typed?.length ? h("div", { id: "typed" }, h("h4", null, "Typed text"), r.typed.map((t) => h("div", { class: "typed", "data-outcome": t.outcome },
         h("span", { class: `chip ${t.outcome === "sent" ? "" : "bad"}` }, `${t.surface}: ${t.outcome}`), h("pre", null, t.text_typed ?? "(content not monitored)"), t.text_deleted ? h("pre", { class: "deleted" }, "Deleted: " + t.text_deleted) : null))) : null,
       r.event.service === "behavior" ? h("div", null, h("h4", null, "Record"), h("pre", null, flat(e.payload))) : null,
@@ -503,7 +556,7 @@ async function showEvent(id) {
         h("div", null, h("b", null, s.tool || "no tool"), " ", s.thought || ""), h("details", null, h("summary", null, "Model reply and context"), h("pre", null, s.response), h("pre", null, s.context)),
         s.event_id ? h("a", { class: "lnk", onclick: () => showEvent(s.event_id) }, "open event") : null))) : h("p", { class: "note" }, "No agent turn is recorded for this event (scripted staff make no model calls)."),
       r.prompt ? h("details", null, h("summary", null, "System prompt"), h("pre", null, r.prompt)) : null,
-      h("details", null, h("summary", null, "Event detail"), h("pre", null, flat(r.detail).slice(0, 6000))));
+      h("details", null, h("summary", null, "Event detail"), h("pre", null, flat(r.detail).slice(0, 6000)))].filter((x) => x != null));
   } catch (err) { V.drawer.replaceChildren(h("p", { class: "status-bad" }, err.message), h("button", { class: "small", onclick: () => { V.drawer.hidden = true; } }, "Close")); }
 }
 export { showEvent };

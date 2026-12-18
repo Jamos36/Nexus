@@ -269,6 +269,8 @@ def make_handler(store: Store, allowed_hosts: set[str], runs: RunManager):
                     return self._json(200, runs.control(rid, what))
                 if what == "edit":
                     return self._json(200, runs.edit(rid, body.get("ops")))
+                if what == "poke":
+                    return self._json(200, runs.poke(rid, body.get("agent"), body.get("direction")))
                 if what == "alerts" and len(parts) == 4 and parts[3] == "review":
                     return self._json(200, runs.review(rid, parts[2], bool(body.get("reviewed", True))))
             except RunError as e:
